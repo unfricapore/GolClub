@@ -1,0 +1,173 @@
+{
+  "entities": {
+    "UserPublic": {
+      "title": "UserPublic",
+      "description": "Public manager profile with non-PII fields only.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "avatarSeed": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "username", "avatarSeed", "updatedAt"]
+    },
+    "UserPrivate": {
+      "title": "UserPrivate",
+      "description": "Private user PII strictly restricted to the owner.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "InviteCode": {
+      "title": "InviteCode",
+      "description": "Lookup document mapping an invite code to a private league.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 4, "maxLength": 16, "pattern": "^[A-Z0-9\\-]+$" },
+        "leagueId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "leagueName": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "adminId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "status": { "type": "string", "enum": ["lobby", "active", "offseason"] }
+      },
+      "required": ["code", "leagueId", "leagueName", "adminId", "status"]
+    },
+    "League": {
+      "title": "League",
+      "description": "Private football manager league configuration and current season state.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "inviteCode": { "type": "string", "minLength": 4, "maxLength": 16, "pattern": "^[A-Z0-9\\-]+$" },
+        "adminId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "status": { "type": "string", "enum": ["lobby", "active", "offseason"] },
+        "maxTeams": { "type": "integer" },
+        "matchesPerDay": { "type": "integer" },
+        "marketSize": { "type": "integer" },
+        "currentSeason": { "type": "integer" },
+        "totalRounds": { "type": "integer" },
+        "currentRound": { "type": "integer" },
+        "memberUids": { "type": "array" },
+        "pendingUids": { "type": "array" },
+        "stateSnapshot": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "name",
+        "inviteCode",
+        "adminId",
+        "status",
+        "maxTeams",
+        "matchesPerDay",
+        "marketSize",
+        "currentSeason",
+        "totalRounds",
+        "currentRound",
+        "memberUids",
+        "pendingUids",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LeagueMember": {
+      "title": "LeagueMember",
+      "description": "A club participating in a league (human manager or AI bot).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "leagueId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128 },
+        "isBot": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["pending", "approved"] },
+        "clubName": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "primaryColor": { "type": "string", "maxLength": 16 },
+        "secondaryColor": { "type": "string", "maxLength": 16 },
+        "budget": { "type": "number" },
+        "stadiumLevel": { "type": "integer" },
+        "ticketPrice": { "type": "string", "enum": ["low", "normal", "high", "abusive"] },
+        "fanHappiness": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "leagueId",
+        "isBot",
+        "status",
+        "clubName",
+        "primaryColor",
+        "secondaryColor",
+        "budget",
+        "stadiumLevel",
+        "ticketPrice",
+        "fanHappiness",
+        "updatedAt"
+      ]
+    },
+    "MinigameScore": {
+      "title": "MinigameScore",
+      "description": "Daily best score and attempts count for a club on one training discipline.",
+      "type": "object",
+      "properties": {
+        "leagueId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clubId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "date": { "type": "string", "maxLength": 12, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "type": { "type": "string", "enum": ["regate", "ataque", "defensa", "pases", "porteria"] },
+        "bestScore": { "type": "integer" },
+        "attemptsUsed": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["leagueId", "clubId", "userId", "date", "type", "bestScore", "attemptsUsed", "updatedAt"]
+    },
+    "FeedEvent": {
+      "title": "FeedEvent",
+      "description": "Social activity feed item posted inside a league.",
+      "type": "object",
+      "properties": {
+        "leagueId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "category": { "type": "string", "enum": ["transfer", "training", "match", "league", "stadium"] },
+        "message": { "type": "string", "minLength": 2, "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["leagueId", "actorUid", "category", "message", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPublic" },
+      "description": "Public manager profile (no PII)."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivate" },
+      "description": "Private user PII (email), strictly owner-only."
+    },
+    "/inviteCodes/{code}": {
+      "schema": { "$ref": "#/entities/InviteCode" },
+      "description": "Direct lookup by invite code so users can request to join a private league."
+    },
+    "/leagues/{leagueId}": {
+      "schema": { "$ref": "#/entities/League" },
+      "description": "Private league state and configuration, readable only by members/pending/admin."
+    },
+    "/leagues/{leagueId}/members/{clubId}": {
+      "schema": { "$ref": "#/entities/LeagueMember" },
+      "description": "Clubs within a league."
+    },
+    "/leagues/{leagueId}/minigameScores/{scoreId}": {
+      "schema": { "$ref": "#/entities/MinigameScore" },
+      "description": "Daily minigame scores submitted by human league members."
+    },
+    "/leagues/{leagueId}/feed/{eventId}": {
+      "schema": { "$ref": "#/entities/FeedEvent" },
+      "description": "Social event feed for a league."
+    }
+  }
+}

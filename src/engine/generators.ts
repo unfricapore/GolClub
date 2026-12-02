@@ -1,0 +1,578 @@
+import type {
+  Club,
+  FormationId,
+  LeagueState,
+  MatchRecord,
+  Player,
+  PlayerStats,
+  Position,
+} from '../types/game';
+import {
+  calculateMarketValue,
+  calculatePlayerOvr,
+  calculatePlayerTier,
+  calculateSeasonSalary,
+  clampStat,
+  FORMATIONS,
+  SPONSOR_CATALOG,
+} from './calculations';
+
+export function createSeededRng(seedStr: string): () => number {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < seedStr.length; i++) {
+    h ^= seedStr.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  let a = h >>> 0;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const FIRST_NAMES = [
+  'Mateo', 'Lucas', 'Hugo', 'Iker', 'Nico', 'Gael', 'Bruno', 'Marco', 'Leo', 'Diego',
+  'Santi', 'Rafa', 'Tomi', 'Dani', 'Javi', 'Alex', 'Biel', 'Pol', 'Enzo', 'Thiago',
+  'Koke', 'Pau', 'Raúl', 'Saúl', 'Iván', 'Oier', 'Unai', 'Yeray', 'Mikel', 'Gabi',
+  'Luka', 'Sandro', 'Vitor', 'Rúben', 'Diogo', 'Kylian', 'Tariq', 'Sami', 'Nabil', 'Elias',
+];
+
+const LAST_NAMES = [
+  'Vega', 'Rojas', 'Molina', 'Navarro', 'Torres', 'Vidal', 'Castro', 'Silva', 'Mendes', 'Soria',
+  'Lozano', 'Pardo', 'Blanco', 'Mora', 'Cano', 'Ibarra', 'Rivas', 'Salas', 'Prado', 'Duarte',
+  'Bravo', 'Ortega', 'Cortés', 'Campos', 'Báez', 'Vargas', 'Luna', 'Ramos', 'Aguilar', 'Gómez',
+  'Núñez', 'Peña', 'Suárez', 'Herrera', 'Garrido', 'Ferreira', 'Moretti', 'Kovacic', 'Bello', 'Sanz',
+];
+
+const BOT_CLUBS = [
+  { name: 'Atlético Norte', short: 'ATN', p: '#B91C1C', s: '#F8FAFC' },
+  { name: 'Real Valdivia', short: 'RVA', p: '#1D4ED8', s: '#FEF08A' },
+  { name: 'Sporting Bruma', short: 'SPB', p: '#15803D', s: '#FFFFFF' },
+  { name: 'Deportivo Sol', short: 'DSO', p: '#D97706', s: '#1E293B' },
+  { name: 'Unión Costera', short: 'UCO', p: '#0369A1', s: '#E0F2FE' },
+  { name: 'CD Montaña', short: 'CDM', p: '#4D7C0F', s: '#FEF3C7' },
+  { name: 'Rayo Sur', short: 'RSU', p: '#991B1B', s: '#FDE047' },
+  { name: 'CF Ribera', short: 'CFR', p: '#334155', s: '#F1F5F9' },
+  { name: 'Olímpico Arena', short: 'OLA', p: '#0F766E', s: '#CCFBF1' },
+  { name: 'Racing Mirador', short: 'RMI', p: '#1E3A8A', s: '#BFDBFE' },
+  { name: 'Juventud Valle', short: 'JVA', p: '#7C2D12', s: '#FFEDD5' },
+  { name: 'Inter Puerto', short: 'IPU', p: '#111827', s: '#38BDF8' },
+  { name: 'Estrella Roja FC', short: 'ERF', p: '#DC2626', s: '#FFFFFF' },
+  { name: 'Titanes del Llano', short: 'TDL', p: '#52525B', s: '#FACC15' },
+  { name: 'Celta Bravo', short: 'CBR', p: '#0284C7', s: '#FFFFFF' },
+  { name: 'Huracán Este', short: 'HES', p: '#EA580C', s: '#FFF7ED' },
+];
+
+function randInt(rng: () => number, min: number, max: number): number {
+  return Math.floor(rng() * (max - min + 1)) + min;
+}
+
+export function generatePlayerForTargetOvr(
+  id: string,
+  ownerClubId: string | null,
+  position: Position,
+  targetOvr: number,
+  rng: () => number
+): Player {
+  const first = FIRST_NAMES[Math.floor(rng() * FIRST_NAMES.length)];
+  const last = LAST_NAMES[Math.floor(rng() * LAST_NAMES.length)];
+
+  const spread = (offset: number, jitter = 6) =>
+    clampStat(targetOvr + offset + Math.round((rng() * 2 - 1) * jitter));
+
+  let stats: PlayerStats;
+  switch (position) {
+    case 'POR':
+      stats = {
+        gk: spread(4, 4),
+        def: spread(-6, 6),
+        pas: spread(-8, 6),
+        dri: spread(-18, 6),
+        atk: spread(-22, 6),
+      };
+      break;
+    case 'DEF':
+      stats = {
+        def: spread(4, 4),
+        pas: spread(-3, 5),
+        dri: spread(-7, 6),
+        atk: spread(-12, 6),
+        gk: clampStat(14 + Math.round(rng() * 14)),
+      };
+      break;
+    case 'MED':
+      stats = {
+        pas: spread(3, 4),
+        dri: spread(2, 4),
+        atk: spread(-3, 6),
+        def: spread(-4, 6),
+        gk: clampStat(12 + Math.round(rng() * 12)),
+      };
+      break;
+    case 'DEL':
+      stats = {
+        atk: spread(4, 4),
+        dri: spread(1, 5),
+        pas: spread(-4, 5),
+        def: spread(-14, 6),
+        gk: clampStat(10 + Math.round(rng() * 12)),
+      };
+      break;
+  }
+
+  // Fine-tune primary stat so actual OVR lands right on targetOvr
+  const primaryKey: keyof PlayerStats =
+    position === 'POR' ? 'gk' : position === 'DEF' ? 'def' : position === 'DEL' ? 'atk' : 'pas';
+  let ovr = calculatePlayerOvr(position, stats);
+  let guard = 0;
+  while (ovr !== targetOvr && guard < 15) {
+    const diff = targetOvr - ovr;
+    stats[primaryKey] = clampStat(stats[primaryKey] + diff);
+    if (position === 'MED') {
+      stats.dri = clampStat(stats.dri + Math.sign(diff));
+    }
+    ovr = calculatePlayerOvr(position, stats);
+    guard++;
+  }
+
+  const tier = calculatePlayerTier(ovr);
+  return {
+    id,
+    ownerClubId,
+    name: `${first} ${last}`,
+    position,
+    avatarSeed: `${id}_${Math.floor(rng() * 99999)}`,
+    stats,
+    ovr,
+    tier,
+    marketValue: calculateMarketValue(ovr),
+    seasonSalary: calculateSeasonSalary(ovr),
+    stamina: 100,
+    isForSale: false,
+    cpuOfferAmount: null,
+  };
+}
+
+/**
+ * PRD Requirement: Exactly 14 initial players covering POR, DEF, MED, DEL
+ * with OVR strictly between 40 and 65.
+ */
+export function generateInitialSquad(clubId: string, seed: string): Player[] {
+  const rng = createSeededRng(`squad_${clubId}_${seed}`);
+  const positions: Position[] = [
+    'POR', 'POR',
+    'DEF', 'DEF', 'DEF', 'DEF',
+    'MED', 'MED', 'MED', 'MED', 'MED',
+    'DEL', 'DEL', 'DEL',
+  ];
+
+  return positions.map((pos, idx) => {
+    // Strictly between 40 and 65 inclusive
+    const targetOvr = randInt(rng, 42, 64);
+    const p = generatePlayerForTargetOvr(`pl_${clubId}_${idx + 1}`, clubId, pos, targetOvr, rng);
+    // Double-check strict 40-65 clamp invariant
+    if (p.ovr < 40 || p.ovr > 65) {
+      const clampedOvr = Math.max(40, Math.min(65, p.ovr));
+      return {
+        ...p,
+        ovr: clampedOvr,
+        tier: calculatePlayerTier(clampedOvr),
+        marketValue: calculateMarketValue(clampedOvr),
+        seasonSalary: calculateSeasonSalary(clampedOvr),
+      };
+    }
+    return p;
+  });
+}
+
+export function buildAutoLineup(
+  players: Player[],
+  formation: FormationId
+): { starterIds: string[]; benchIds: string[] } {
+  const slots = FORMATIONS[formation].slots;
+  const remaining = [...players].sort((a, b) => b.ovr - a.ovr);
+  const starterIds: string[] = [];
+
+  for (const slot of slots) {
+    const matchIdx = remaining.findIndex((p) => p.position === slot.position);
+    if (matchIdx >= 0) {
+      starterIds.push(remaining[matchIdx].id);
+      remaining.splice(matchIdx, 1);
+    } else if (remaining.length > 0) {
+      starterIds.push(remaining[0].id);
+      remaining.splice(0, 1);
+    }
+  }
+
+  return {
+    starterIds,
+    benchIds: remaining.map((p) => p.id),
+  };
+}
+
+export function generateDailyMarketPlayers(count: number, seed: string): Player[] {
+  const clampedCount = Math.max(10, Math.min(50, count));
+  const rng = createSeededRng(`market_${seed}`);
+  const posPool: Position[] = ['POR', 'DEF', 'DEF', 'DEF', 'MED', 'MED', 'MED', 'DEL', 'DEL'];
+  const result: Player[] = [];
+
+  for (let i = 0; i < clampedCount; i++) {
+    const roll = rng();
+    let targetOvr: number;
+    if (roll < 0.50) {
+      targetOvr = randInt(rng, 45, 59); // Bronce
+    } else if (roll < 0.83) {
+      targetOvr = randInt(rng, 60, 75); // Plata
+    } else if (roll < 0.96) {
+      targetOvr = randInt(rng, 76, 89); // Oro
+    } else {
+      targetOvr = randInt(rng, 91, 96); // Diamante
+    }
+    const pos = posPool[Math.floor(rng() * posPool.length)];
+    result.push(
+      generatePlayerForTargetOvr(`mkt_${seed}_${i + 1}`, null, pos, targetOvr, rng)
+    );
+  }
+  return result;
+}
+
+export function generateBotClubsAndPlayers(
+  neededCount: number,
+  existingClubNames: string[],
+  season: number,
+  seed: string
+): { clubs: Club[]; players: Player[] } {
+  const rng = createSeededRng(`bots_${seed}`);
+  const used = new Set(existingClubNames.map((n) => n.toLowerCase()));
+  const clubs: Club[] = [];
+  const players: Player[] = [];
+
+  let cursor = 0;
+  for (let i = 0; i < neededCount; i++) {
+    while (cursor < BOT_CLUBS.length && used.has(BOT_CLUBS[cursor].name.toLowerCase())) {
+      cursor++;
+    }
+    const preset = BOT_CLUBS[cursor % BOT_CLUBS.length];
+    const suffix = cursor >= BOT_CLUBS.length ? ` ${i + 1}` : '';
+    const clubName = `${preset.name}${suffix}`;
+    used.add(clubName.toLowerCase());
+    cursor++;
+
+    const clubId = `bot_${seed}_${i + 1}`;
+    const squad = generateInitialSquad(clubId, `${seed}_${i}`);
+    const formations: FormationId[] = ['4-4-2', '4-3-3', '3-5-2', '4-2-3-1', '5-3-2'];
+    const formation = formations[Math.floor(rng() * formations.length)];
+    const lineup = buildAutoLineup(squad, formation);
+
+    clubs.push({
+      id: clubId,
+      userId: null,
+      managerName: 'IA Bot',
+      isBot: true,
+      status: 'approved',
+      clubName,
+      shortName: preset.short,
+      primaryColor: preset.p,
+      secondaryColor: preset.s,
+      budget: 8_000_000,
+      stadiumLevel: 1,
+      ticketPrice: 'normal',
+      fanHappiness: 65,
+      sponsors: [{ ...SPONSOR_CATALOG[0], signedSeason: season }],
+      tactics: {
+        formation,
+        mentality: 'balanced',
+        starterIds: lineup.starterIds,
+        benchIds: lineup.benchIds,
+      },
+      standing: {
+        played: 0,
+        wins: 0,
+        draws: 0,
+        losses: 0,
+        goalsFor: 0,
+        goalsAgainst: 0,
+        points: 0,
+      },
+    });
+    players.push(...squad);
+  }
+
+  return { clubs, players };
+}
+
+/**
+ * Generates a complete double round-robin (ida y vuelta) league calendar.
+ */
+export function computeScheduledTimestampForRound(
+  roundIndexZeroBased: number,
+  matchesPerDay: 1 | 2,
+  matchHours: string[],
+  baseDateMs = Date.now()
+): number {
+  const hours =
+    matchHours.length >= matchesPerDay
+      ? matchHours
+      : matchesPerDay === 2
+      ? ['13:00', '20:00']
+      : ['20:00'];
+
+  const dayOffset = Math.floor(roundIndexZeroBased / matchesPerDay);
+  const slotIdx = roundIndexZeroBased % matchesPerDay;
+  const [hh, mm] = (hours[slotIdx] ?? '20:00').split(':').map((n) => Number(n) || 0);
+
+  const d = new Date(baseDateMs);
+  d.setSeconds(0, 0);
+  d.setHours(hh, mm, 0, 0);
+  // If first scheduled slot today is already in the past, start tomorrow
+  if (d.getTime() <= baseDateMs && roundIndexZeroBased === 0) {
+    d.setDate(d.getDate() + 1);
+  } else if (dayOffset > 0) {
+    d.setDate(d.getDate() + dayOffset);
+  }
+  return d.getTime();
+}
+
+export function generateRoundRobinSchedule(
+  clubIds: string[],
+  season: number,
+  matchesPerDay: 1 | 2,
+  firstMatchTimeMs: number,
+  matchHours?: string[]
+): MatchRecord[] {
+  const teams = [...clubIds];
+  if (teams.length % 2 !== 0) {
+    teams.push('BYE');
+  }
+  const n = teams.length;
+  const singleLegRounds = n - 1;
+  const half = n / 2;
+
+  const firstLeg: { round: number; home: string; away: string }[] = [];
+  const rotating = teams.slice(1);
+
+  for (let r = 0; r < singleLegRounds; r++) {
+    const roundTeams = [teams[0], ...rotating];
+    for (let i = 0; i < half; i++) {
+      const t1 = roundTeams[i];
+      const t2 = roundTeams[n - 1 - i];
+      if (t1 !== 'BYE' && t2 !== 'BYE') {
+        const home = (r + i) % 2 === 0 ? t1 : t2;
+        const away = home === t1 ? t2 : t1;
+        firstLeg.push({ round: r + 1, home, away });
+      }
+    }
+    const last = rotating.pop()!;
+    rotating.unshift(last);
+  }
+
+  const secondLeg = firstLeg.map((m) => ({
+    round: m.round + singleLegRounds,
+    home: m.away,
+    away: m.home,
+  }));
+
+  const allPairs = [...firstLeg, ...secondLeg];
+  const intervalMs = matchesPerDay === 2 ? 12 * 3600 * 1000 : 24 * 3600 * 1000;
+
+  return allPairs.map((pair, idx) => ({
+    id: `m_s${season}_r${pair.round}_${idx + 1}`,
+    season,
+    round: pair.round,
+    homeClubId: pair.home,
+    awayClubId: pair.away,
+    scheduledAt: matchHours?.length
+      ? computeScheduledTimestampForRound(pair.round - 1, matchesPerDay, matchHours, firstMatchTimeMs)
+      : firstMatchTimeMs + (pair.round - 1) * intervalMs,
+    status: 'scheduled',
+    homeScore: 0,
+    awayScore: 0,
+    timeline: [],
+  }));
+}
+
+export function generateInviteCode(seed: string): string {
+  const rng = createSeededRng(`code_${seed}_${Date.now()}`);
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let out = 'GOL-';
+  for (let i = 0; i < 6; i++) {
+    out += chars[Math.floor(rng() * chars.length)];
+  }
+  return out;
+}
+
+export function getTodayIso(): string {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export function createDemoLeagueState(
+  userId: string,
+  managerName: string,
+  seedOverride?: string
+): LeagueState {
+  const today = getTodayIso();
+  const season = 1;
+  const demoSeed =
+    seedOverride ?? `demo_${Date.now().toString(36)}_${Math.floor(Math.random() * 1_000_000)}`;
+
+  const userClubId = `club_${userId}`;
+  const userSquad = generateInitialSquad(userClubId, `${demoSeed}_user`);
+  const userLineup = buildAutoLineup(userSquad, '4-3-3');
+
+  const userClub: Club = {
+    id: userClubId,
+    userId,
+    managerName,
+    isBot: false,
+    status: 'approved',
+    clubName: 'FC Barrio Alto',
+    shortName: 'FBA',
+    primaryColor: '#15803D',
+    secondaryColor: '#FDE047',
+    budget: 9_500_000,
+    stadiumLevel: 2,
+    ticketPrice: 'normal',
+    fanHappiness: 74,
+    sponsors: [{ ...SPONSOR_CATALOG[1], signedSeason: season }],
+    tactics: {
+      formation: '4-3-3',
+      mentality: 'balanced',
+      starterIds: userLineup.starterIds,
+      benchIds: userLineup.benchIds,
+    },
+    standing: { played: 0, wins: 0, draws: 0, losses: 0, goalsFor: 0, goalsAgainst: 0, points: 0 },
+  };
+
+  // 3 friendly human rivals so Daily Training Leaderboard & Direct Offers shine immediately
+  const friendPresets = [
+    { id: 'club_carlos', name: 'Carlos', club: 'Rayo Oficina CF', short: 'ROF', p: '#B91C1C', s: '#FFFFFF', form: '4-4-2' as FormationId },
+    { id: 'club_ana', name: 'Ana', club: 'Estrella Verde FC', short: 'EVF', p: '#0F766E', s: '#FEF08A', form: '4-2-3-1' as FormationId },
+    { id: 'club_luis', name: 'Luis', club: 'Real Café Unido', short: 'RCU', p: '#1D4ED8', s: '#F8FAFC', form: '3-5-2' as FormationId },
+  ];
+
+  const friendClubs: Club[] = [];
+  const allPlayers: Player[] = [...userSquad];
+
+  for (const fp of friendPresets) {
+    const sq = generateInitialSquad(fp.id, `${demoSeed}_${fp.id}`);
+    const ln = buildAutoLineup(sq, fp.form);
+    allPlayers.push(...sq);
+    friendClubs.push({
+      id: fp.id,
+      userId: fp.id,
+      managerName: fp.name,
+      isBot: false,
+      isSimulatedFriend: true,
+      status: 'approved',
+      clubName: fp.club,
+      shortName: fp.short,
+      primaryColor: fp.p,
+      secondaryColor: fp.s,
+      budget: 8_800_000,
+      stadiumLevel: 2,
+      ticketPrice: 'normal',
+      fanHappiness: 70,
+      sponsors: [{ ...SPONSOR_CATALOG[0], signedSeason: season }],
+      tactics: {
+        formation: fp.form,
+        mentality: 'balanced',
+        starterIds: ln.starterIds,
+        benchIds: ln.benchIds,
+      },
+      standing: { played: 0, wins: 0, draws: 0, losses: 0, goalsFor: 0, goalsAgainst: 0, points: 0 },
+    });
+  }
+
+  // Fill remaining 6 slots with AI Bots -> 10 teams total
+  const bots = generateBotClubsAndPlayers(
+    6,
+    [userClub.clubName, ...friendClubs.map((c) => c.clubName)],
+    season,
+    `${demoSeed}_bots`
+  );
+  const clubs = [userClub, ...friendClubs, ...bots.clubs];
+  allPlayers.push(...bots.players);
+
+  // Daily market players (16 players)
+  const marketPlayers = generateDailyMarketPlayers(16, `${today}_${demoSeed}`);
+  allPlayers.push(...marketPlayers);
+
+  // Schedule: next match starts in 45 minutes so countdown looks authentic & user can launch anytime
+  const firstMatchMs = Date.now() + 45 * 60 * 1000;
+  const matches = generateRoundRobinSchedule(
+    clubs.map((c) => c.id),
+    season,
+    2,
+    firstMatchMs
+  );
+  const totalRounds = (clubs.length - 1) * 2;
+
+  // Seed realistic friend scores in today's training so ranking competition is immediately clear
+  const minigameScores = [
+    { clubId: 'club_carlos', date: today, type: 'regate' as const, bestScore: 260, attemptsUsed: 2 },
+    { clubId: 'club_ana', date: today, type: 'regate' as const, bestScore: 310, attemptsUsed: 3 },
+    { clubId: 'club_carlos', date: today, type: 'ataque' as const, bestScore: 420, attemptsUsed: 2 },
+    { clubId: 'club_ana', date: today, type: 'porteria' as const, bestScore: 380, attemptsUsed: 3 },
+    { clubId: 'club_luis', date: today, type: 'pases' as const, bestScore: 290, attemptsUsed: 1 },
+    { clubId: 'club_ana', date: today, type: 'defensa' as const, bestScore: 340, attemptsUsed: 2 },
+  ];
+
+  const now = Date.now();
+  const feed = [
+    {
+      id: 'fd_1',
+      category: 'league' as const,
+      message: 'Temporada 1 iniciada con 10 clubes (4 amigos + 6 Bots IA). ¡Suerte en la Jornada 1!',
+      createdAt: now - 3600_000 * 3,
+    },
+    {
+      id: 'fd_2',
+      category: 'training' as const,
+      message: 'Ana lidera provisionalmente Portería con 380 pts y Regate con 310 pts.',
+      createdAt: now - 3600_000 * 2,
+    },
+    {
+      id: 'fd_3',
+      category: 'stadium' as const,
+      message: 'FC Barrio Alto firmó contrato de temporada con Cítrico Sport (€3.20M prorrateados).',
+      createdAt: now - 3600_000,
+    },
+    {
+      id: 'fd_4',
+      category: 'transfer' as const,
+      message: 'El mercado diario ya está abierto con 16 futbolistas disponibles por puja ciega.',
+      createdAt: now - 1200_000,
+    },
+  ];
+
+  return {
+    id: 'demo_liga_oficina',
+    name: 'Liga de la Oficina T1',
+    inviteCode: 'GOL-OFI26',
+    adminId: userId,
+    status: 'active',
+    maxTeams: 10,
+    matchesPerDay: 2,
+    matchHours: ['13:00', '20:00'],
+    marketSize: 16,
+    currentSeason: season,
+    totalRounds,
+    currentRound: 1,
+    activeDate: today,
+    clubs,
+    players: allPlayers,
+    minigameScores,
+    marketBids: [],
+    transferOffers: [],
+    matches,
+    feed,
+    champions: [],
+  };
+}

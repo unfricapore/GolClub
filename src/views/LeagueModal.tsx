@@ -1,0 +1,511 @@
+import React, { useState } from 'react';
+import { Check, Copy, Play, Plus, Trash2, UserPlus, X } from 'lucide-react';
+import type { LeagueState, UserProfile } from '../types/game';
+import { ClubCrest } from '../components/ClubCrest';
+
+interface LeagueModalProps {
+  user: UserProfile;
+  leagues: LeagueState[];
+  activeLeague: LeagueState;
+  onSelectLeague: (leagueId: string) => void;
+  onCreateLeague: (params: {
+    leagueName: string;
+    maxTeams: number;
+    matchesPerDay: 1 | 2;
+    marketSize: number;
+    clubName: string;
+    primaryColor: string;
+    secondaryColor: string;
+  }) => void;
+  onJoinByCode: (code: string, clubName: string, primaryColor: string, secondaryColor: string) => Promise<string>;
+  onApproveMember: (clubId: string) => void;
+  onRemoveMember: (clubId: string) => void;
+  onStartSeason: () => void;
+  onSimulateJoinRequestDemo?: () => void;
+  onClose: () => void;
+}
+
+const KIT_PALETTES = [
+  { p: '#15803D', s: '#FDE047', label: 'Verde/Oro' },
+  { p: '#B91C1C', s: '#FFFFFF', label: 'Rojo/Blanco' },
+  { p: '#1D4ED8', s: '#FEF08A', label: 'Azul/Amarillo' },
+  { p: '#0F172A', s: '#38BDF8', label: 'Noche/Celeste' },
+  { p: '#EA580C', s: '#1E293B', label: 'Naranja/Grafito' },
+  { p: '#0F766E', s: '#CCFBF1', label: 'Turquesa/Hielo' },
+];
+
+export const LeagueModal: React.FC<LeagueModalProps> = ({
+  user,
+  leagues,
+  activeLeague,
+  onSelectLeague,
+  onCreateLeague,
+  onJoinByCode,
+  onApproveMember,
+  onRemoveMember,
+  onStartSeason,
+  onSimulateJoinRequestDemo,
+  onClose,
+}) => {
+  const [mode, setMode] = useState<'manage' | 'create' | 'join'>('manage');
+  const [copied, setCopied] = useState(false);
+
+  // Create form state
+  const [leagueName, setLeagueName] = useState('');
+  const [maxTeams, setMaxTeams] = useState(12);
+  const [matchesPerDay, setMatchesPerDay] = useState<1 | 2>(2);
+  const [marketSize, setMarketSize] = useState(20);
+  const [clubName, setClubName] = useState('');
+  const [kitIdx, setKitIdx] = useState(0);
+  const [formError, setFormError] = useState<string | null>(null);
+
+  // Join form state
+  const [inviteCode, setInviteCode] = useState('');
+  const [joinClubName, setJoinClubName] = useState('');
+  const [joinFeedback, setJoinFeedback] = useState<string | null>(null);
+
+  const isAdmin = activeLeague.adminId === user.uid;
+  const pendingClubs = activeLeague.clubs.filter((c) => c.status === 'pending');
+  const approvedClubs = activeLeague.clubs.filter((c) => c.status === 'approved');
+
+  const handleCopyCode = () => {
+    void navigator.clipboard?.writeText(activeLeague.inviteCode).catch(() => {});
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1800);
+  };
+
+  const handleCreateSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (leagueName.trim().length < 3 || clubName.trim().length < 2) {
+      setFormError('Indica un nombre de liga (mín. 3 letras) y el nombre de tu club.');
+      return;
+    }
+    const kit = KIT_PALETTES[kitIdx];
+    onCreateLeague({
+      leagueName: leagueName.trim(),
+      maxTeams,
+      matchesPerDay,
+      marketSize,
+      clubName: clubName.trim(),
+      primaryColor: kit.p,
+      secondaryColor: kit.s,
+    });
+    setMode('manage');
+    setFormError(null);
+  };
+
+  const handleJoinSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!inviteCode.trim() || joinClubName.trim().length < 2) {
+      setJoinFeedback('Introduce el código de invitación y el nombre de tu club.');
+      return;
+    }
+    const kit = KIT_PALETTES[kitIdx];
+    const msg = await onJoinByCode(inviteCode.trim().toUpperCase(), joinClubName.trim(), kit.p, kit.s);
+    setJoinFeedback(msg);
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-[#0B1410]/75 flex items-center justify-center p-4 overflow-y-auto"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Gestión de Ligas Privadas"
+    >
+      <div className="w-full max-w-2xl bg-white border border-[#DCE3DC] rounded-xl overflow-hidden shadow-2xl my-auto">
+        <div className="px-5 py-4 border-b border-[#E6EBE5] flex items-center justify-between">
+          <div>
+            <h2 className="font-display text-2xl font-bold text-[#14201A]">
+              Ligas Privadas y Lobby
+            </h2>
+            <p className="text-xs text-[#54665D]">
+              Crea tu liga entre amigos (10-20 equipos), aprueba solicitudes y lanza temporadas
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Cerrar gestión de ligas"
+            className="p-2 rounded-lg text-[#54665D] hover:bg-[#F3F5F2] cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Mode Switcher */}
+        <div className="px-5 pt-4 flex items-center gap-2 border-b border-[#EEF2ED] pb-3">
+          <button
+            type="button"
+            onClick={() => setMode('manage')}
+            className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg cursor-pointer ${
+              mode === 'manage'
+                ? 'bg-[#14201A] text-white'
+                : 'bg-[#F3F5F2] text-[#4A5A52] hover:text-[#14201A]'
+            }`}
+          >
+            Liga Actual ({activeLeague.name})
+          </button>
+          <button
+            type="button"
+            onClick={() => setMode('create')}
+            className={`inline-flex items-center gap-1 px-3.5 py-1.5 text-xs font-semibold rounded-lg cursor-pointer ${
+              mode === 'create'
+                ? 'bg-[#15803D] text-white'
+                : 'bg-[#F3F5F2] text-[#4A5A52] hover:text-[#14201A]'
+            }`}
+          >
+            <Plus className="w-3.5 h-3.5" />
+            Crear Nueva Liga
+          </button>
+          <button
+            type="button"
+            onClick={() => setMode('join')}
+            className={`inline-flex items-center gap-1 px-3.5 py-1.5 text-xs font-semibold rounded-lg cursor-pointer ${
+              mode === 'join'
+                ? 'bg-[#15803D] text-white'
+                : 'bg-[#F3F5F2] text-[#4A5A52] hover:text-[#14201A]'
+            }`}
+          >
+            <UserPlus className="w-3.5 h-3.5" />
+            Unirse con Código
+          </button>
+        </div>
+
+        <div className="p-5 max-h-[70vh] overflow-y-auto space-y-5">
+          {/* MANAGE CURRENT LEAGUE */}
+          {mode === 'manage' && (
+            <>
+              {leagues.length > 1 && (
+                <div>
+                  <label htmlFor="switch-league" className="block text-xs font-semibold text-[#54665D] mb-1.5">
+                    Cambiar de liga activa
+                  </label>
+                  <select
+                    id="switch-league"
+                    value={activeLeague.id}
+                    onChange={(e) => onSelectLeague(e.target.value)}
+                    className="w-full px-3 py-2 text-sm font-semibold bg-[#F8FAF7] border border-[#DCE3DC] rounded-lg text-[#14201A]"
+                  >
+                    {leagues.map((lg) => (
+                      <option key={lg.id} value={lg.id}>
+                        {lg.name} · T{lg.currentSeason} ({lg.status})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {/* Invite Code Box */}
+              <div className="p-4 bg-[#F7F9F6] border border-[#E5EAE4] rounded-lg flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="text-xs text-[#54665D]">Código de invitación de la liga</div>
+                  <div className="font-mono text-xl font-bold text-[#14201A] tracking-wider">
+                    {activeLeague.inviteCode}
+                  </div>
+                  <div className="text-xs text-[#54665D] mt-0.5">
+                    Máx. {activeLeague.maxTeams} clubes · {activeLeague.matchesPerDay} partido(s)/día · Mercado {activeLeague.marketSize} jug.
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleCopyCode}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 bg-white border border-[#DCE3DC] hover:border-[#15803D] text-xs font-semibold text-[#14201A] rounded-lg cursor-pointer"
+                  >
+                    {copied ? <Check className="w-3.5 h-3.5 text-[#15803D]" /> : <Copy className="w-3.5 h-3.5" />}
+                    {copied ? 'Copiado' : 'Copiar Código'}
+                  </button>
+                  {isAdmin && activeLeague.status !== 'active' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onStartSeason();
+                        onClose();
+                      }}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#15803D] hover:bg-[#166534] text-white text-xs font-semibold rounded-lg cursor-pointer"
+                    >
+                      <Play className="w-3.5 h-3.5" />
+                      Iniciar Temporada {activeLeague.currentSeason}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Pending Requests (Admin Panel) */}
+              {isAdmin && activeLeague.status !== 'active' && (
+                <div>
+                  <div className="flex items-center justify-between mb-2">
+                    <h3 className="font-display text-xl font-bold text-[#14201A]">
+                      Solicitudes Pendientes ({pendingClubs.length})
+                    </h3>
+                    {onSimulateJoinRequestDemo && (
+                      <button
+                        type="button"
+                        onClick={onSimulateJoinRequestDemo}
+                        className="text-xs font-semibold text-[#15803D] hover:underline cursor-pointer"
+                      >
+                        + Simular solicitud de amigo
+                      </button>
+                    )}
+                  </div>
+                  {pendingClubs.length === 0 ? (
+                    <p className="text-xs text-[#64756C]">
+                      No hay solicitudes pendientes. Comparte el código para que entren amigos antes de iniciar.
+                    </p>
+                  ) : (
+                    <div className="space-y-2">
+                      {pendingClubs.map((c) => (
+                        <div
+                          key={c.id}
+                          className="p-3 bg-[#FEF9C3]/50 border border-[#CA8A04]/40 rounded-lg flex items-center justify-between gap-3"
+                        >
+                          <div className="flex items-center gap-2.5">
+                            <ClubCrest
+                              primaryColor={c.primaryColor}
+                              secondaryColor={c.secondaryColor}
+                              shortName={c.shortName}
+                              size={28}
+                            />
+                            <div className="text-xs">
+                              <div className="font-semibold text-[#14201A]">{c.clubName}</div>
+                              <div className="text-[#54665D]">Mánager: {c.managerName}</div>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => onApproveMember(c.id)}
+                              className="px-3 py-1.5 bg-[#15803D] text-white text-xs font-semibold rounded-lg cursor-pointer"
+                            >
+                              Aceptar
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onRemoveMember(c.id)}
+                              className="px-3 py-1.5 bg-[#E5EAE4] text-[#14201A] text-xs font-semibold rounded-lg cursor-pointer"
+                            >
+                              Rechazar
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Approved Members List */}
+              <div>
+                <h3 className="font-display text-xl font-bold text-[#14201A] mb-2">
+                  Clubes Participantes ({approvedClubs.length}/{activeLeague.maxTeams})
+                </h3>
+                <div className="divide-y divide-[#EEF2ED] border border-[#E6EBE5] rounded-lg">
+                  {approvedClubs.map((c) => (
+                    <div
+                      key={c.id}
+                      className="px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs"
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <ClubCrest
+                          primaryColor={c.primaryColor}
+                          secondaryColor={c.secondaryColor}
+                          shortName={c.shortName}
+                          size={24}
+                        />
+                        <div>
+                          <div className="font-semibold text-[#14201A]">{c.clubName}</div>
+                          <div className="text-[#54665D]">
+                            {c.isBot ? 'Bot IA' : c.managerName}
+                            {c.userId === activeLeague.adminId ? ' · Admin' : ''}
+                          </div>
+                        </div>
+                      </div>
+                      {isAdmin && activeLeague.status !== 'active' && c.userId !== activeLeague.adminId && (
+                        <button
+                          type="button"
+                          onClick={() => onRemoveMember(c.id)}
+                          aria-label={`Expulsar a ${c.clubName}`}
+                          className="p-1.5 text-[#B91C1C] hover:bg-[#FEE2E2] rounded cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </>
+          )}
+
+          {/* CREATE NEW LEAGUE */}
+          {mode === 'create' && (
+            <form onSubmit={handleCreateSubmit} className="space-y-4">
+              {formError && (
+                <div className="p-3 bg-[#FEE2E2] text-[#991B1B] text-xs rounded-lg">{formError}</div>
+              )}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label htmlFor="new-league-name" className="block text-xs font-semibold text-[#4A5A52] mb-1">
+                    Nombre de la Liga
+                  </label>
+                  <input
+                    id="new-league-name"
+                    type="text"
+                    required
+                    value={leagueName}
+                    onChange={(e) => setLeagueName(e.target.value)}
+                    placeholder="Ej. Liga de los Viernes"
+                    className="w-full px-3 py-2 text-sm bg-[#F8FAF7] border border-[#DCE3DC] rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="new-club-name" className="block text-xs font-semibold text-[#4A5A52] mb-1">
+                    Nombre de tu Club
+                  </label>
+                  <input
+                    id="new-club-name"
+                    type="text"
+                    required
+                    value={clubName}
+                    onChange={(e) => setClubName(e.target.value)}
+                    placeholder="Ej. Real Café CF"
+                    className="w-full px-3 py-2 text-sm bg-[#F8FAF7] border border-[#DCE3DC] rounded-lg"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div>
+                  <label htmlFor="max-teams" className="block text-xs font-semibold text-[#4A5A52] mb-1">
+                    Equipos ({maxTeams}) · Mín 10 / Máx 20
+                  </label>
+                  <input
+                    id="max-teams"
+                    type="range"
+                    min={10}
+                    max={20}
+                    step={2}
+                    value={maxTeams}
+                    onChange={(e) => setMaxTeams(Number(e.target.value))}
+                    className="w-full accent-[#15803D]"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="market-size" className="block text-xs font-semibold text-[#4A5A52] mb-1">
+                    Mercado diario ({marketSize} jug.)
+                  </label>
+                  <input
+                    id="market-size"
+                    type="range"
+                    min={10}
+                    max={50}
+                    step={2}
+                    value={marketSize}
+                    onChange={(e) => setMarketSize(Number(e.target.value))}
+                    className="w-full accent-[#15803D]"
+                  />
+                </div>
+                <div>
+                  <span className="block text-xs font-semibold text-[#4A5A52] mb-1">
+                    Partidos al día
+                  </span>
+                  <div className="flex gap-2">
+                    {([1, 2] as const).map((n) => (
+                      <button
+                        key={n}
+                        type="button"
+                        onClick={() => setMatchesPerDay(n)}
+                        className={`flex-1 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer ${
+                          matchesPerDay === n
+                            ? 'bg-[#EEF7F0] border-[#15803D] text-[#14532D]'
+                            : 'bg-[#FAFBF9] border-[#DCE3DC] text-[#54665D]'
+                        }`}
+                      >
+                        {n} / día
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <span className="block text-xs font-semibold text-[#4A5A52] mb-1.5">
+                  Colores de equipación
+                </span>
+                <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+                  {KIT_PALETTES.map((kit, idx) => (
+                    <button
+                      key={kit.label}
+                      type="button"
+                      onClick={() => setKitIdx(idx)}
+                      className={`p-2 rounded-lg border flex flex-col items-center gap-1 cursor-pointer ${
+                        kitIdx === idx ? 'border-[#15803D] bg-[#EEF7F0]' : 'border-[#E1E7E0]'
+                      }`}
+                    >
+                      <ClubCrest primaryColor={kit.p} secondaryColor={kit.s} shortName="GOL" size={24} />
+                      <span className="text-[10px] text-[#4A5A52]">{kit.label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                className="w-full py-2.5 bg-[#15803D] hover:bg-[#166534] text-white text-sm font-semibold rounded-lg cursor-pointer"
+              >
+                Crear Liga en Pretemporada (Lobby)
+              </button>
+            </form>
+          )}
+
+          {/* JOIN BY CODE */}
+          {mode === 'join' && (
+            <form onSubmit={handleJoinSubmit} className="space-y-4">
+              {joinFeedback && (
+                <div className="p-3 bg-[#EEF7F0] text-[#14532D] text-xs rounded-lg border border-[#15803D]/30">
+                  {joinFeedback}
+                </div>
+              )}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label htmlFor="invite-code" className="block text-xs font-semibold text-[#4A5A52] mb-1">
+                    Código de Invitación
+                  </label>
+                  <input
+                    id="invite-code"
+                    type="text"
+                    required
+                    value={inviteCode}
+                    onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
+                    placeholder="GOL-OFI26"
+                    className="w-full px-3 py-2 text-sm font-mono uppercase bg-[#F8FAF7] border border-[#DCE3DC] rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="join-club-name" className="block text-xs font-semibold text-[#4A5A52] mb-1">
+                    Nombre de tu Club
+                  </label>
+                  <input
+                    id="join-club-name"
+                    type="text"
+                    required
+                    value={joinClubName}
+                    onChange={(e) => setJoinClubName(e.target.value)}
+                    placeholder="Ej. Deportivo Tarde"
+                    className="w-full px-3 py-2 text-sm bg-[#F8FAF7] border border-[#DCE3DC] rounded-lg"
+                  />
+                </div>
+              </div>
+              <button
+                type="submit"
+                className="w-full py-2.5 bg-[#15803D] hover:bg-[#166534] text-white text-sm font-semibold rounded-lg cursor-pointer"
+              >
+                Enviar Solicitud de Ingreso
+              </button>
+            </form>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

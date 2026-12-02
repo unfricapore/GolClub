@@ -1,0 +1,208 @@
+export type Position = 'POR' | 'DEF' | 'MED' | 'DEL';
+export type PlayerTier = 'bronze' | 'silver' | 'gold' | 'diamond';
+export type FormationId = '4-4-2' | '4-3-3' | '3-5-2' | '5-3-2' | '4-2-3-1';
+export type Mentality = 'defensive' | 'balanced' | 'offensive';
+export type TicketPriceLevel = 'low' | 'normal' | 'high' | 'abusive';
+export type MinigameType = 'regate' | 'ataque' | 'defensa' | 'pases' | 'porteria';
+export type LeagueStatus = 'lobby' | 'active' | 'offseason';
+export type TabId = 'dashboard' | 'league' | 'stadium' | 'squad' | 'training' | 'market';
+
+export interface PlayerStats {
+  atk: number; // Ataque (1-99)
+  def: number; // Defensa (1-99)
+  gk: number;  // Portería (1-99)
+  pas: number; // Pases (1-99)
+  dri: number; // Regate (1-99)
+}
+
+export interface Player {
+  id: string;
+  ownerClubId: string | null;
+  name: string;
+  position: Position;
+  avatarSeed: string;
+  stats: PlayerStats;
+  ovr: number;
+  tier: PlayerTier;
+  marketValue: number;
+  seasonSalary: number;
+  stamina: number; // 0-100
+  isForSale: boolean;
+  cpuOfferAmount: number | null;
+}
+
+export interface SponsorContract {
+  id: string;
+  name: string;
+  tagline: string;
+  seasonPayout: number;
+  minStadiumLevel: number;
+  signedSeason: number;
+}
+
+export interface TacticsConfig {
+  formation: FormationId;
+  mentality: Mentality;
+  starterIds: string[]; // 11 player IDs ordered by formation slots
+  benchIds: string[];
+}
+
+export interface ClubStanding {
+  played: number;
+  wins: number;
+  draws: number;
+  losses: number;
+  goalsFor: number;
+  goalsAgainst: number;
+  points: number;
+}
+
+export interface Club {
+  id: string;
+  userId: string | null;
+  managerName: string;
+  isBot: boolean;
+  isSimulatedFriend?: boolean; // Used in local demo mode so daily training & offers feel alive
+  status: 'pending' | 'approved';
+  clubName: string;
+  shortName: string;
+  primaryColor: string;
+  secondaryColor: string;
+  budget: number;
+  stadiumLevel: number; // 1..10
+  ticketPrice: TicketPriceLevel;
+  fanHappiness: number; // 0..100
+  sponsors: SponsorContract[];
+  tactics: TacticsConfig;
+  standing: ClubStanding;
+}
+
+export interface MinigameDailyScore {
+  clubId: string;
+  date: string; // YYYY-MM-DD
+  type: MinigameType;
+  bestScore: number;
+  attemptsUsed: number; // 0..3
+}
+
+export interface MarketBid {
+  id: string;
+  playerId: string;
+  clubId: string;
+  amount: number;
+  createdAt: number;
+}
+
+export interface TransferOffer {
+  id: string;
+  playerId: string;
+  fromClubId: string;
+  toClubId: string;
+  amount: number;
+  status: 'pending' | 'accepted' | 'rejected';
+  createdAt: number;
+}
+
+export type MatchEventKind =
+  | 'kickoff'
+  | 'possession'
+  | 'shot_missed'
+  | 'shot_saved'
+  | 'goal'
+  | 'yellow_card'
+  | 'halftime'
+  | 'fulltime';
+
+export interface MatchEvent {
+  minute: number;
+  kind: MatchEventKind;
+  team: 'home' | 'away' | 'neutral';
+  ballZone: number; // -1 (home box) to +1 (away box)
+  ballY: number;    // 0.1 to 0.9
+  playerId?: string;
+  playerName?: string;
+  keeperName?: string;
+  text: string;
+  homeScore: number;
+  awayScore: number;
+}
+
+export interface MatchEconomicsBreakdown {
+  clubId: string;
+  gateReceipts: number;
+  attendance: number;
+  sponsorIncome: number;
+  salaryExpense: number;
+  netBalance: number;
+  fanHappinessDelta: number;
+}
+
+export interface MatchRecord {
+  id: string;
+  season: number;
+  round: number;
+  homeClubId: string;
+  awayClubId: string;
+  scheduledAt: number; // Epoch ms
+  status: 'scheduled' | 'live' | 'finished';
+  homeScore: number;
+  awayScore: number;
+  timeline: MatchEvent[];
+  economics?: {
+    home: MatchEconomicsBreakdown;
+    away: MatchEconomicsBreakdown;
+  };
+}
+
+export interface FeedEvent {
+  id: string;
+  category: 'transfer' | 'training' | 'match' | 'league' | 'stadium';
+  message: string;
+  createdAt: number;
+}
+
+export interface ChampionRecord {
+  season: number;
+  clubId?: string;
+  clubName: string;
+  shortName?: string;
+  primaryColor?: string;
+  secondaryColor?: string;
+  managerName: string;
+  points: number;
+  topScorerName?: string;
+  topScorerGoals?: number;
+}
+
+export interface LeagueState {
+  id: string;
+  name: string;
+  inviteCode: string;
+  adminId: string;
+  status: LeagueStatus;
+  maxTeams: number;        // 10..20
+  matchesPerDay: 1 | 2;
+  matchHours: string[];    // e.g. ["20:00"] or ["13:00", "20:00"]
+  marketSize: number;      // 10..50
+  currentSeason: number;
+  totalRounds: number;
+  currentRound: number;
+  activeDate: string;      // YYYY-MM-DD
+  clubs: Club[];
+  players: Player[];
+  minigameScores: MinigameDailyScore[];
+  marketBids: MarketBid[];
+  transferOffers: TransferOffer[];
+  matches: MatchRecord[];
+  feed: FeedEvent[];
+  champions: ChampionRecord[];
+  lastTrainingResolvedDate?: string;
+}
+
+export interface UserProfile {
+  uid: string;
+  username: string;
+  email: string | null;
+  avatarSeed: string;
+  isDemo: boolean;
+}

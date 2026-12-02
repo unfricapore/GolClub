@@ -1,0 +1,411 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { ArrowRight, Play, Trophy } from 'lucide-react';
+import type { Club, LeagueState, MatchRecord, TabId } from '../types/game';
+import {
+  calculateProratedSalaryExpense,
+  calculateProratedSponsorIncome,
+  formatMoney,
+  MINIGAME_META,
+  sortStandings,
+} from '../engine/calculations';
+import { ClubCrest } from '../components/ClubCrest';
+
+interface DashboardTabProps {
+  league: LeagueState;
+  myClub: Club;
+  onNavigate: (tab: TabId) => void;
+  onOpenMatch: (match: MatchRecord) => void;
+  onOpenLeagueAdmin: () => void;
+}
+
+function formatCountdown(targetMs: number, nowMs: number): string {
+  const diff = Math.max(0, targetMs - nowMs);
+  const totalSec = Math.floor(diff / 1000);
+  const hrs = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  if (hrs > 0) return `${hrs}h ${String(mins).padStart(2, '0')}m`;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+export const DashboardTab: React.FC<DashboardTabProps> = ({
+  league,
+  myClub,
+  onNavigate,
+  onOpenMatch,
+  onOpenLeagueAdmin,
+}) => {
+  const [nowMs, setNowMs] = useState(Date.now());
+  const [showFullTable, setShowFullTable] = useState(false);
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const standings = useMemo(() => sortStandings(league.clubs), [league.clubs]);
+  const myPosition = standings.findIndex((c) => c.id === myClub.id) + 1;
+  const clubMap = useMemo(() => new Map(league.clubs.map((c) => [c.id, c])), [league.clubs]);
+
+  const nextMatch = useMemo(() => {
+    return league.matches.find(
+      (m) =>
+        m.season === league.currentSeason &&
+        m.status !== 'finished' &&
+        (m.homeClubId === myClub.id || m.awayClubId === myClub.id)
+    );
+  }, [league.currentSeason, league.matches, myClub.id]);
+
+  const homeClub = nextMatch ? clubMap.get(nextMatch.homeClubId) : undefined;
+  const awayClub = nextMatch ? clubMap.get(nextMatch.awayClubId) : undefined;
+
+  const myPlayers = useMemo(
+    () => league.players.filter((p) => p.ownerClubId === myClub.id),
+    [league.players, myClub.id]
+  );
+
+  const sponsorPerRound = calculateProratedSponsorIncome(myClub.sponsors, league.totalRounds || 18);
+  const salaryPerRound = calculateProratedSalaryExpense(myPlayers, league.totalRounds || 18);
+  const netPerRound = sponsorPerRound - salaryPerRound;
+
+  const playedDisciplinesToday = useMemo(() => {
+    const set = new Set(
+      league.minigameScores
+        .filter((s) => s.clubId === myClub.id && s.date === league.activeDate && s.attemptsUsed > 0)
+        .map((s) => s.type)
+    );
+    return set.size;
+  }, [league.activeDate, league.minigameScores, myClub.id]);
+
+  const compactStandings = useMemo(() => {
+    if (showFullTable) return standings;
+    const top3 = standings.slice(0, 3);
+    const inTop3 = top3.some((c) => c.id === myClub.id);
+    return inTop3 ? top3 : [...top3, myClub];
+  }, [myClub, showFullTable, standings]);
+
+  const feedLabel = (cat: string) => {
+    switch (cat) {
+      case 'transfer':
+        return 'Mercado';
+      case 'training':
+        return 'Entreno';
+      case 'match':
+        return 'Jornada';
+      case 'stadium':
+        return 'Estadio';
+      default:
+        return 'Liga';
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* League Lobby / Offseason Notice Banner */}
+      {league.status !== 'active' && (
+        <section className="bg-white border border-[#DCE3DC] rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h2 className="font-display text-2xl font-bold text-[#14201A]">
+              {league.status === 'lobby'
+                ? 'Pretemporada abierta · Esperando inicio de liga'
+                : `Pretemporada · Temporada ${league.currentSeason}`}
+            </h2>
+            <p className="text-sm text-[#4A5A52] mt-1">
+              Comparte el código <strong className="font-mono text-[#14201A]">{league.inviteCode}</strong> con tus amigos. Al iniciar la temporada se rellenarán los huecos con Bots IA hasta completar al menos 10 clubes.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenLeagueAdmin}
+            className="px-4 py-2.5 bg-[#15803D] hover:bg-[#166534] text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            Gestionar Liga y Lobby
+          </button>
+        </section>
+      )}
+
+      {/* Primary Focal Anchor: Next Match + Quick Action Grid */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+        {/* Next Match Hero Card (7 cols) */}
+        <section className="lg:col-span-7 bg-white border border-[#DCE3DC] rounded-xl p-6 flex flex-col justify-between">
+          <div>
+            <div className="flex items-center justify-between gap-3 text-xs text-[#54665D]">
+              <span>
+                Próximo partido · Jornada {nextMatch?.round ?? league.currentRound}/{league.totalRounds || 18}
+              </span>
+              {nextMatch && (
+                <span className="font-mono font-semibold text-[#15803D] tabular-nums">
+                  {nextMatch.status === 'live'
+                    ? 'En juego'
+                    : `Inicio en ${formatCountdown(nextMatch.scheduledAt, nowMs)}`}
+                </span>
+              )}
+            </div>
+
+            {nextMatch && homeClub && awayClub ? (
+              <div className="mt-5 py-5 px-4 bg-[#F7F9F6] rounded-lg border border-[#E5EAE4] grid grid-cols-[1fr_auto_1fr] items-center gap-3 sm:gap-4">
+                <div className="flex flex-col sm:flex-row items-center gap-2 sm:gap-3 min-w-0 text-center sm:text-left">
+                  <ClubCrest
+                    primaryColor={homeClub.primaryColor}
+                    secondaryColor={homeClub.secondaryColor}
+                    shortName={homeClub.shortName}
+                    size={42}
+                  />
+                  <div className="min-w-0 w-full">
+                    <div className="font-display text-lg sm:text-2xl font-bold text-[#14201A] leading-tight truncate">
+                      {homeClub.clubName}
+                    </div>
+                    <div className="text-[11px] sm:text-xs text-[#54665D] truncate">
+                      Local · {homeClub.managerName}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="text-center px-1 sm:px-2 shrink-0">
+                  <div className="font-display text-2xl sm:text-3xl font-bold text-[#14201A]">VS</div>
+                  <div className="text-[10px] sm:text-[11px] font-mono text-[#64756C] whitespace-nowrap">
+                    5 min reales
+                  </div>
+                </div>
+
+                <div className="flex flex-col-reverse sm:flex-row items-center gap-2 sm:gap-3 min-w-0 sm:justify-end text-center sm:text-right">
+                  <div className="min-w-0 w-full">
+                    <div className="font-display text-lg sm:text-2xl font-bold text-[#14201A] leading-tight truncate">
+                      {awayClub.clubName}
+                    </div>
+                    <div className="text-[11px] sm:text-xs text-[#54665D] truncate">
+                      Visitante · {awayClub.managerName}
+                    </div>
+                  </div>
+                  <ClubCrest
+                    primaryColor={awayClub.primaryColor}
+                    secondaryColor={awayClub.secondaryColor}
+                    shortName={awayClub.shortName}
+                    size={42}
+                  />
+                </div>
+              </div>
+            ) : (
+              <div className="mt-5 py-8 text-center bg-[#F7F9F6] rounded-lg border border-[#E5EAE4] text-sm text-[#54665D]">
+                No hay partidos programados todavía. Abre el panel de liga para iniciar temporada.
+              </div>
+            )}
+          </div>
+
+          <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
+            <button
+              type="button"
+              onClick={() => onNavigate('squad')}
+              className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#14201A] hover:text-[#15803D] transition-colors cursor-pointer"
+            >
+              Ajustar alineación ({myClub.tactics.formation})
+              <ArrowRight className="w-4 h-4" />
+            </button>
+
+            {nextMatch && (
+              <button
+                type="button"
+                onClick={() => onOpenMatch(nextMatch)}
+                className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#15803D] hover:bg-[#166534] text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Play className="w-4 h-4" />
+                {nextMatch.status === 'live' ? 'Ver Partido en Vivo' : 'Disputar Jornada en Vivo'}
+              </button>
+            )}
+          </div>
+        </section>
+
+        {/* Daily Training & Economic Pulse Card (5 cols) */}
+        <section className="lg:col-span-5 bg-white border border-[#DCE3DC] rounded-xl p-6 flex flex-col justify-between gap-5">
+          <div>
+            <div className="flex items-center justify-between">
+              <h2 className="font-display text-2xl font-bold text-[#14201A]">
+                Entrenamiento Diario
+              </h2>
+              <span className="font-mono text-sm font-bold text-[#15803D] tabular-nums">
+                {playedDisciplinesToday}/5 jugados
+              </span>
+            </div>
+            <p className="text-xs text-[#54665D] mt-1">
+              Compite contra los mánagers humanos hoy. Quien no entrene empata a 0 y pierde -1.
+            </p>
+
+            <div className="mt-4 grid grid-cols-3 sm:grid-cols-5 gap-2">
+              {(Object.keys(MINIGAME_META) as (keyof typeof MINIGAME_META)[]).map((key) => {
+                const entry = league.minigameScores.find(
+                  (s) => s.clubId === myClub.id && s.date === league.activeDate && s.type === key
+                );
+                const done = (entry?.attemptsUsed ?? 0) > 0;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => onNavigate('training')}
+                    className={`p-2.5 rounded-lg border text-center transition-colors cursor-pointer ${
+                      done
+                        ? 'bg-[#EEF7F0] border-[#15803D]/35 text-[#14532D]'
+                        : 'bg-[#F8FAF7] border-[#E1E7E0] text-[#4A5A52] hover:border-[#15803D]/50'
+                    }`}
+                  >
+                    <div className="text-[11px] font-semibold truncate">{MINIGAME_META[key].name}</div>
+                    <div className="font-mono text-xs font-bold mt-1 tabular-nums">
+                      {entry?.attemptsUsed ?? 0}/3
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="pt-4 border-t border-[#E6EBE5] flex items-center justify-between gap-3">
+            <div className="text-xs text-[#54665D]">
+              Balance base / jornada:{' '}
+              <strong
+                className={`font-mono tabular-nums ${
+                  netPerRound >= 0 ? 'text-[#15803D]' : 'text-[#B91C1C]'
+                }`}
+              >
+                {netPerRound >= 0 ? '+' : ''}
+                {formatMoney(netPerRound)}
+              </strong>
+              {' '}sin taquilla
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('training')}
+              className="text-sm font-semibold text-[#15803D] hover:text-[#14532D] whitespace-nowrap cursor-pointer"
+            >
+              Ir a Entrenar
+            </button>
+          </div>
+        </section>
+      </div>
+
+      {/* Bottom Split: League Standings + Social Feed */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Standings (6 cols) */}
+        <section className="lg:col-span-6 bg-white border border-[#DCE3DC] rounded-xl overflow-hidden">
+          <div className="px-5 py-4 border-b border-[#E6EBE5] flex items-center justify-between">
+            <div>
+              <h2 className="font-display text-2xl font-bold text-[#14201A]">Clasificación</h2>
+              <p className="text-xs text-[#54665D]">
+                Tu posición: {myPosition}º de {standings.length} · Temporada {league.currentSeason}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowFullTable((v) => !v)}
+              className="text-xs font-semibold text-[#15803D] hover:underline cursor-pointer"
+            >
+              {showFullTable ? 'Ver resumen' : `Ver todos (${standings.length})`}
+            </button>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-sm">
+              <thead>
+                <tr className="border-b border-[#E6EBE5] text-[11px] font-semibold text-[#64756C] bg-[#F8FAF7]">
+                  <th className="py-2.5 px-4 w-10">#</th>
+                  <th className="py-2.5 px-2">Club</th>
+                  <th className="py-2.5 px-2 text-right">PJ</th>
+                  <th className="py-2.5 px-2 text-right">DG</th>
+                  <th className="py-2.5 px-4 text-right">PTS</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#EEF2ED]">
+                {compactStandings.map((club) => {
+                  const rank = standings.findIndex((c) => c.id === club.id) + 1;
+                  const gd = club.standing.goalsFor - club.standing.goalsAgainst;
+                  const isMine = club.id === myClub.id;
+                  return (
+                    <tr
+                      key={club.id}
+                      className={isMine ? 'bg-[#EEF7F0] font-semibold' : 'hover:bg-[#F9FBF9]'}
+                    >
+                      <td className="py-2.5 px-4 font-mono text-xs tabular-nums text-[#54665D]">
+                        {rank}
+                      </td>
+                      <td className="py-2.5 px-2">
+                        <div className="flex items-center gap-2.5">
+                          <ClubCrest
+                            primaryColor={club.primaryColor}
+                            secondaryColor={club.secondaryColor}
+                            shortName={club.shortName}
+                            size={24}
+                          />
+                          <div className="min-w-0">
+                            <div className="text-[#14201A] truncate">{club.clubName}</div>
+                            <div className="text-[11px] font-normal text-[#64756C]">
+                              {club.isBot ? 'Bot IA' : club.managerName}
+                            </div>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums text-[#4A5A52]">
+                        {club.standing.played}
+                      </td>
+                      <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums text-[#4A5A52]">
+                        {gd > 0 ? `+${gd}` : gd}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono font-bold tabular-nums text-[#14201A]">
+                        {club.standing.points}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          {league.champions.length > 0 && (
+            <div className="px-5 py-3 bg-[#F8FAF7] border-t border-[#E6EBE5] flex items-center gap-2 text-xs text-[#4A5A52]">
+              <Trophy className="w-3.5 h-3.5 text-[#B45309] shrink-0" />
+              <span>
+                Último campeón (T{league.champions[0].season}):{' '}
+                <strong className="text-[#14201A]">{league.champions[0].clubName}</strong> (
+                {league.champions[0].points} pts)
+              </span>
+            </div>
+          )}
+        </section>
+
+        {/* League Social Feed (6 cols) */}
+        <section className="lg:col-span-6 bg-white border border-[#DCE3DC] rounded-xl overflow-hidden">
+          <div className="px-5 py-4 border-b border-[#E6EBE5] flex items-center justify-between">
+            <div>
+              <h2 className="font-display text-2xl font-bold text-[#14201A]">Muro de la Liga</h2>
+              <p className="text-xs text-[#54665D]">
+                Fichajes, rankings diarios de entrenamiento y resultados
+              </p>
+            </div>
+            <span className="text-xs font-mono text-[#64756C]">{league.inviteCode}</span>
+          </div>
+
+          <ul className="divide-y divide-[#EEF2ED] max-h-[360px] overflow-y-auto">
+            {league.feed.length === 0 ? (
+              <li className="p-6 text-sm text-[#64756C] text-center">
+                Aún no hay actividad registrada en la liga.
+              </li>
+            ) : (
+              league.feed.slice(0, 14).map((ev) => (
+                <li key={ev.id} className="px-5 py-3.5 hover:bg-[#FAFBF9] transition-colors">
+                  <div className="flex items-center gap-2 text-[11px] text-[#64756C]">
+                    <span className="font-semibold text-[#15803D]">{feedLabel(ev.category)}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono tabular-nums">
+                      {new Date(ev.createdAt).toLocaleTimeString('es-ES', {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-sm text-[#14201A] leading-snug">{ev.message}</p>
+                </li>
+              ))
+            )}
+          </ul>
+        </section>
+      </div>
+    </div>
+  );
+};
