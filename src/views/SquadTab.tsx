@@ -8,7 +8,13 @@ import {
   getTierLabel,
 } from '../engine/calculations';
 import { buildAutoLineup } from '../engine/generators';
-import { getStatBadgeClass, PlayerAvatar, TIER_STYLES } from '../components/PlayerAvatar';
+import {
+  getOvrBadgeClass,
+  getStatBadgeClass,
+  getTierFromOvr,
+  PlayerAvatar,
+  TIER_STYLES,
+} from '../components/PlayerAvatar';
 
 interface SquadTabProps {
   league: LeagueState;
@@ -261,7 +267,8 @@ export const SquadTab: React.FC<SquadTabProps> = ({
             <div className="mt-3 space-y-2 max-h-[250px] overflow-y-auto pr-1">
               {bench.map((p) => {
                 const isSelected = selectedPlayerId === p.id;
-                const tierTheme = TIER_STYLES[p.tier];
+                const tier = getTierFromOvr(p.ovr);
+                const tierTheme = TIER_STYLES[tier];
                 return (
                   <button
                     key={p.id}
@@ -276,7 +283,7 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                     <div className="flex items-center gap-2.5 min-w-0">
                       <PlayerAvatar
                         seed={p.avatarSeed}
-                        tier={p.tier}
+                        tier={tier}
                         primaryColor={myClub.primaryColor}
                         secondaryColor={myClub.secondaryColor}
                         size={36}
@@ -286,14 +293,14 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                         <div className="text-xs text-[#54665D] font-mono tabular-nums">
                           {p.position} ·{' '}
                           <span className={`font-semibold ${tierTheme.badgeText}`}>
-                            {getTierLabel(p.tier)}
+                            {getTierLabel(tier)}
                           </span>{' '}
                           · Energía {p.stamina}%
                         </div>
                       </div>
                     </div>
                     <div
-                      className={`font-mono text-sm font-bold tabular-nums shrink-0 px-2 py-0.5 rounded-md ${getStatBadgeClass(
+                      className={`font-mono text-sm font-bold tabular-nums shrink-0 px-2 py-0.5 rounded-md ${getOvrBadgeClass(
                         p.ovr
                       )}`}
                     >
@@ -368,14 +375,15 @@ export const SquadTab: React.FC<SquadTabProps> = ({
             <tbody className="divide-y divide-[#EEF2ED]">
               {filteredRoster.map((p) => {
                 const isStarter = myClub.tactics.starterIds.includes(p.id);
-                const tierTheme = TIER_STYLES[p.tier];
+                const tier = getTierFromOvr(p.ovr);
+                const tierTheme = TIER_STYLES[tier];
                 return (
                   <tr key={p.id} className={`${tierTheme.rowBg} transition-colors`}>
                     <td className="py-2.5 px-4">
                       <div className="flex items-center gap-3">
                         <PlayerAvatar
                           seed={p.avatarSeed}
-                          tier={p.tier}
+                          tier={tier}
                           primaryColor={myClub.primaryColor}
                           secondaryColor={myClub.secondaryColor}
                           size={38}
@@ -394,11 +402,11 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                       <span className="font-mono text-xs font-bold text-[#14201A]">{p.position}</span>
                       <span className="mx-1.5 text-[#A1B0A7]">·</span>
                       <span className={`text-xs font-semibold ${tierTheme.badgeText}`}>
-                        {getTierLabel(p.tier)}
+                        {getTierLabel(tier)}
                       </span>
                     </td>
                     <td className="py-2.5 px-2 text-right font-mono text-sm tabular-nums">
-                      <span className={`inline-block px-2 py-0.5 rounded ${getStatBadgeClass(p.ovr)}`}>
+                      <span className={`inline-block px-2 py-0.5 rounded ${getOvrBadgeClass(p.ovr)}`}>
                         {p.ovr}
                       </span>
                     </td>

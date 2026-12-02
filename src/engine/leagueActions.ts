@@ -175,11 +175,16 @@ export function requestJoinLeague(
   };
 }
 
+function collectUsedPlayerNames(players: Player[]): Set<string> {
+  return new Set(players.map((p) => p.name.toLowerCase()));
+}
+
 export function approvePendingMember(league: LeagueState, clubId: string): LeagueState {
   const target = league.clubs.find((c) => c.id === clubId && c.status === 'pending');
   if (!target) return league;
 
-  const squad = generateInitialSquad(clubId, `${league.id}_${league.currentSeason}`);
+  const usedNames = collectUsedPlayerNames(league.players);
+  const squad = generateInitialSquad(clubId, `${league.id}_${league.currentSeason}`, usedNames);
   const lineup = buildAutoLineup(squad, '4-4-2');
 
   let clubs = league.clubs.map((c) =>
@@ -245,10 +250,11 @@ export function startLeagueSeason(league: LeagueState): LeagueState {
 
   // Ensure every approved club has a squad
   let players = league.players.filter((p) => p.ownerClubId !== null);
+  const usedNames = collectUsedPlayerNames(players);
   const ensuredApproved = approved.map((c) => {
     const owned = players.filter((p) => p.ownerClubId === c.id);
     if (owned.length === 0) {
-      const sq = generateInitialSquad(c.id, `s${league.currentSeason}`);
+      const sq = generateInitialSquad(c.id, `s${league.currentSeason}`, usedNames);
       players = [...players, ...sq];
       const ln = buildAutoLineup(sq, c.tactics.formation);
       return {
@@ -268,13 +274,15 @@ export function startLeagueSeason(league: LeagueState): LeagueState {
     botsNeeded,
     ensuredApproved.map((c) => c.clubName),
     league.currentSeason,
-    `${league.id}_s${league.currentSeason}`
+    `${league.id}_s${league.currentSeason}`,
+    usedNames
   );
 
   const finalClubs = [...ensuredApproved, ...botPack.clubs];
   const marketPlayers = generateDailyMarketPlayers(
     league.marketSize,
-    `${league.id}_s${league.currentSeason}_${league.activeDate}`
+    `${league.id}_s${league.currentSeason}_${league.activeDate}`,
+    usedNames
   );
   const finalPlayers = [...players, ...botPack.players, ...marketPlayers].map((p) => ({
     ...p,
@@ -614,9 +622,11 @@ export function resolveDailyMarketAndRotate(league: LeagueState): LeagueState {
 
   // Remove unsold free agents and spawn fresh daily market rotation
   const ownedPlayers = players.filter((p) => p.ownerClubId !== null);
+  const usedNames = collectUsedPlayerNames(ownedPlayers);
   const freshMarket = generateDailyMarketPlayers(
     league.marketSize,
-    `${league.id}_${Date.now().toString(36)}`
+    `${league.id}_${Date.now().toString(36)}`,
+    usedNames
   );
 
   newFeeds.push(

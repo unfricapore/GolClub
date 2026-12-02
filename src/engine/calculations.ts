@@ -247,6 +247,9 @@ export function calculatePlayerTier(ovr: number): PlayerTier {
   return 'diamond';
 }
 
+/** Shared canonical helper mapping any OVR / stat (0-99) to its PlayerTier. */
+export const getTierFromOvr = calculatePlayerTier;
+
 export function getTierLabel(tier: PlayerTier): string {
   switch (tier) {
     case 'bronze':

@@ -34,18 +34,72 @@ export function createSeededRng(seedStr: string): () => number {
 }
 
 const FIRST_NAMES = [
+  // Españoles, vascos, catalanes y gallegos
   'Mateo', 'Lucas', 'Hugo', 'Iker', 'Nico', 'Gael', 'Bruno', 'Marco', 'Leo', 'Diego',
-  'Santi', 'Rafa', 'Tomi', 'Dani', 'Javi', 'Alex', 'Biel', 'Pol', 'Enzo', 'Thiago',
-  'Koke', 'Pau', 'Raúl', 'Saúl', 'Iván', 'Oier', 'Unai', 'Yeray', 'Mikel', 'Gabi',
-  'Luka', 'Sandro', 'Vitor', 'Rúben', 'Diogo', 'Kylian', 'Tariq', 'Sami', 'Nabil', 'Elias',
+  'Santi', 'Rafa', 'Tomi', 'Dani', 'Javi', 'Alex', 'Biel', 'Pol', 'Pau', 'Raúl',
+  'Saúl', 'Iván', 'Oier', 'Unai', 'Yeray', 'Mikel', 'Gabi', 'Aitor', 'Iñaki', 'Asier',
+  'Jon', 'Ander', 'Xabi', 'Marc', 'Oriol', 'Arnau', 'Ferran', 'Aleix', 'Guille', 'Quique',
+  'Borja', 'Álvaro', 'Adrián', 'Rubén', 'Óscar', 'Víctor', 'Héctor', 'César', 'Darío', 'Fabián',
+  'Gonzalo', 'Ignacio', 'Jorge', 'Manu', 'Mario', 'Martín', 'Miguel', 'Pablo', 'Rodrigo', 'Samuel',
+  'Sergio', 'Brais', 'Iago', 'Antón', 'Yago', 'Curro', 'Fran', 'Ismael', 'Néstor', 'Tadeo',
+  // Latinos y portugueses
+  'Enzo', 'Thiago', 'Vitor', 'Diogo', 'Sandro', 'Matías', 'Joaquín', 'Bautista', 'Franco', 'Facundo',
+  'Emiliano', 'Nahuel', 'Lautaro', 'Ramiro', 'Agustín', 'Esteban', 'Camilo', 'Andrés', 'Sebastián', 'Renato',
+  'Caio', 'Murilo', 'Henrique', 'Gustavo', 'Duarte', 'Gonçalo', 'Tiago', 'Afonso', 'Filipe', 'Tomás',
+  // Europeos e internacionales habituales en fútbol
+  'Luka', 'Elias', 'Tariq', 'Sami', 'Nabil', 'Filip', 'Milan', 'Stefan', 'Dorian', 'Léon',
+  'Théo', 'Jules', 'Bastien', 'Matteo', 'Lorenzo', 'Davide', 'Simone', 'Niccolò', 'Jonas', 'Niklas',
+  'Lukas', 'Timo', 'Bram', 'Daan', 'Sven', 'Kasper', 'Mikkel', 'Callum', 'Owen', 'Kieran',
 ];
 
 const LAST_NAMES = [
+  // Españoles y latinos
   'Vega', 'Rojas', 'Molina', 'Navarro', 'Torres', 'Vidal', 'Castro', 'Silva', 'Mendes', 'Soria',
   'Lozano', 'Pardo', 'Blanco', 'Mora', 'Cano', 'Ibarra', 'Rivas', 'Salas', 'Prado', 'Duarte',
   'Bravo', 'Ortega', 'Cortés', 'Campos', 'Báez', 'Vargas', 'Luna', 'Ramos', 'Aguilar', 'Gómez',
-  'Núñez', 'Peña', 'Suárez', 'Herrera', 'Garrido', 'Ferreira', 'Moretti', 'Kovacic', 'Bello', 'Sanz',
+  'Núñez', 'Peña', 'Suárez', 'Herrera', 'Garrido', 'Bello', 'Sanz', 'Acosta', 'Alonso', 'Álvarez',
+  'Arias', 'Arroyo', 'Benítez', 'Bermúdez', 'Cabrera', 'Calvo', 'Cárdenas', 'Carmona', 'Carrasco', 'Castillo',
+  'Cervantes', 'Chávez', 'Cordero', 'Crespo', 'Cruz', 'Delgado', 'Díaz', 'Domínguez', 'Durán', 'Escobar',
+  'Espinosa', 'Estévez', 'Expósito', 'Falcón', 'Fernández', 'Flores', 'Fuentes', 'Gallego', 'García', 'Giménez',
+  'Guerra', 'Guerrero', 'Gutiérrez', 'Hidalgo', 'Iglesias', 'Jiménez', 'Juárez', 'Lara', 'León', 'Linares',
+  'López', 'Macías', 'Marín', 'Márquez', 'Martínez', 'Medina', 'Mendoza', 'Merino', 'Miranda', 'Montes',
+  'Morales', 'Moreno', 'Muñoz', 'Nieto', 'Ochoa', 'Olivares', 'Orozco', 'Palacios', 'Paredes', 'Pastor',
+  'Peralta', 'Pérez', 'Pineda', 'Ponce', 'Prieto', 'Quintero', 'Ramírez', 'Reyes', 'Robles', 'Romero',
+  'Rubio', 'Ruiz', 'Salazar', 'Sánchez', 'Santana', 'Santos', 'Serrano', 'Solís', 'Soto', 'Tapia',
+  'Valdés', 'Valencia', 'Valverde', 'Vázquez', 'Velasco', 'Vera', 'Villalba', 'Zamora', 'Zárate', 'Zúñiga',
+  // Europeos
+  'Ferreira', 'Moretti', 'Kovacic', 'Bianchi', 'Conti', 'Ricci', 'Marchetti', 'Bellini', 'Lombardi', 'Gallo',
+  'Laurent', 'Morel', 'Girard', 'Mercier', 'Lefevre', 'Rousseau', 'Fontaine', 'Chevalier', 'Vogel', 'Keller',
+  'Weber', 'Richter', 'Bauer', 'Brandt', 'De Vries', 'Bakker', 'Jansen', 'Lindqvist', 'Nyman', 'Novak',
+  'Horvat', 'Petrovic', 'Babic', 'Fletcher', 'Bennett', 'Walsh', 'Byrne', 'McAllister', 'Carvalho', 'Tavares',
 ];
+
+function pickUniquePlayerName(rng: () => number, usedNames?: Set<string>): string {
+  const fCount = FIRST_NAMES.length;
+  const lCount = LAST_NAMES.length;
+  const startF = Math.floor(rng() * fCount);
+  const startL = Math.floor(rng() * lCount);
+
+  if (!usedNames) {
+    return `${FIRST_NAMES[startF]} ${LAST_NAMES[startL]}`;
+  }
+
+  for (let attempt = 0; attempt < 500; attempt++) {
+    const fi = (startF + attempt * 7) % fCount;
+    const li = (startL + attempt * 13 + Math.floor(attempt / fCount)) % lCount;
+    const candidate = `${FIRST_NAMES[fi]} ${LAST_NAMES[li]}`;
+    const key = candidate.toLowerCase();
+    if (!usedNames.has(key)) {
+      usedNames.add(key);
+      return candidate;
+    }
+  }
+
+  // Fallback if somehow exhausted (unreachable for <15,000 players)
+  const fallback = `${FIRST_NAMES[startF]} ${LAST_NAMES[startL]} Jr.`;
+  usedNames.add(fallback.toLowerCase());
+  return fallback;
+}
 
 const BOT_CLUBS = [
   { name: 'Atlético Norte', short: 'ATN', p: '#B91C1C', s: '#F8FAFC' },
@@ -75,10 +129,10 @@ export function generatePlayerForTargetOvr(
   ownerClubId: string | null,
   position: Position,
   targetOvr: number,
-  rng: () => number
+  rng: () => number,
+  usedNames?: Set<string>
 ): Player {
-  const first = FIRST_NAMES[Math.floor(rng() * FIRST_NAMES.length)];
-  const last = LAST_NAMES[Math.floor(rng() * LAST_NAMES.length)];
+  const fullName = pickUniquePlayerName(rng, usedNames);
 
   const spread = (offset: number, jitter = 6) =>
     clampStat(targetOvr + offset + Math.round((rng() * 2 - 1) * jitter));
@@ -142,7 +196,7 @@ export function generatePlayerForTargetOvr(
   return {
     id,
     ownerClubId,
-    name: `${first} ${last}`,
+    name: fullName,
     position,
     avatarSeed: `${id}_${Math.floor(rng() * 99999)}`,
     stats,
@@ -160,8 +214,13 @@ export function generatePlayerForTargetOvr(
  * PRD Requirement: Exactly 14 initial players covering POR, DEF, MED, DEL
  * with OVR strictly between 40 and 65.
  */
-export function generateInitialSquad(clubId: string, seed: string): Player[] {
+export function generateInitialSquad(
+  clubId: string,
+  seed: string,
+  usedNames?: Set<string>
+): Player[] {
   const rng = createSeededRng(`squad_${clubId}_${seed}`);
+  const localUsed = usedNames ?? new Set<string>();
   const positions: Position[] = [
     'POR', 'POR',
     'DEF', 'DEF', 'DEF', 'DEF',
@@ -172,7 +231,14 @@ export function generateInitialSquad(clubId: string, seed: string): Player[] {
   return positions.map((pos, idx) => {
     // Strictly between 40 and 65 inclusive
     const targetOvr = randInt(rng, 42, 64);
-    const p = generatePlayerForTargetOvr(`pl_${clubId}_${idx + 1}`, clubId, pos, targetOvr, rng);
+    const p = generatePlayerForTargetOvr(
+      `pl_${clubId}_${idx + 1}`,
+      clubId,
+      pos,
+      targetOvr,
+      rng,
+      localUsed
+    );
     // Double-check strict 40-65 clamp invariant
     if (p.ovr < 40 || p.ovr > 65) {
       const clampedOvr = Math.max(40, Math.min(65, p.ovr));
@@ -213,9 +279,14 @@ export function buildAutoLineup(
   };
 }
 
-export function generateDailyMarketPlayers(count: number, seed: string): Player[] {
+export function generateDailyMarketPlayers(
+  count: number,
+  seed: string,
+  usedNames?: Set<string>
+): Player[] {
   const clampedCount = Math.max(10, Math.min(50, count));
   const rng = createSeededRng(`market_${seed}`);
+  const localUsed = usedNames ?? new Set<string>();
   const posPool: Position[] = ['POR', 'DEF', 'DEF', 'DEF', 'MED', 'MED', 'MED', 'DEL', 'DEL'];
   const result: Player[] = [];
 
@@ -233,7 +304,7 @@ export function generateDailyMarketPlayers(count: number, seed: string): Player[
     }
     const pos = posPool[Math.floor(rng() * posPool.length)];
     result.push(
-      generatePlayerForTargetOvr(`mkt_${seed}_${i + 1}`, null, pos, targetOvr, rng)
+      generatePlayerForTargetOvr(`mkt_${seed}_${i + 1}`, null, pos, targetOvr, rng, localUsed)
     );
   }
   return result;
@@ -243,9 +314,11 @@ export function generateBotClubsAndPlayers(
   neededCount: number,
   existingClubNames: string[],
   season: number,
-  seed: string
+  seed: string,
+  usedNames?: Set<string>
 ): { clubs: Club[]; players: Player[] } {
   const rng = createSeededRng(`bots_${seed}`);
+  const localUsed = usedNames ?? new Set<string>();
   const used = new Set(existingClubNames.map((n) => n.toLowerCase()));
   const clubs: Club[] = [];
   const players: Player[] = [];
@@ -262,7 +335,7 @@ export function generateBotClubsAndPlayers(
     cursor++;
 
     const clubId = `bot_${seed}_${i + 1}`;
-    const squad = generateInitialSquad(clubId, `${seed}_${i}`);
+    const squad = generateInitialSquad(clubId, `${seed}_${i}`, localUsed);
     const formations: FormationId[] = ['4-4-2', '4-3-3', '3-5-2', '4-2-3-1', '5-3-2'];
     const formation = formations[Math.floor(rng() * formations.length)];
     const lineup = buildAutoLineup(squad, formation);
@@ -422,8 +495,9 @@ export function createDemoLeagueState(
   const demoSeed =
     seedOverride ?? `demo_${Date.now().toString(36)}_${Math.floor(Math.random() * 1_000_000)}`;
 
+  const usedNames = new Set<string>();
   const userClubId = `club_${userId}`;
-  const userSquad = generateInitialSquad(userClubId, `${demoSeed}_user`);
+  const userSquad = generateInitialSquad(userClubId, `${demoSeed}_user`, usedNames);
   const userLineup = buildAutoLineup(userSquad, '4-3-3');
 
   const userClub: Club = {
@@ -461,7 +535,7 @@ export function createDemoLeagueState(
   const allPlayers: Player[] = [...userSquad];
 
   for (const fp of friendPresets) {
-    const sq = generateInitialSquad(fp.id, `${demoSeed}_${fp.id}`);
+    const sq = generateInitialSquad(fp.id, `${demoSeed}_${fp.id}`, usedNames);
     const ln = buildAutoLineup(sq, fp.form);
     allPlayers.push(...sq);
     friendClubs.push({
@@ -495,13 +569,14 @@ export function createDemoLeagueState(
     6,
     [userClub.clubName, ...friendClubs.map((c) => c.clubName)],
     season,
-    `${demoSeed}_bots`
+    `${demoSeed}_bots`,
+    usedNames
   );
   const clubs = [userClub, ...friendClubs, ...bots.clubs];
   allPlayers.push(...bots.players);
 
   // Daily market players (16 players)
-  const marketPlayers = generateDailyMarketPlayers(16, `${today}_${demoSeed}`);
+  const marketPlayers = generateDailyMarketPlayers(16, `${today}_${demoSeed}`, usedNames);
   allPlayers.push(...marketPlayers);
 
   // Schedule: next match starts in 45 minutes so countdown looks authentic & user can launch anytime

@@ -18,7 +18,12 @@ import {
   sortStandings,
 } from '../engine/calculations';
 import { ClubCrest } from '../components/ClubCrest';
-import { getStatBadgeClass, PlayerAvatar, TIER_STYLES } from '../components/PlayerAvatar';
+import {
+  getOvrBadgeClass,
+  getTierFromOvr,
+  PlayerAvatar,
+  TIER_STYLES,
+} from '../components/PlayerAvatar';
 
 interface LeagueTabProps {
   league: LeagueState;
@@ -518,7 +523,8 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
                 <tbody className="divide-y divide-[#EEF2ED]">
                   {topScorers.slice(0, 25).map((sc, idx) => {
                     const rank = idx + 1;
-                    const tierTheme = TIER_STYLES[sc.tier];
+                    const tier = getTierFromOvr(sc.ovr);
+                    const tierTheme = TIER_STYLES[tier];
                     return (
                       <tr key={sc.key} className={`${tierTheme.rowBg} transition-colors`}>
                         <td className="py-2.5 pl-4 pr-2 font-mono text-xs tabular-nums">
@@ -540,7 +546,7 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
                           <div className="flex items-center gap-2.5 min-w-0">
                             <PlayerAvatar
                               seed={sc.avatarSeed}
-                              tier={sc.tier}
+                              tier={tier}
                               primaryColor={sc.primaryColor}
                               secondaryColor={sc.secondaryColor}
                               size={36}
@@ -553,7 +559,7 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
                                 <span className="font-mono font-bold text-[#14201A]">{sc.position}</span>
                                 {' · '}
                                 <span className={`font-semibold ${tierTheme.badgeText}`}>
-                                  {getTierLabel(sc.tier)}
+                                  {getTierLabel(tier)}
                                 </span>
                               </div>
                             </div>
@@ -573,7 +579,7 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
                           </div>
                         </td>
                         <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums">
-                          <span className={`inline-block px-2 py-0.5 rounded ${getStatBadgeClass(sc.ovr)}`}>
+                          <span className={`inline-block px-2 py-0.5 rounded ${getOvrBadgeClass(sc.ovr)}`}>
                             {sc.ovr}
                           </span>
                         </td>

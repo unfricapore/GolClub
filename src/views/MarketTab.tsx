@@ -2,7 +2,13 @@ import React, { useMemo, useState } from 'react';
 import { Check, RefreshCw, Send, X } from 'lucide-react';
 import type { Club, LeagueState, Player, PlayerTier, Position } from '../types/game';
 import { formatMoney, getTierLabel } from '../engine/calculations';
-import { getStatBadgeClass, PlayerAvatar, TIER_STYLES } from '../components/PlayerAvatar';
+import {
+  getOvrBadgeClass,
+  getStatBadgeClass,
+  getTierFromOvr,
+  PlayerAvatar,
+  TIER_STYLES,
+} from '../components/PlayerAvatar';
 import { ClubCrest } from '../components/ClubCrest';
 
 interface MarketTabProps {
@@ -271,7 +277,8 @@ export const MarketTab: React.FC<MarketTabProps> = ({
           {/* Market Players Grid */}
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {marketPlayers.map((p) => {
-              const tierTheme = TIER_STYLES[p.tier];
+              const tier = getTierFromOvr(p.ovr);
+              const tierTheme = TIER_STYLES[tier];
               const existingBid = myBidByPlayer.get(p.id);
               const suggestedBid = p.marketValue + 50_000;
               return (
@@ -284,7 +291,7 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                       <div className="flex items-center gap-3 min-w-0">
                         <PlayerAvatar
                           seed={p.avatarSeed}
-                          tier={p.tier}
+                          tier={tier}
                           primaryColor="#334155"
                           secondaryColor="#F8FAFC"
                           size={48}
@@ -295,14 +302,14 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                             <span className="font-mono font-bold text-[#14201A]">{p.position}</span>
                             {' · '}
                             <span className={`font-semibold ${tierTheme.badgeText}`}>
-                              {getTierLabel(p.tier)}
+                              {getTierLabel(tier)}
                             </span>
                           </div>
                         </div>
                       </div>
                       <div className="text-right shrink-0">
                         <div
-                          className={`font-mono text-xl font-bold tabular-nums leading-none px-2 py-1 rounded-lg ${getStatBadgeClass(
+                          className={`font-mono text-xl font-bold tabular-nums leading-none px-2 py-1 rounded-lg ${getOvrBadgeClass(
                             p.ovr
                           )}`}
                         >
