@@ -127,6 +127,7 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
                     primaryColor={club.primaryColor}
                     secondaryColor={club.secondaryColor}
                     size={30}
+                    darkFrame
                   />
                   <div className="min-w-0">
                     <div className="text-xs font-semibold text-white truncate">{p.name}</div>

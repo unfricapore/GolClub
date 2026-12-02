@@ -208,6 +208,7 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
                   primaryColor={club.primaryColor}
                   secondaryColor={club.secondaryColor}
                   size={30}
+                  darkFrame
                 />
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5 min-w-0">
@@ -384,6 +385,7 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
                   primaryColor={mvpClub.primaryColor}
                   secondaryColor={mvpClub.secondaryColor}
                   size={56}
+                  darkFrame
                 />
                 <div className="min-w-0">
                   <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[#FEF3C7] text-[#854D0E] text-[10px] font-bold tracking-wide">

@@ -5,10 +5,13 @@ import {
   Dumbbell,
   Home,
   LogOut,
+  Moon,
   ShoppingBag,
+  Sun,
   Trophy,
   Users,
 } from 'lucide-react';
+import { useTheme } from './context/ThemeContext';
 import type {
   FormationId,
   LeagueState,
@@ -80,6 +83,7 @@ const TABS: { id: TabId; label: string; icon: React.ComponentType<{ className?: 
 ];
 
 export default function App() {
+  const { isDark, toggleTheme } = useTheme();
   const [user, setUser] = useState<UserProfile | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [authLoading, setAuthLoading] = useState(false);
@@ -417,15 +421,15 @@ export default function App() {
     : undefined;
 
   return (
-    <div className="min-h-screen bg-[#F3F5F2] text-[#14201A] flex flex-col pb-16 md:pb-0 overflow-x-hidden">
+    <div className="min-h-screen bg-[var(--bg-app)] text-[var(--text-primary)] flex flex-col pb-16 md:pb-0 overflow-x-hidden transition-colors duration-200">
       {/* Top Bar (Strict 3-Zone Contract) */}
-      <header className="sticky top-0 z-30 bg-white border-b border-[#DCE3DC]">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-8">
+      <header className="sticky top-0 z-30 bg-[var(--bg-card)] border-b border-[var(--border-subtle)] transition-colors duration-200">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4 sm:gap-8">
           {/* Zone 1: Single-line Brand Wordmark */}
           <button
             type="button"
             onClick={() => setActiveTab('dashboard')}
-            className="font-display text-2xl font-extrabold tracking-wide text-[#14201A] whitespace-nowrap shrink-0 cursor-pointer"
+            className="font-display text-2xl font-extrabold tracking-wide text-[var(--text-primary)] whitespace-nowrap shrink-0 cursor-pointer"
           >
             GolClub
           </button>
@@ -444,8 +448,8 @@ export default function App() {
                   onClick={() => setActiveTab(tab.id)}
                   className={`h-full inline-flex items-center text-sm font-semibold border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     active
-                      ? 'border-[#15803D] text-[#15803D]'
-                      : 'border-transparent text-[#54665D] hover:text-[#14201A]'
+                      ? 'border-[var(--accent-bright)] text-[var(--accent-bright)]'
+                      : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                   }`}
                 >
                   {tab.label}
@@ -454,12 +458,25 @@ export default function App() {
             })}
           </nav>
 
-          {/* Zone 3: Single Primary Action + Sign Out */}
+          {/* Zone 3: Theme Toggle + Ligas Action + Sign Out */}
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
+              onClick={toggleTheme}
+              aria-label={isDark ? 'Cambiar a modo claro' : 'Cambiar a modo oscuro'}
+              title={isDark ? 'Cambiar a modo claro' : 'Cambiar a modo oscuro'}
+              className="p-2 rounded-lg bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-all duration-200 cursor-pointer"
+            >
+              {isDark ? (
+                <Sun className="w-4 h-4 text-[#FDE047] transition-transform duration-200" />
+              ) : (
+                <Moon className="w-4 h-4 text-[#54665D] transition-transform duration-200" />
+              )}
+            </button>
+            <button
+              type="button"
               onClick={() => setShowLeagueModal(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-[#15803D] hover:bg-[#166534] text-white text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Trophy className="w-3.5 h-3.5" />
               Ligas
@@ -469,7 +486,7 @@ export default function App() {
               onClick={() => void handleSignOut()}
               aria-label="Cerrar sesión"
               title="Salir a inicio"
-              className="p-2 text-[#54665D] hover:text-[#14201A] hover:bg-[#F3F5F2] rounded-lg transition-colors cursor-pointer"
+              className="p-2 text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] rounded-lg transition-colors cursor-pointer"
             >
               <LogOut className="w-4 h-4" />
             </button>
@@ -482,7 +499,7 @@ export default function App() {
         {/* Persistent Club Status & Economy Strip */}
         <section
           aria-label="Resumen persistente del club"
-          className="bg-white border border-[#DCE3DC] rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-4"
+          className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-4 transition-colors duration-200"
         >
           <div className="flex items-center gap-3 min-w-0">
             <ClubCrest
@@ -492,33 +509,33 @@ export default function App() {
               size={34}
             />
             <div className="min-w-0">
-              <div className="font-display text-xl font-bold leading-none text-[#14201A] truncate">
+              <div className="font-display text-xl font-bold leading-none text-[var(--text-primary)] truncate">
                 {myClub.clubName}
               </div>
-              <div className="text-xs text-[#54665D] mt-0.5 truncate">
+              <div className="text-xs text-[var(--text-secondary)] mt-0.5 truncate">
                 {activeLeague.name} · Posición{' '}
-                <strong className="font-mono text-[#14201A]">{myRank || '-'}º</strong>
+                <strong className="font-mono text-[var(--text-primary)]">{myRank || '-'}º</strong>
               </div>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs font-mono tabular-nums">
             <div>
-              <span className="text-[#64756C] font-sans mr-1.5">Presupuesto</span>
-              <strong className="text-sm text-[#14201A]" data-testid="club-budget">
+              <span className="text-[var(--text-muted)] font-sans mr-1.5">Presupuesto</span>
+              <strong className="text-sm text-[var(--text-primary)]" data-testid="club-budget">
                 {formatMoney(myClub.budget)}
               </strong>
             </div>
             <div>
-              <span className="text-[#64756C] font-sans mr-1.5">Balance/Jor</span>
-              <strong className={perRoundNet >= 0 ? 'text-[#15803D]' : 'text-[#B91C1C]'}>
+              <span className="text-[var(--text-muted)] font-sans mr-1.5">Balance/Jor</span>
+              <strong className={perRoundNet >= 0 ? 'text-[var(--accent-bright)]' : 'text-[var(--danger-text)]'}>
                 {perRoundNet >= 0 ? '+' : ''}
                 {formatMoney(perRoundNet)}
               </strong>
             </div>
             <div>
-              <span className="text-[#64756C] font-sans mr-1.5">Próx. Partido</span>
-              <strong className="text-[#15803D]">{countdownLabel}</strong>
+              <span className="text-[var(--text-muted)] font-sans mr-1.5">Próx. Partido</span>
+              <strong className="text-[var(--accent-bright)]">{countdownLabel}</strong>
             </div>
           </div>
         </section>
@@ -622,7 +639,7 @@ export default function App() {
       {/* Mobile Bottom Navigation Bar (height 56px, well under 15% mobile sticky cap) */}
       <nav
         aria-label="Navegación móvil"
-        className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t border-[#DCE3DC] h-14 grid grid-cols-6"
+        className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-[var(--bg-card)] border-t border-[var(--border-subtle)] h-14 grid grid-cols-6 transition-colors duration-200"
       >
         {TABS.map((tab) => {
           const Icon = tab.icon;
@@ -633,7 +650,7 @@ export default function App() {
               type="button"
               onClick={() => setActiveTab(tab.id)}
               className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold cursor-pointer min-w-0 px-0.5 ${
-                active ? 'text-[#15803D]' : 'text-[#64756C]'
+                active ? 'text-[var(--accent-bright)]' : 'text-[var(--text-muted)]'
               }`}
             >
               <Icon className="w-4 h-4 shrink-0" />

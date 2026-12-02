@@ -142,26 +142,26 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
   return (
     <div className="space-y-5">
       {/* Header & Responsive Sub-Navigation */}
-      <section className="bg-white border border-[#DCE3DC] rounded-xl p-4 sm:p-5 space-y-4">
+      <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
-            <h2 className="font-display text-2xl sm:text-3xl font-bold text-[#14201A] leading-tight">
+            <h2 className="font-display text-2xl sm:text-3xl font-bold text-[var(--text-primary)] leading-tight">
               {league.name}
             </h2>
-            <p className="text-xs sm:text-sm text-[#54665D] mt-0.5">
+            <p className="text-xs sm:text-sm text-[var(--text-secondary)] mt-0.5">
               Temporada {league.currentSeason} · Jornada {league.currentRound || 0}/{league.totalRounds || 0} ·{' '}
               {league.matchesPerDay} partido(s)/día ({league.matchHours?.join(' y ') || '20:00'})
             </p>
           </div>
-          <div className="flex items-center gap-2 text-xs font-mono bg-[#F4F7F4] border border-[#E2E8E2] rounded-lg px-3 py-1.5 text-[#33413A] shrink-0">
+          <div className="flex items-center gap-2 text-xs font-mono bg-[var(--bg-elevated)] border border-[var(--border-inner)] rounded-lg px-3 py-1.5 text-[var(--text-secondary)] shrink-0">
             <span>{standings.length} clubes</span>
-            <span className="text-[#9AA8A0]">·</span>
+            <span className="text-[var(--text-muted)]">·</span>
             <span>{finishedCount}/{seasonMatches.length} jugados</span>
           </div>
         </div>
 
         {/* 4-column grid on mobile so it NEVER overflows */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 p-1 bg-[#F1F4F0] rounded-lg">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 p-1 bg-[var(--bg-pill)] rounded-lg border border-[var(--border-inner)]">
           {subTabs.map((t) => {
             const Icon = t.icon;
             const active = subTab === t.id;
@@ -172,8 +172,8 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
                 onClick={() => setSubTab(t.id)}
                 className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
                   active
-                    ? 'bg-white text-[#14201A] shadow-xs'
-                    : 'text-[#54665D] hover:text-[#14201A]'
+                    ? 'bg-[var(--bg-card)] dark:bg-[#1E3529] text-[var(--text-primary)] shadow-xs'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                 }`}
               >
                 <Icon className="w-3.5 h-3.5 shrink-0" />
@@ -187,30 +187,30 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
 
       {/* SUBTAB 1: FULL STANDINGS */}
       {subTab === 'standings' && (
-        <section className="bg-white border border-[#DCE3DC] rounded-xl overflow-hidden">
-          <div className="px-4 sm:px-5 py-3.5 border-b border-[#E6EBE5] flex flex-wrap items-center justify-between gap-2">
+        <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl overflow-hidden">
+          <div className="px-4 sm:px-5 py-3.5 border-b border-[var(--border-inner)] flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h3 className="font-display text-2xl font-bold text-[#14201A]">
+              <h3 className="font-display text-2xl font-bold text-[var(--text-primary)]">
                 Clasificación · Temporada {league.currentSeason}
               </h3>
-              <p className="text-xs text-[#54665D]">
+              <p className="text-xs text-[var(--text-secondary)]">
                 Desempate por puntos, diferencia de goles (DG) y goles a favor (GF).
               </p>
             </div>
-            <div className="flex items-center gap-3 text-[11px] text-[#54665D]">
+            <div className="flex items-center gap-3 text-[11px] text-[var(--text-secondary)]">
               <span className="inline-flex items-center gap-1">
-                <span className="w-2.5 h-2.5 rounded-full bg-[#CA8A04]" /> Líder
+                <span className="w-2.5 h-2.5 rounded-full bg-[#CA8A04] dark:bg-[#FDE047]" /> Líder
               </span>
               <span className="inline-flex items-center gap-1">
-                <span className="w-2.5 h-2.5 rounded-full bg-[#15803D]" /> Podio
+                <span className="w-2.5 h-2.5 rounded-full bg-[#15803D] dark:bg-[#56D382]" /> Podio
               </span>
             </div>
           </div>
 
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto app-scrollbar">
             <table className="w-full text-left border-collapse text-sm">
               <thead>
-                <tr className="border-b border-[#E6EBE5] bg-[#F8FAF7] text-[11px] font-semibold text-[#64756C]">
+                <tr className="border-b border-[var(--border-inner)] bg-[var(--bg-elevated)] text-[11px] font-semibold text-[var(--text-muted)]">
                   <th className="py-2.5 pl-4 pr-2 w-10">#</th>
                   <th className="py-2.5 px-2">Club</th>
                   <th className="py-2.5 px-2 text-right">PJ</th>
@@ -223,7 +223,7 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
                   <th className="py-2.5 pl-2 pr-4 text-right">PTS</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#EEF2ED]">
+              <tbody className="divide-y divide-[var(--border-inner)]">
                 {standings.map((club, idx) => {
                   const rank = idx + 1;
                   const gd = club.standing.goalsFor - club.standing.goalsAgainst;
@@ -233,20 +233,20 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
                       key={club.id}
                       className={
                         isMine
-                          ? 'bg-[#EEF7F0] font-semibold'
+                          ? 'bg-[var(--bg-highlight)] font-semibold'
                           : rank === 1
-                          ? 'bg-[#FFFDF2] hover:bg-[#FEF9DC]'
-                          : 'hover:bg-[#FAFBF9]'
+                          ? 'bg-[#FFFDF2] hover:bg-[#FEF9DC] dark:bg-[#EAB308]/10 dark:hover:bg-[#EAB308]/16'
+                          : 'hover:bg-[var(--bg-hover)]/50 transition-colors'
                       }
                     >
                       <td className="py-2.5 pl-4 pr-2 font-mono text-xs tabular-nums">
                         <span
                           className={`inline-flex items-center justify-center w-6 h-6 rounded-md font-bold ${
                             rank === 1
-                              ? 'bg-[#FEF3C7] text-[#854D0E] border border-[#F5C84B]'
+                              ? 'tier-ovr-gold'
                               : rank <= 3
-                              ? 'bg-[#DCFCE7] text-[#166534]'
-                              : 'text-[#54665D]'
+                              ? 'bg-[#DCFCE7] text-[#166534] dark:bg-[#3E8E52]/25 dark:text-[#56D382]'
+                              : 'text-[var(--text-secondary)]'
                           }`}
                         >
                           {rank}
@@ -261,41 +261,41 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
                             size={26}
                           />
                           <div className="min-w-0">
-                            <div className="text-[#14201A] truncate max-w-[140px] sm:max-w-none">
+                            <div className="text-[var(--text-primary)] truncate max-w-[140px] sm:max-w-none">
                               {club.clubName}
                             </div>
-                            <div className="text-[11px] font-normal text-[#64756C] truncate">
+                            <div className="text-[11px] font-normal text-[var(--text-muted)] truncate">
                               {club.isBot ? 'Bot IA' : club.managerName}
                             </div>
                           </div>
                         </div>
                       </td>
-                      <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums text-[#4A5A52]">
+                      <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums text-[var(--text-secondary)]">
                         {club.standing.played}
                       </td>
-                      <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums text-[#15803D]">
+                      <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums text-[var(--accent-bright)]">
                         {club.standing.wins}
                       </td>
-                      <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums text-[#64756C]">
+                      <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums text-[var(--text-muted)]">
                         {club.standing.draws}
                       </td>
-                      <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums text-[#B91C1C]">
+                      <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums text-[var(--danger-text)]">
                         {club.standing.losses}
                       </td>
-                      <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums text-[#4A5A52] hidden sm:table-cell">
+                      <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums text-[var(--text-secondary)] hidden sm:table-cell">
                         {club.standing.goalsFor}
                       </td>
-                      <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums text-[#4A5A52] hidden sm:table-cell">
+                      <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums text-[var(--text-secondary)] hidden sm:table-cell">
                         {club.standing.goalsAgainst}
                       </td>
                       <td
                         className={`py-2.5 px-2 text-right font-mono text-xs tabular-nums ${
-                          gd > 0 ? 'text-[#15803D]' : gd < 0 ? 'text-[#B91C1C]' : 'text-[#64756C]'
+                          gd > 0 ? 'text-[var(--accent-bright)]' : gd < 0 ? 'text-[var(--danger-text)]' : 'text-[var(--text-muted)]'
                         }`}
                       >
                         {gd > 0 ? `+${gd}` : gd}
                       </td>
-                      <td className="py-2.5 pl-2 pr-4 text-right font-mono text-sm font-bold tabular-nums text-[#14201A]">
+                      <td className="py-2.5 pl-2 pr-4 text-right font-mono text-sm font-bold tabular-nums text-[var(--text-primary)]">
                         {club.standing.points}
                       </td>
                     </tr>
@@ -309,8 +309,8 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
 
       {/* SUBTAB 2: CALENDAR & RESULTS */}
       {subTab === 'calendar' && (
-        <section className="bg-white border border-[#DCE3DC] rounded-xl overflow-hidden">
-          <div className="px-4 sm:px-5 py-4 border-b border-[#E6EBE5] flex flex-wrap items-center justify-between gap-3">
+        <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl overflow-hidden">
+          <div className="px-4 sm:px-5 py-4 border-b border-[var(--border-inner)] flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               {!onlyMyMatches && (
                 <>
@@ -319,7 +319,7 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
                     disabled={selectedRound <= 1}
                     onClick={() => setSelectedRound((r) => Math.max(1, r - 1))}
                     aria-label="Jornada anterior"
-                    className="p-1.5 rounded-lg border border-[#DCE3DC] bg-[#F8FAF7] text-[#14201A] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                    className="p-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
                   >
                     <ChevronLeft className="w-4 h-4" />
                   </button>
@@ -327,7 +327,7 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
                     aria-label="Seleccionar jornada"
                     value={selectedRound}
                     onChange={(e) => setSelectedRound(Number(e.target.value))}
-                    className="px-3 py-1.5 text-sm font-semibold bg-[#F8FAF7] border border-[#DCE3DC] rounded-lg text-[#14201A] cursor-pointer"
+                    className="px-3 py-1.5 text-sm font-semibold bg-[var(--bg-elevated)] border border-[var(--border-subtle)] rounded-lg text-[var(--text-primary)] cursor-pointer"
                   >
                     {Array.from({ length: maxRound }, (_, i) => i + 1).map((r) => (
                       <option key={r} value={r}>
@@ -341,14 +341,14 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
                     disabled={selectedRound >= maxRound}
                     onClick={() => setSelectedRound((r) => Math.min(maxRound, r + 1))}
                     aria-label="Jornada siguiente"
-                    className="p-1.5 rounded-lg border border-[#DCE3DC] bg-[#F8FAF7] text-[#14201A] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                    className="p-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
                   >
                     <ChevronRight className="w-4 h-4" />
                   </button>
                 </>
               )}
               {onlyMyMatches && (
-                <h3 className="font-display text-2xl font-bold text-[#14201A]">
+                <h3 className="font-display text-2xl font-bold text-[var(--text-primary)]">
                   Calendario de {myClub.clubName}
                 </h3>
               )}
@@ -359,8 +359,8 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
               onClick={() => setOnlyMyMatches((v) => !v)}
               className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
                 onlyMyMatches
-                  ? 'bg-[#15803D] text-white border-[#15803D]'
-                  : 'bg-[#F8FAF7] text-[#14201A] border-[#DCE3DC] hover:border-[#15803D]'
+                  ? 'bg-[var(--accent-primary)] text-white border-[var(--accent-primary)]'
+                  : 'bg-[var(--bg-elevated)] text-[var(--text-primary)] border-[var(--border-subtle)] hover:border-[var(--accent-primary)]'
               }`}
             >
               {onlyMyMatches ? 'Ver por jornadas' : 'Solo mis partidos'}
@@ -368,11 +368,11 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
           </div>
 
           {displayedMatches.length === 0 ? (
-            <div className="p-8 text-center text-sm text-[#64756C]">
+            <div className="p-8 text-center text-sm text-[var(--text-muted)]">
               Todavía no hay calendario generado para esta temporada.
             </div>
           ) : (
-            <div className="divide-y divide-[#EEF2ED]">
+            <div className="divide-y divide-[var(--border-inner)]">
               {displayedMatches.map((m) => {
                 const home = clubMap.get(m.homeClubId);
                 const away = clubMap.get(m.awayClubId);
@@ -387,11 +387,11 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
                   <div
                     key={m.id}
                     className={`px-4 sm:px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-                      isMine ? 'bg-[#F4FAF5]' : ''
+                      isMine ? 'bg-[var(--bg-highlight)]/80' : ''
                     }`}
                   >
-                    <div className="flex items-center justify-between sm:justify-start gap-2 text-[11px] font-mono text-[#64756C] sm:w-32 shrink-0">
-                      <span className="font-bold text-[#14201A]">J{m.round}</span>
+                    <div className="flex items-center justify-between sm:justify-start gap-2 text-[11px] font-mono text-[var(--text-muted)] sm:w-32 shrink-0">
+                      <span className="font-bold text-[var(--text-primary)]">J{m.round}</span>
                       <span>{formatMatchDate(m.scheduledAt)}</span>
                     </div>
 
@@ -399,7 +399,7 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
                       <div className="flex items-center justify-end gap-2 min-w-0">
                         <span
                           className={`text-xs sm:text-sm truncate text-right ${
-                            home.id === myClub.id ? 'font-bold text-[#15803D]' : 'font-medium text-[#14201A]'
+                            home.id === myClub.id ? 'font-bold text-[var(--accent-bright)]' : 'font-medium text-[var(--text-primary)]'
                           }`}
                         >
                           {home.clubName}
@@ -412,7 +412,7 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
                         />
                       </div>
 
-                      <div className="px-2.5 py-1 rounded-md bg-[#F1F4F0] font-mono text-xs sm:text-sm font-bold text-[#14201A] tabular-nums text-center min-w-[58px]">
+                      <div className="px-2.5 py-1 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-inner)] font-mono text-xs sm:text-sm font-bold text-[var(--text-primary)] tabular-nums text-center min-w-[58px]">
                         {m.status === 'scheduled' ? 'vs' : `${m.homeScore} - ${m.awayScore}`}
                       </div>
 
@@ -425,7 +425,7 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
                         />
                         <span
                           className={`text-xs sm:text-sm truncate ${
-                            away.id === myClub.id ? 'font-bold text-[#15803D]' : 'font-medium text-[#14201A]'
+                            away.id === myClub.id ? 'font-bold text-[var(--accent-bright)]' : 'font-medium text-[var(--text-primary)]'
                           }`}
                         >
                           {away.clubName}
@@ -438,7 +438,7 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
                         <button
                           type="button"
                           onClick={() => onOpenMatch(m)}
-                          className="px-2.5 py-1 rounded-md text-xs font-semibold bg-[#EEF2ED] hover:bg-[#DCE3DC] text-[#14201A] cursor-pointer whitespace-nowrap"
+                          className="px-2.5 py-1 rounded-md text-xs font-semibold bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--text-primary)] cursor-pointer whitespace-nowrap"
                         >
                           Ver Resumen
                         </button>
@@ -447,7 +447,7 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
                         <button
                           type="button"
                           onClick={() => onOpenMatch(m)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold bg-[#15803D] hover:bg-[#166534] text-white cursor-pointer whitespace-nowrap"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white cursor-pointer whitespace-nowrap"
                         >
                           <Play className="w-3 h-3" />
                           En vivo
@@ -457,7 +457,7 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
                         <button
                           type="button"
                           onClick={() => onOpenMatch(m)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold bg-[#F3F5F2] hover:bg-[#E2E8E0] text-[#14201A] border border-[#DCE3DC] cursor-pointer whitespace-nowrap"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] border border-[var(--border-subtle)] cursor-pointer whitespace-nowrap"
                         >
                           <Eye className="w-3 h-3" />
                           Ver Previa
@@ -467,7 +467,7 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
                         <button
                           type="button"
                           onClick={() => onOpenMatch(m, true)}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-semibold bg-[#FEF3C7] text-[#854D0E] border border-[#F5C84B] hover:bg-[#FDE68A] cursor-pointer"
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-semibold tier-ovr-gold cursor-pointer"
                           title="Botón temporal de Admin para pruebas"
                         >
                           <FastForward className="w-3 h-3" />
@@ -485,25 +485,25 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
 
       {/* SUBTAB 3: TOP SCORERS */}
       {subTab === 'scorers' && (
-        <section className="bg-white border border-[#DCE3DC] rounded-xl overflow-hidden">
-          <div className="px-4 sm:px-5 py-4 border-b border-[#E6EBE5]">
-            <h3 className="font-display text-2xl font-bold text-[#14201A]">
+        <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl overflow-hidden">
+          <div className="px-4 sm:px-5 py-4 border-b border-[var(--border-inner)]">
+            <h3 className="font-display text-2xl font-bold text-[var(--text-primary)]">
               Máximos Goleadores · Temporada {league.currentSeason}
             </h3>
-            <p className="text-xs text-[#54665D]">
+            <p className="text-xs text-[var(--text-secondary)]">
               Tabla de Pichichi contabilizando todos los partidos liquidados de la temporada actual.
             </p>
           </div>
 
           {topScorers.length === 0 ? (
-            <div className="p-8 text-center text-sm text-[#64756C]">
+            <div className="p-8 text-center text-sm text-[var(--text-muted)]">
               Aún no se han registrado goles en jornadas finalizadas esta temporada. ¡Disputa y liquida la Jornada 1 para inaugurar el Pichichi!
             </div>
           ) : (
-            <div className="overflow-x-auto">
+            <div className="overflow-x-auto app-scrollbar">
               <table className="w-full text-left border-collapse text-sm">
                 <thead>
-                  <tr className="border-b border-[#E6EBE5] bg-[#F8FAF7] text-[11px] font-semibold text-[#64756C]">
+                  <tr className="border-b border-[var(--border-inner)] bg-[var(--bg-elevated)] text-[11px] font-semibold text-[var(--text-muted)]">
                     <th className="py-2.5 pl-4 pr-2 w-10">#</th>
                     <th className="py-2.5 px-2">Futbolista</th>
                     <th className="py-2.5 px-2">Club</th>
@@ -512,7 +512,7 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
                     <th className="py-2.5 pl-2 pr-4 text-right">Goles</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#EEF2ED]">
+                <tbody className="divide-y divide-[var(--border-inner)]">
                   {topScorers.slice(0, 25).map((sc, idx) => {
                     const rank = idx + 1;
                     const tier = getTierFromOvr(sc.ovr);
@@ -523,12 +523,12 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
                           <span
                             className={`inline-flex items-center justify-center w-6 h-6 rounded-md font-bold ${
                               rank === 1
-                                ? 'bg-[#FEF3C7] text-[#854D0E] border border-[#F5C84B]'
+                                ? 'tier-ovr-gold'
                                 : rank === 2
-                                ? 'bg-[#E6ECF2] text-[#334155] border border-[#CBD5E1]'
+                                ? 'tier-ovr-silver'
                                 : rank === 3
-                                ? 'bg-[#FDE6CE] text-[#9A3412] border border-[#E3C6AB]'
-                                : 'text-[#54665D]'
+                                ? 'tier-ovr-bronze'
+                                : 'text-[var(--text-secondary)]'
                             }`}
                           >
                             {rank}
@@ -544,11 +544,11 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
                               size={36}
                             />
                             <div className="min-w-0">
-                              <div className="font-semibold text-[#14201A] truncate">
+                              <div className="font-semibold text-[var(--text-primary)] truncate">
                                 {sc.playerName}
                               </div>
-                              <div className="text-[11px] text-[#54665D]">
-                                <span className="font-mono font-bold text-[#14201A]">{sc.position}</span>
+                              <div className="text-[11px] text-[var(--text-secondary)]">
+                                <span className="font-mono font-bold text-[var(--text-primary)]">{sc.position}</span>
                                 {' · '}
                                 <span className={`font-semibold ${tierTheme.badgeText}`}>
                                   {getTierLabel(tier)}
@@ -565,7 +565,7 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
                               shortName={sc.clubShortName}
                               size={22}
                             />
-                            <span className="text-xs font-medium text-[#14201A] truncate max-w-[110px] sm:max-w-none">
+                            <span className="text-xs font-medium text-[var(--text-primary)] truncate max-w-[110px] sm:max-w-none">
                               {sc.clubName}
                             </span>
                           </div>
@@ -575,10 +575,10 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
                             {sc.ovr}
                           </span>
                         </td>
-                        <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums text-[#54665D] hidden sm:table-cell">
+                        <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums text-[var(--text-secondary)] hidden sm:table-cell">
                           {sc.matchesScoredIn}
                         </td>
-                        <td className="py-2.5 pl-2 pr-4 text-right font-mono text-base font-bold tabular-nums text-[#15803D]">
+                        <td className="py-2.5 pl-2 pr-4 text-right font-mono text-base font-bold tabular-nums text-[var(--accent-bright)]">
                           {sc.goals}
                         </td>
                       </tr>
@@ -595,26 +595,26 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
       {subTab === 'honours' && (
         <div className="space-y-5">
           {league.champions.length === 0 ? (
-            <section className="bg-white border border-[#DCE3DC] rounded-xl p-6 text-center space-y-2">
-              <Trophy className="w-9 h-9 text-[#CA8A04] mx-auto" />
-              <h3 className="font-display text-2xl font-bold text-[#14201A]">
+            <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-6 text-center space-y-2">
+              <Trophy className="w-9 h-9 text-[#CA8A04] dark:text-[#FDE047] mx-auto" />
+              <h3 className="font-display text-2xl font-bold text-[var(--text-primary)]">
                 Palmarés Histórico sin inaugurar
               </h3>
-              <p className="text-sm text-[#54665D] max-w-md mx-auto">
+              <p className="text-sm text-[var(--text-secondary)] max-w-md mx-auto">
                 Todavía se está disputando la Temporada {league.currentSeason}. Al completar las{' '}
                 {league.totalRounds || 18} jornadas, el campeón y el máximo goleador quedarán grabados aquí para siempre.
               </p>
               {standings[0] && (
-                <div className="pt-3 inline-flex items-center gap-2.5 px-4 py-2 bg-[#FFFDF2] border border-[#E7CB68] rounded-lg text-xs">
+                <div className="pt-3 inline-flex items-center gap-2.5 px-4 py-2 tier-card-gold border rounded-lg text-xs">
                   <ClubCrest
                     primaryColor={standings[0].primaryColor}
                     secondaryColor={standings[0].secondaryColor}
                     shortName={standings[0].shortName}
                     size={22}
                   />
-                  <span className="text-[#4A5A52]">
+                  <span className="text-[var(--text-secondary)]">
                     Líder provisional:{' '}
-                    <strong className="text-[#14201A]">{standings[0].clubName}</strong> (
+                    <strong className="text-[var(--text-primary)]">{standings[0].clubName}</strong> (
                     {standings[0].standing.points} pts)
                   </span>
                 </div>
@@ -623,8 +623,8 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
           ) : (
             <>
               {/* Trophy Cabinet Summary */}
-              <section className="bg-white border border-[#DCE3DC] rounded-xl p-5">
-                <h3 className="font-display text-2xl font-bold text-[#14201A] mb-3">
+              <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-5">
+                <h3 className="font-display text-2xl font-bold text-[var(--text-primary)] mb-3">
                   Ranking de Títulos de Liga
                 </h3>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -633,8 +633,8 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
                       key={item.clubName}
                       className={`p-3.5 rounded-xl border flex items-center justify-between gap-3 ${
                         idx === 0
-                          ? 'bg-gradient-to-br from-[#FFFEF7] via-[#FEF9DC] to-[#FDF0B8] border-[#E7CB68]'
-                          : 'bg-[#FAFBF9] border-[#E1E7E0]'
+                          ? 'tier-card-gold'
+                          : 'bg-[var(--bg-elevated)] border-[var(--border-inner)]'
                       }`}
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
@@ -645,15 +645,15 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
                           size={32}
                         />
                         <div className="min-w-0">
-                          <div className="font-semibold text-sm text-[#14201A] truncate">
+                          <div className="font-semibold text-sm text-[var(--text-primary)] truncate">
                             {item.clubName}
                           </div>
-                          <div className="text-[11px] text-[#54665D] truncate">
+                          <div className="text-[11px] text-[var(--text-secondary)] truncate">
                             {item.managerName} · Temp. {item.seasons.map((s) => `T${s}`).join(', ')}
                           </div>
                         </div>
                       </div>
-                      <div className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#FEF3C7] text-[#854D0E] border border-[#F5C84B] font-mono text-sm font-bold shrink-0">
+                      <div className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg tier-ovr-gold font-mono text-sm shrink-0">
                         <Trophy className="w-3.5 h-3.5" />
                         {item.titles}
                       </div>
@@ -663,13 +663,13 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
               </section>
 
               {/* Season-by-Season Champions List */}
-              <section className="bg-white border border-[#DCE3DC] rounded-xl overflow-hidden">
-                <div className="px-5 py-4 border-b border-[#E6EBE5]">
-                  <h3 className="font-display text-2xl font-bold text-[#14201A]">
+              <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl overflow-hidden">
+                <div className="px-5 py-4 border-b border-[var(--border-inner)]">
+                  <h3 className="font-display text-2xl font-bold text-[var(--text-primary)]">
                     Historial de Temporadas
                   </h3>
                 </div>
-                <div className="divide-y divide-[#EEF2ED]">
+                <div className="divide-y divide-[var(--border-inner)]">
                   {league.champions.map((ch) => {
                     const liveClub = ch.clubId ? clubMap.get(ch.clubId) : undefined;
                     return (
@@ -678,7 +678,7 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
                         className="px-4 sm:px-5 py-3.5 flex flex-wrap items-center justify-between gap-3"
                       >
                         <div className="flex items-center gap-3 min-w-0">
-                          <span className="px-2.5 py-1 rounded-lg bg-[#14201A] text-[#FDE047] font-mono text-xs font-bold shrink-0">
+                          <span className="px-2.5 py-1 rounded-lg bg-[#14201A] dark:bg-[#1E3529] text-[#FDE047] font-mono text-xs font-bold shrink-0">
                             T{ch.season}
                           </span>
                           <ClubCrest
@@ -688,19 +688,19 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
                             size={30}
                           />
                           <div className="min-w-0">
-                            <div className="font-semibold text-sm text-[#14201A] truncate">
+                            <div className="font-semibold text-sm text-[var(--text-primary)] truncate">
                               {ch.clubName}
                             </div>
-                            <div className="text-xs text-[#54665D]">
-                              Mánager: {ch.managerName} · <strong className="font-mono">{ch.points} pts</strong>
+                            <div className="text-xs text-[var(--text-secondary)]">
+                              Mánager: {ch.managerName} · <strong className="font-mono text-[var(--text-primary)]">{ch.points} pts</strong>
                             </div>
                           </div>
                         </div>
                         {ch.topScorerName && (
-                          <div className="inline-flex items-center gap-1.5 text-xs bg-[#F8FAF7] border border-[#E2E8E2] rounded-lg px-2.5 py-1 text-[#33413A]">
-                            <Award className="w-3.5 h-3.5 text-[#CA8A04]" />
+                          <div className="inline-flex items-center gap-1.5 text-xs bg-[var(--bg-elevated)] border border-[var(--border-inner)] rounded-lg px-2.5 py-1 text-[var(--text-secondary)]">
+                            <Award className="w-3.5 h-3.5 text-[#CA8A04] dark:text-[#FDE047]" />
                             <span>
-                              Pichichi: <strong>{ch.topScorerName}</strong> ({ch.topScorerGoals ?? 0} goles)
+                              Pichichi: <strong className="text-[var(--text-primary)]">{ch.topScorerName}</strong> ({ch.topScorerGoals ?? 0} goles)
                             </span>
                           </div>
                         )}

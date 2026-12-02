@@ -120,13 +120,13 @@ export const MarketTab: React.FC<MarketTabProps> = ({
   return (
     <div className="space-y-6">
       {/* Header & Sub-Navigation (Responsive without horizontal overflow) */}
-      <section className="bg-white border border-[#DCE3DC] rounded-xl p-4 sm:p-5 space-y-4">
+      <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
-            <h2 className="font-display text-2xl sm:text-3xl font-bold text-[#14201A]">
+            <h2 className="font-display text-2xl sm:text-3xl font-bold text-[var(--text-primary)]">
               Mercado de Fichajes
             </h2>
-            <p className="text-xs sm:text-sm text-[#54665D] mt-0.5">
+            <p className="text-xs sm:text-sm text-[var(--text-secondary)] mt-0.5">
               Rotación diaria de {league.marketSize} jugadores · Puja ciega · Ofertas CPU (±5%) y negociación directa sin cláusulas
             </p>
           </div>
@@ -137,7 +137,7 @@ export const MarketTab: React.FC<MarketTabProps> = ({
               onResolveMarket();
               setFeedback('Cierre de mercado ejecutado: pujas resueltas y nuevos jugadores en rotación.');
             }}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#14201A] hover:bg-[#15803D] text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#14201A] hover:bg-[#15803D] dark:bg-[#1F3A2B] dark:hover:bg-[#3E8E52] dark:border dark:border-[#4DA864]/70 text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             <RefreshCw className="w-3.5 h-3.5" />
             Cerrar Pujas y Rotar
@@ -145,14 +145,14 @@ export const MarketTab: React.FC<MarketTabProps> = ({
         </div>
 
         {/* 3-col grid on mobile, inline flex on sm+ so it NEVER overflows the card */}
-        <div className="grid grid-cols-3 sm:inline-flex items-center gap-1 p-1 bg-[#F1F4F0] rounded-lg w-full sm:w-auto">
+        <div className="grid grid-cols-3 sm:inline-flex items-center gap-1 p-1 bg-[var(--bg-pill)] border border-[var(--border-inner)] rounded-lg w-full sm:w-auto">
           <button
             type="button"
             onClick={() => setSubTab('daily')}
             className={`px-2 sm:px-3 py-1.5 text-[11px] sm:text-xs font-semibold rounded-md transition-colors cursor-pointer text-center leading-tight ${
               subTab === 'daily'
-                ? 'bg-white text-[#14201A] shadow-xs'
-                : 'text-[#54665D] hover:text-[#14201A]'
+                ? 'bg-[var(--bg-card)] dark:bg-[#1E3529] text-[var(--text-primary)] shadow-xs'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
             }`}
           >
             <span className="hidden sm:inline">Mercado Diario</span>
@@ -163,8 +163,8 @@ export const MarketTab: React.FC<MarketTabProps> = ({
             onClick={() => setSubTab('sales')}
             className={`px-2 sm:px-3 py-1.5 text-[11px] sm:text-xs font-semibold rounded-md transition-colors cursor-pointer text-center leading-tight ${
               subTab === 'sales'
-                ? 'bg-white text-[#14201A] shadow-xs'
-                : 'text-[#54665D] hover:text-[#14201A]'
+                ? 'bg-[var(--bg-card)] dark:bg-[#1E3529] text-[var(--text-primary)] shadow-xs'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
             }`}
           >
             <span className="hidden sm:inline">Ventas y CPU</span>
@@ -175,8 +175,8 @@ export const MarketTab: React.FC<MarketTabProps> = ({
             onClick={() => setSubTab('rivals')}
             className={`px-2 sm:px-3 py-1.5 text-[11px] sm:text-xs font-semibold rounded-md transition-colors cursor-pointer text-center leading-tight ${
               subTab === 'rivals'
-                ? 'bg-white text-[#14201A] shadow-xs'
-                : 'text-[#54665D] hover:text-[#14201A]'
+                ? 'bg-[var(--bg-card)] dark:bg-[#1E3529] text-[var(--text-primary)] shadow-xs'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
             }`}
           >
             <span className="hidden sm:inline">Clubes Rivales</span>
@@ -187,13 +187,13 @@ export const MarketTab: React.FC<MarketTabProps> = ({
       </section>
 
       {feedback && (
-        <div className="px-4 py-3 bg-[#EEF7F0] border border-[#15803D]/35 rounded-lg flex items-center justify-between gap-3 text-sm text-[#14532D]">
+        <div className="px-4 py-3 bg-[var(--bg-highlight)] border border-[var(--accent-primary)]/45 rounded-lg flex items-center justify-between gap-3 text-sm text-[var(--text-primary)]">
           <span>{feedback}</span>
           <button
             type="button"
             onClick={() => setFeedback(null)}
             aria-label="Cerrar aviso"
-            className="p-1 hover:bg-[#15803D]/10 rounded cursor-pointer"
+            className="p-1 hover:bg-[var(--bg-hover)] rounded cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -205,8 +205,8 @@ export const MarketTab: React.FC<MarketTabProps> = ({
         <div className="space-y-4">
           {/* Active Bids Strip */}
           {myBids.length > 0 && (
-            <div className="bg-white border border-[#DCE3DC] rounded-xl p-4">
-              <div className="text-xs font-semibold text-[#54665D] mb-2.5">
+            <div className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-4">
+              <div className="text-xs font-semibold text-[var(--text-secondary)] mb-2.5">
                 Tus pujas ciegas activas ({myBids.length}) · Se resuelven al cierre diario
               </div>
               <div className="flex flex-wrap gap-2.5">
@@ -216,17 +216,17 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                   return (
                     <div
                       key={bid.id}
-                      className="flex items-center gap-3 px-3 py-2 bg-[#F8FAF7] border border-[#E1E7E0] rounded-lg text-xs"
+                      className="flex items-center gap-3 px-3 py-2 bg-[var(--bg-elevated)] border border-[var(--border-inner)] rounded-lg text-xs"
                     >
-                      <span className="font-semibold text-[#14201A]">{pl.name}</span>
-                      <span className="font-mono font-bold text-[#15803D] tabular-nums">
+                      <span className="font-semibold text-[var(--text-primary)]">{pl.name}</span>
+                      <span className="font-mono font-bold text-[var(--accent-bright)] tabular-nums">
                         {formatMoney(bid.amount)}
                       </span>
                       <button
                         type="button"
                         onClick={() => onCancelBid(bid.id)}
                         aria-label={`Retirar puja por ${pl.name}`}
-                        className="text-[#B91C1C] hover:underline cursor-pointer"
+                        className="text-[var(--danger-text)] hover:underline cursor-pointer"
                       >
                         Retirar
                       </button>
@@ -239,7 +239,7 @@ export const MarketTab: React.FC<MarketTabProps> = ({
 
           {/* Filters (wrapped cleanly for narrow mobile viewports) */}
           <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2.5">
-            <div className="flex flex-wrap items-center gap-1 p-1 bg-white border border-[#DCE3DC] rounded-lg max-w-full">
+            <div className="flex flex-wrap items-center gap-1 p-1 bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-lg max-w-full">
               {(['ALL', 'POR', 'DEF', 'MED', 'DEL'] as const).map((pos) => (
                 <button
                   key={pos}
@@ -247,8 +247,8 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                   onClick={() => setPosFilter(pos)}
                   className={`flex-1 sm:flex-none px-2.5 sm:px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer whitespace-nowrap ${
                     posFilter === pos
-                      ? 'bg-[#14201A] text-white'
-                      : 'text-[#54665D] hover:text-[#14201A]'
+                      ? 'bg-[#14201A] dark:bg-[#1E3529] text-white'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                   }`}
                 >
                   {pos === 'ALL' ? 'Todas' : pos}
@@ -256,7 +256,7 @@ export const MarketTab: React.FC<MarketTabProps> = ({
               ))}
             </div>
 
-            <div className="flex flex-wrap items-center gap-1 p-1 bg-white border border-[#DCE3DC] rounded-lg max-w-full">
+            <div className="flex flex-wrap items-center gap-1 p-1 bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-lg max-w-full">
               {(['ALL', 'bronze', 'silver', 'gold', 'diamond'] as const).map((t) => (
                 <button
                   key={t}
@@ -264,8 +264,8 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                   onClick={() => setTierFilter(t)}
                   className={`flex-1 sm:flex-none px-2.5 sm:px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer whitespace-nowrap ${
                     tierFilter === t
-                      ? 'bg-[#15803D] text-white'
-                      : 'text-[#54665D] hover:text-[#14201A]'
+                      ? 'bg-[var(--accent-primary)] text-white'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                   }`}
                 >
                   {t === 'ALL' ? 'Todos' : getTierLabel(t)}
@@ -297,9 +297,9 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                           size={48}
                         />
                         <div className="min-w-0">
-                          <h3 className="font-semibold text-[#14201A] truncate">{p.name}</h3>
-                          <div className="text-xs text-[#54665D]">
-                            <span className="font-mono font-bold text-[#14201A]">{p.position}</span>
+                          <h3 className="font-semibold text-[var(--text-primary)] truncate">{p.name}</h3>
+                          <div className="text-xs text-[var(--text-secondary)]">
+                            <span className="font-mono font-bold text-[var(--text-primary)]">{p.position}</span>
                             {' · '}
                             <span className={`font-semibold ${tierTheme.badgeText}`}>
                               {getTierLabel(tier)}
@@ -315,12 +315,12 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                         >
                           {p.ovr}
                         </div>
-                        <div className="text-[10px] font-mono text-[#64756C] mt-1">OVR</div>
+                        <div className="text-[10px] font-mono text-[var(--text-muted)] mt-1">OVR</div>
                       </div>
                     </div>
 
                     {/* 5 Base Stats Row with Tier-Tinted High-Stat Badges */}
-                    <div className="mt-3 pt-2.5 border-t border-black/8 grid grid-cols-5 gap-1.5 text-center font-mono text-xs tabular-nums">
+                    <div className="mt-3 pt-2.5 border-t border-black/8 dark:border-white/10 grid grid-cols-5 gap-1.5 text-center font-mono text-xs tabular-nums">
                       {(
                         [
                           ['ATK', p.stats.atk],
@@ -331,7 +331,7 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                         ] as const
                       ).map(([label, val]) => (
                         <div key={label} className="flex flex-col items-center gap-0.5">
-                          <div className="text-[10px] text-[#54665D]">{label}</div>
+                          <div className="text-[10px] text-[var(--text-secondary)]">{label}</div>
                           <div className={`w-full py-0.5 rounded text-xs ${getStatBadgeClass(val)}`}>
                             {val}
                           </div>
@@ -339,14 +339,14 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                       ))}
                     </div>
 
-                    <div className="mt-3 flex items-center justify-between text-xs font-mono tabular-nums text-[#4A5A52]">
+                    <div className="mt-3 flex items-center justify-between text-xs font-mono tabular-nums text-[var(--text-secondary)]">
                       <span>Valor: {formatMoney(p.marketValue)}</span>
                       <span>Salario: {formatMoney(p.seasonSalary)}/t</span>
                     </div>
                   </div>
 
                   {/* Blind Bid Form */}
-                  <div className="flex items-center gap-2 pt-2 border-t border-black/8">
+                  <div className="flex items-center gap-2 pt-2 border-t border-black/8 dark:border-white/10">
                     <label htmlFor={`bid-${p.id}`} className="sr-only">
                       Importe de puja por {p.name}
                     </label>
@@ -359,12 +359,12 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                       onChange={(e) =>
                         setBidInputs((prev) => ({ ...prev, [p.id]: e.target.value }))
                       }
-                      className="w-full min-w-0 px-2.5 py-2 text-xs font-mono tabular-nums bg-white/90 border border-[#DCE3DC] rounded-lg text-[#14201A]"
+                      className="w-full min-w-0 px-2.5 py-2 text-xs font-mono tabular-nums bg-white/90 dark:bg-[#17281F] border border-[var(--border-subtle)] rounded-lg text-[var(--text-primary)]"
                     />
                     <button
                       type="button"
                       onClick={() => submitBlindBid(p)}
-                      className="px-3.5 py-2 bg-[#15803D] hover:bg-[#166534] text-white text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      className="px-3.5 py-2 bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       {existingBid ? 'Actualizar' : 'Pujar'}
                     </button>
@@ -378,22 +378,23 @@ export const MarketTab: React.FC<MarketTabProps> = ({
 
       {/* SUBTAB 2: SELL TO CPU (+/- 5% AUTO OFFERS) */}
       {subTab === 'sales' && (
-        <section className="bg-white border border-[#DCE3DC] rounded-xl overflow-hidden">
-          <div className="px-5 py-4 border-b border-[#E6EBE5]">
-            <h3 className="font-display text-2xl font-bold text-[#14201A]">
+        <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl overflow-hidden">
+          <div className="px-5 py-4 border-b border-[var(--border-inner)]">
+            <h3 className="font-display text-2xl font-bold text-[var(--text-primary)]">
               Ventas y Ofertas Automáticas de la CPU (±5%)
             </h3>
-            <p className="text-xs text-[#54665D]">
+            <p className="text-xs text-[var(--text-secondary)]">
               Marca jugadores como &quot;En Venta&quot; para recibir una oferta de la CPU cercana a su valor. Debes conservar al menos 11 futbolistas.
             </p>
           </div>
 
-          <div className="divide-y divide-[#EEF2ED]">
+          <div className="divide-y divide-[var(--border-inner)]">
             {myPlayers
               .slice()
               .sort((a, b) => Number(b.isForSale) - Number(a.isForSale) || b.ovr - a.ovr)
               .map((p) => {
-                const tierTheme = TIER_STYLES[p.tier];
+                const tier = getTierFromOvr(p.ovr);
+                const tierTheme = TIER_STYLES[tier];
                 return (
                 <div
                   key={p.id}
@@ -402,14 +403,14 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                   <div className="flex items-center gap-3">
                     <PlayerAvatar
                       seed={p.avatarSeed}
-                      tier={p.tier}
+                      tier={tier}
                       primaryColor={myClub.primaryColor}
                       secondaryColor={myClub.secondaryColor}
                       size={40}
                     />
                     <div>
-                      <div className="font-semibold text-sm text-[#14201A]">{p.name}</div>
-                      <div className="text-xs text-[#54665D] font-mono tabular-nums">
+                      <div className="font-semibold text-sm text-[var(--text-primary)]">{p.name}</div>
+                      <div className="text-xs text-[var(--text-secondary)] font-mono tabular-nums">
                         {p.position} · {p.ovr} OVR · Valor {formatMoney(p.marketValue)}
                       </div>
                     </div>
@@ -419,8 +420,8 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                     {p.isForSale && p.cpuOfferAmount !== null ? (
                       <>
                         <div className="text-right mr-2">
-                          <div className="text-[11px] text-[#54665D]">Oferta CPU</div>
-                          <div className="font-mono text-sm font-bold text-[#15803D] tabular-nums">
+                          <div className="text-[11px] text-[var(--text-secondary)]">Oferta CPU</div>
+                          <div className="font-mono text-sm font-bold text-[var(--accent-bright)] tabular-nums">
                             {formatMoney(p.cpuOfferAmount)}
                           </div>
                         </div>
@@ -433,8 +434,8 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                           }}
                           className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-lg ${
                             myPlayers.length <= 11
-                              ? 'bg-[#E5EAE4] text-[#7D8C84] cursor-not-allowed'
-                              : 'bg-[#15803D] hover:bg-[#166534] text-white cursor-pointer'
+                              ? 'bg-[var(--bg-elevated)] text-[var(--text-muted)] cursor-not-allowed'
+                              : 'bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white cursor-pointer'
                           }`}
                         >
                           <Check className="w-3.5 h-3.5" />
@@ -443,7 +444,7 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                         <button
                           type="button"
                           onClick={() => onRespondCpuOffer(p.id, false)}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-lg bg-[#F3F5F2] text-[#14201A] hover:bg-[#E5EAE4] cursor-pointer"
+                          className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-lg bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--text-primary)] cursor-pointer"
                         >
                           <X className="w-3.5 h-3.5" />
                           Rechazar
@@ -453,7 +454,7 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                       <button
                         type="button"
                         onClick={() => onToggleForSale(p.id)}
-                        className="px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-[#14201A] hover:bg-[#15803D] text-white cursor-pointer"
+                        className="px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-[#14201A] hover:bg-[#15803D] dark:bg-[#1F3A2B] dark:hover:bg-[#3E8E52] dark:border dark:border-[#4DA864]/70 text-white cursor-pointer"
                       >
                         Poner en Venta (Recibir Oferta CPU)
                       </button>
@@ -471,8 +472,8 @@ export const MarketTab: React.FC<MarketTabProps> = ({
         <div className="space-y-5">
           {/* Incoming Direct Offers */}
           {incomingOffers.length > 0 && (
-            <section className="bg-white border border-[#DCE3DC] rounded-xl p-5 space-y-3">
-              <h3 className="font-display text-2xl font-bold text-[#14201A]">
+            <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-5 space-y-3">
+              <h3 className="font-display text-2xl font-bold text-[var(--text-primary)]">
                 Ofertas Recibidas por tus Jugadores
               </h3>
               {incomingOffers.map((off) => {
@@ -482,25 +483,25 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                 return (
                   <div
                     key={off.id}
-                    className="p-3 bg-[#F8FAF7] border border-[#E1E7E0] rounded-lg flex flex-wrap items-center justify-between gap-3"
+                    className="p-3 bg-[var(--bg-elevated)] border border-[var(--border-inner)] rounded-lg flex flex-wrap items-center justify-between gap-3"
                   >
-                    <div className="text-sm text-[#14201A]">
+                    <div className="text-sm text-[var(--text-primary)]">
                       <strong>{from.clubName}</strong> ofrece{' '}
-                      <strong className="font-mono text-[#15803D]">{formatMoney(off.amount)}</strong>{' '}
+                      <strong className="font-mono text-[var(--accent-bright)]">{formatMoney(off.amount)}</strong>{' '}
                       por <strong>{pl.name}</strong> ({pl.ovr} OVR)
                     </div>
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
                         onClick={() => onRespondDirectOffer(off.id, true)}
-                        className="px-3 py-1.5 bg-[#15803D] text-white text-xs font-semibold rounded-lg cursor-pointer"
+                        className="px-3 py-1.5 bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white text-xs font-semibold rounded-lg cursor-pointer"
                       >
                         Aceptar Traspaso
                       </button>
                       <button
                         type="button"
                         onClick={() => onRespondDirectOffer(off.id, false)}
-                        className="px-3 py-1.5 bg-[#E5EAE4] text-[#14201A] text-xs font-semibold rounded-lg cursor-pointer"
+                        className="px-3 py-1.5 bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--text-primary)] text-xs font-semibold rounded-lg cursor-pointer"
                       >
                         Rechazar
                       </button>
@@ -512,25 +513,25 @@ export const MarketTab: React.FC<MarketTabProps> = ({
           )}
 
           {/* Rival Club Selector & Roster */}
-          <section className="bg-white border border-[#DCE3DC] rounded-xl overflow-hidden">
-            <div className="px-5 py-4 border-b border-[#E6EBE5] flex flex-wrap items-center justify-between gap-3">
+          <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-[var(--border-inner)] flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h3 className="font-display text-2xl font-bold text-[#14201A]">
+                <h3 className="font-display text-2xl font-bold text-[var(--text-primary)]">
                   Negociación Directa con Clubes Rivales
                 </h3>
-                <p className="text-xs text-[#54665D]">
+                <p className="text-xs text-[var(--text-secondary)]">
                   Sin cláusulas de rescisión: el dueño del club decide si acepta o rechaza tu oferta.
                 </p>
               </div>
               <div className="flex items-center gap-2">
-                <label htmlFor="rival-select" className="text-xs font-semibold text-[#4A5A52]">
+                <label htmlFor="rival-select" className="text-xs font-semibold text-[var(--text-secondary)]">
                   Club rival:
                 </label>
                 <select
                   id="rival-select"
                   value={activeRivalId}
                   onChange={(e) => setSelectedRivalId(e.target.value)}
-                  className="px-3 py-1.5 text-sm font-semibold bg-[#F8FAF7] border border-[#DCE3DC] rounded-lg text-[#14201A] cursor-pointer"
+                  className="px-3 py-1.5 text-sm font-semibold bg-[var(--bg-elevated)] border border-[var(--border-subtle)] rounded-lg text-[var(--text-primary)] cursor-pointer"
                 >
                   {rivalClubs.map((c) => (
                     <option key={c.id} value={c.id}>
@@ -542,10 +543,11 @@ export const MarketTab: React.FC<MarketTabProps> = ({
             </div>
 
             {activeRival && (
-              <div className="divide-y divide-[#EEF2ED]">
+              <div className="divide-y divide-[var(--border-inner)]">
                 {rivalPlayers.map((p) => {
                   const defaultOffer = Math.round((p.marketValue * 1.18) / 10_000) * 10_000;
-                  const tierTheme = TIER_STYLES[p.tier];
+                  const tier = getTierFromOvr(p.ovr);
+                  const tierTheme = TIER_STYLES[tier];
                   return (
                     <div
                       key={p.id}
@@ -554,15 +556,15 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                       <div className="flex items-center gap-3">
                         <PlayerAvatar
                           seed={p.avatarSeed}
-                          tier={p.tier}
+                          tier={tier}
                           primaryColor={activeRival.primaryColor}
                           secondaryColor={activeRival.secondaryColor}
                           size={38}
                         />
                         <div>
-                          <div className="font-semibold text-sm text-[#14201A]">{p.name}</div>
-                          <div className="text-xs text-[#54665D] font-mono tabular-nums">
-                            {p.position} · {p.ovr} OVR ({getTierLabel(p.tier)}) · Valor{' '}
+                          <div className="font-semibold text-sm text-[var(--text-primary)]">{p.name}</div>
+                          <div className="text-xs text-[var(--text-secondary)] font-mono tabular-nums">
+                            {p.position} · {p.ovr} OVR ({getTierLabel(tier)}) · Valor{' '}
                             {formatMoney(p.marketValue)}
                           </div>
                         </div>
@@ -580,12 +582,12 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                           onChange={(e) =>
                             setOfferInputs((prev) => ({ ...prev, [p.id]: e.target.value }))
                           }
-                          className="w-32 px-2.5 py-1.5 text-xs font-mono tabular-nums bg-[#F8FAF7] border border-[#DCE3DC] rounded-lg text-[#14201A]"
+                          className="w-32 px-2.5 py-1.5 text-xs font-mono tabular-nums bg-white/90 dark:bg-[#17281F] border border-[var(--border-subtle)] rounded-lg text-[var(--text-primary)]"
                         />
                         <button
                           type="button"
                           onClick={() => submitRivalOffer(p)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#15803D] hover:bg-[#166534] text-white text-xs font-semibold rounded-lg cursor-pointer whitespace-nowrap"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white text-xs font-semibold rounded-lg cursor-pointer whitespace-nowrap"
                         >
                           <Send className="w-3.5 h-3.5" />
                           Ofertar
@@ -600,8 +602,8 @@ export const MarketTab: React.FC<MarketTabProps> = ({
 
           {/* Outgoing Offers History */}
           {outgoingOffers.length > 0 && (
-            <section className="bg-white border border-[#DCE3DC] rounded-xl p-5">
-              <h4 className="font-display text-xl font-bold text-[#14201A] mb-3">
+            <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-5">
+              <h4 className="font-display text-xl font-bold text-[var(--text-primary)] mb-3">
                 Tus Ofertas Enviadas
               </h4>
               <div className="space-y-2 text-xs">
@@ -611,7 +613,7 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                   return (
                     <div
                       key={off.id}
-                      className="flex items-center justify-between py-2 border-b border-[#EEF2ED] last:border-b-0"
+                      className="flex items-center justify-between py-2 border-b border-[var(--border-inner)] last:border-b-0"
                     >
                       <div className="flex items-center gap-2">
                         {to && (
@@ -622,7 +624,7 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                             size={20}
                           />
                         )}
-                        <span className="text-[#14201A]">
+                        <span className="text-[var(--text-primary)]">
                           {pl?.name ?? 'Jugador'} ({to?.clubName ?? 'Club'}) ·{' '}
                           <strong className="font-mono">{formatMoney(off.amount)}</strong>
                         </span>
@@ -630,10 +632,10 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                       <span
                         className={`font-semibold ${
                           off.status === 'accepted'
-                            ? 'text-[#15803D]'
+                            ? 'text-[var(--accent-bright)]'
                             : off.status === 'rejected'
-                            ? 'text-[#B91C1C]'
-                            : 'text-[#B45309]'
+                            ? 'text-[var(--danger-text)]'
+                            : 'text-[#B45309] dark:text-[#FBBF24]'
                         }`}
                       >
                         {off.status === 'accepted'

@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
   --font-display: "Barlow Condensed", ui-sans-serif, system-ui, sans-serif;
@@ -6,15 +7,59 @@
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 }
 
+:root {
+  --bg-app: #F3F5F2;
+  --bg-card: #FFFFFF;
+  --bg-elevated: #F7F9F6;
+  --bg-hover: #EEF3EE;
+  --bg-pill: #F1F4F0;
+  --bg-highlight: #EEF7F0;
+  --border-subtle: #DCE3DC;
+  --border-inner: #E6EBE5;
+  --border-strong: #CBD6CD;
+  --text-primary: #14201A;
+  --text-secondary: #54665D;
+  --text-muted: #64756C;
+  --accent-primary: #15803D;
+  --accent-primary-hover: #166534;
+  --accent-bright: #15803D;
+  --danger-text: #B91C1C;
+  --scrollbar-thumb: rgba(84, 102, 93, 0.28);
+  --scrollbar-thumb-hover: rgba(84, 102, 93, 0.48);
+  color-scheme: light;
+}
+
+.dark {
+  --bg-app: #0B140F;
+  --bg-card: #111E17;
+  --bg-elevated: #17281F;
+  --bg-hover: #1E3529;
+  --bg-pill: #17281F;
+  --bg-highlight: #1A3526;
+  --border-subtle: rgba(148, 197, 165, 0.14);
+  --border-inner: rgba(148, 197, 165, 0.12);
+  --border-strong: rgba(148, 197, 165, 0.28);
+  --text-primary: #EDF5F0;
+  --text-secondary: #9AB3A3;
+  --text-muted: #6B8574;
+  --accent-primary: #3E8E52;
+  --accent-primary-hover: #4DA864;
+  --accent-bright: #56D382;
+  --danger-text: #F87171;
+  --scrollbar-thumb: rgba(134, 189, 152, 0.30);
+  --scrollbar-thumb-hover: rgba(134, 189, 152, 0.50);
+  color-scheme: dark;
+}
+
 @layer base {
   html {
     font-family: var(--font-sans);
     scroll-behavior: smooth;
+    background-color: var(--bg-app);
+    color: var(--text-primary);
   }
 
-  h1,
-  h2,
-  .font-display {
+  h1, h2, .font-display {
     font-family: var(--font-display);
   }
 
@@ -24,40 +69,244 @@
 }
 
 .pitch-stripes {
-  background-image: repeating-linear-gradient(0deg,
-      #1b6e3a 0px,
-      #1b6e3a 28px,
-      #176233 28px,
-      #176233 56px);
+  background-image: repeating-linear-gradient(
+    0deg,
+    #1b6e3a 0px,
+    #1b6e3a 28px,
+    #176233 28px,
+    #176233 56px
+  );
 }
 
 .pixel-crisp {
   image-rendering: pixelated;
 }
 
+/* Unified sleek thin scrollbars (Light + Verde Estadio Nocturno Dark) */
+.app-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+.app-scrollbar::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.app-scrollbar::-webkit-scrollbar-button {
+  display: none;
+}
+.app-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+.app-scrollbar::-webkit-scrollbar-thumb {
+  background-color: var(--scrollbar-thumb);
+  border-radius: 9999px;
+}
+.app-scrollbar::-webkit-scrollbar-thumb:hover {
+  background-color: var(--scrollbar-thumb-hover);
+}
+
 .match-scrollbar {
   scrollbar-width: thin;
   scrollbar-color: rgba(134, 189, 152, 0.32) transparent;
 }
-
 .match-scrollbar::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
-
 .match-scrollbar::-webkit-scrollbar-button {
   display: none;
 }
-
 .match-scrollbar::-webkit-scrollbar-track {
   background: transparent;
 }
-
 .match-scrollbar::-webkit-scrollbar-thumb {
   background-color: rgba(134, 189, 152, 0.30);
   border-radius: 9999px;
 }
-
 .match-scrollbar::-webkit-scrollbar-thumb:hover {
   background-color: rgba(134, 189, 152, 0.50);
+}
+
+/* ============================================================================
+ * PLAYER TIER CARDS, ROWS & BADGES (Light + Verde Estadio Nocturno Dark)
+ * ============================================================================ */
+
+/* Bronze (0-59) */
+.tier-card-bronze {
+  background: linear-gradient(135deg, #FFFDFB 0%, #FDF5ED 50%, #F7E8D9 100%);
+  border-color: #E3C6AB;
+}
+.dark .tier-card-bronze {
+  background: linear-gradient(135deg, rgba(180, 106, 60, 0.16), rgba(17, 30, 23, 0.96));
+  border-color: rgba(216, 138, 86, 0.48);
+}
+.tier-row-bronze {
+  background-color: rgba(253, 248, 243, 0.78);
+}
+.tier-row-bronze:hover {
+  background-color: #FAF0E6;
+}
+.dark .tier-row-bronze {
+  background-color: rgba(180, 106, 60, 0.08);
+}
+.dark .tier-row-bronze:hover {
+  background-color: rgba(180, 106, 60, 0.16);
+}
+.tier-text-bronze {
+  color: #9A3412;
+}
+.dark .tier-text-bronze {
+  color: #F2B082;
+}
+.tier-ovr-bronze {
+  background-color: rgba(253, 230, 206, 0.8);
+  border: 1px solid #E3C6AB;
+  color: #9A3412;
+  font-weight: 700;
+}
+.dark .tier-ovr-bronze {
+  background-color: rgba(180, 106, 60, 0.26);
+  border: 1px solid rgba(216, 138, 86, 0.50);
+  color: #F2B082;
+  font-weight: 700;
+}
+.tier-stat-bronze {
+  background-color: rgba(255, 255, 255, 0.78);
+  border: 1px solid #E4EAE4;
+  color: #4A5A52;
+  font-weight: 600;
+}
+.dark .tier-stat-bronze {
+  background-color: rgba(23, 40, 31, 0.9);
+  border: 1px solid rgba(148, 197, 165, 0.18);
+  color: #9AB3A3;
+  font-weight: 600;
+}
+
+/* Silver (60-75) */
+.tier-card-silver {
+  background: linear-gradient(135deg, #FFFFFF 0%, #F4F7FA 50%, #E9EFF5 100%);
+  border-color: #CBD5E1;
+}
+.dark .tier-card-silver {
+  background: linear-gradient(135deg, rgba(168, 188, 206, 0.14), rgba(17, 30, 23, 0.96));
+  border-color: rgba(190, 208, 224, 0.42);
+}
+.tier-row-silver {
+  background-color: rgba(246, 248, 251, 0.85);
+}
+.tier-row-silver:hover {
+  background-color: #EDF2F7;
+}
+.dark .tier-row-silver {
+  background-color: rgba(168, 188, 206, 0.07);
+}
+.dark .tier-row-silver:hover {
+  background-color: rgba(168, 188, 206, 0.14);
+}
+.tier-text-silver {
+  color: #334155;
+}
+.dark .tier-text-silver {
+  color: #E3EDF5;
+}
+.tier-ovr-silver,
+.tier-stat-silver {
+  background-color: #E6ECF2;
+  border: 1px solid #CBD5E1;
+  color: #334155;
+  font-weight: 700;
+}
+.dark .tier-ovr-silver,
+.dark .tier-stat-silver {
+  background-color: rgba(156, 178, 198, 0.24);
+  border: 1px solid rgba(190, 208, 224, 0.45);
+  color: #E3EDF5;
+  font-weight: 700;
+}
+
+/* Gold (76-90) */
+.tier-card-gold {
+  background: linear-gradient(135deg, #FFFEF7 0%, #FEF9DC 50%, #FDF0B8 100%);
+  border-color: #E7CB68;
+}
+.dark .tier-card-gold {
+  background: linear-gradient(135deg, rgba(234, 179, 8, 0.17), rgba(17, 30, 23, 0.96));
+  border-color: rgba(245, 197, 66, 0.58);
+  box-shadow: 0 0 12px rgba(234, 179, 8, 0.10);
+}
+.tier-row-gold {
+  background-color: rgba(255, 253, 240, 0.88);
+}
+.tier-row-gold:hover {
+  background-color: #FEF6CE;
+}
+.dark .tier-row-gold {
+  background-color: rgba(234, 179, 8, 0.09);
+}
+.dark .tier-row-gold:hover {
+  background-color: rgba(234, 179, 8, 0.17);
+}
+.tier-text-gold {
+  color: #854D0E;
+}
+.dark .tier-text-gold {
+  color: #FDE047;
+}
+.tier-ovr-gold,
+.tier-stat-gold {
+  background-color: #FEF3C7;
+  border: 1px solid #F5C84B;
+  color: #854D0E;
+  font-weight: 700;
+}
+.dark .tier-ovr-gold,
+.dark .tier-stat-gold {
+  background-color: rgba(234, 179, 8, 0.24);
+  border: 1px solid rgba(245, 197, 66, 0.58);
+  color: #FDE047;
+  font-weight: 700;
+}
+
+/* Diamond (91-99) */
+.tier-card-diamond {
+  background: linear-gradient(135deg, #F9FDFF 0%, #E9F7FF 50%, #D6EFFE 100%);
+  border-color: #8CD0F7;
+}
+.dark .tier-card-diamond {
+  background: linear-gradient(135deg, rgba(56, 189, 248, 0.20), rgba(17, 30, 23, 0.96));
+  border-color: rgba(96, 215, 255, 0.65);
+  box-shadow: 0 0 16px rgba(56, 189, 248, 0.18);
+}
+.tier-row-diamond {
+  background-color: rgba(242, 250, 255, 0.88);
+}
+.tier-row-diamond:hover {
+  background-color: #E2F4FE;
+}
+.dark .tier-row-diamond {
+  background-color: rgba(56, 189, 248, 0.10);
+}
+.dark .tier-row-diamond:hover {
+  background-color: rgba(56, 189, 248, 0.18);
+}
+.tier-text-diamond {
+  color: #0369A1;
+}
+.dark .tier-text-diamond {
+  color: #8CE0FF;
+}
+.tier-ovr-diamond,
+.tier-stat-diamond {
+  background-color: #DFF3FF;
+  border: 1px solid #7DD3FC;
+  color: #0369A1;
+  font-weight: 700;
+}
+.dark .tier-ovr-diamond,
+.dark .tier-stat-diamond {
+  background-color: rgba(56, 189, 248, 0.24);
+  border: 1px solid rgba(96, 215, 255, 0.65);
+  color: #8CE0FF;
+  font-weight: 700;
 }

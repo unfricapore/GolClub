@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
 import type { PlayerTier } from '../types/game';
 import { getTierFromOvr } from '../engine/calculations';
+import { useTheme } from '../context/ThemeContext';
 
 export { getTierFromOvr };
 
@@ -11,6 +12,7 @@ interface PlayerAvatarProps {
   secondaryColor?: string;
   size?: number;
   className?: string;
+  darkFrame?: boolean;
 }
 
 function hashSeed(str: string): number {
@@ -137,55 +139,70 @@ export const TIER_STYLES: Record<
     frameOuter: string;
     frameInner: string;
     frameGlow: string;
+    darkFrameOuter: string;
+    darkFrameInner: string;
+    darkFrameGlow: string;
   }
 > = {
   bronze: {
-    border: 'border-[#C88A56]/50',
-    bg: 'bg-[#FEF3E7]',
-    cardBg: 'bg-gradient-to-br from-[#FFFDFB] via-[#FDF5ED] to-[#F7E8D9] border-[#E3C6AB]',
-    rowBg: 'bg-[#FDF8F3]/75 hover:bg-[#FAF0E6]',
-    badgeText: 'text-[#9A3412]',
-    ovrBadge: 'bg-[#FDE6CE]/80 text-[#9A3412] border border-[#E3C6AB] font-bold',
-    statBadge: 'bg-white/75 text-[#4A5A52] border border-[#E4EAE4] font-semibold',
+    border: 'border-[#C88A56]/50 dark:border-[#D88A56]/50',
+    bg: 'bg-[#FEF3E7] dark:bg-[#B46A3C]/20',
+    cardBg: 'tier-card-bronze',
+    rowBg: 'tier-row-bronze',
+    badgeText: 'tier-text-bronze',
+    ovrBadge: 'tier-ovr-bronze',
+    statBadge: 'tier-stat-bronze',
     frameOuter: '#8B4513',
     frameInner: '#FCF0E3',
     frameGlow: '#E69F5C',
+    darkFrameOuter: '#9A542A',
+    darkFrameInner: '#47362A',
+    darkFrameGlow: '#E69F5C',
   },
   silver: {
-    border: 'border-[#94A3B8]/60',
-    bg: 'bg-[#F1F5F9]',
-    cardBg: 'bg-gradient-to-br from-[#FFFFFF] via-[#F4F7FA] to-[#E9EFF5] border-[#CBD5E1]',
-    rowBg: 'bg-[#F6F8FB]/80 hover:bg-[#EDF2F7]',
-    badgeText: 'text-[#334155]',
-    ovrBadge: 'bg-[#E6ECF2] text-[#334155] border border-[#CBD5E1] font-bold',
-    statBadge: 'bg-[#E6ECF2] text-[#334155] border border-[#CBD5E1] font-bold',
+    border: 'border-[#94A3B8]/60 dark:border-[#BED0E0]/45',
+    bg: 'bg-[#F1F5F9] dark:bg-[#9CB2C6]/20',
+    cardBg: 'tier-card-silver',
+    rowBg: 'tier-row-silver',
+    badgeText: 'tier-text-silver',
+    ovrBadge: 'tier-ovr-silver',
+    statBadge: 'tier-stat-silver',
     frameOuter: '#475569',
     frameInner: '#F1F5F9',
     frameGlow: '#CBD5E1',
+    darkFrameOuter: '#647C90',
+    darkFrameInner: '#364A47',
+    darkFrameGlow: '#CBD5E1',
   },
   gold: {
-    border: 'border-[#CA8A04]/70',
-    bg: 'bg-[#FEF9C3]',
-    cardBg: 'bg-gradient-to-br from-[#FFFEF7] via-[#FEF9DC] to-[#FDF0B8] border-[#E7CB68]',
-    rowBg: 'bg-[#FFFDF0]/85 hover:bg-[#FEF6CE]',
-    badgeText: 'text-[#854D0E]',
-    ovrBadge: 'bg-[#FEF3C7] text-[#854D0E] border border-[#F5C84B] font-bold',
-    statBadge: 'bg-[#FEF3C7] text-[#854D0E] border border-[#F5C84B] font-bold',
+    border: 'border-[#CA8A04]/70 dark:border-[#F5C542]/60',
+    bg: 'bg-[#FEF9C3] dark:bg-[#EAB308]/20',
+    cardBg: 'tier-card-gold',
+    rowBg: 'tier-row-gold',
+    badgeText: 'tier-text-gold',
+    ovrBadge: 'tier-ovr-gold',
+    statBadge: 'tier-stat-gold',
     frameOuter: '#A16207',
     frameInner: '#FEF9DB',
     frameGlow: '#FACC15',
+    darkFrameOuter: '#B8860B',
+    darkFrameInner: '#49452B',
+    darkFrameGlow: '#FDE047',
   },
   diamond: {
-    border: 'border-[#0284C7]/70',
-    bg: 'bg-[#E0F2FE]',
-    cardBg: 'bg-gradient-to-br from-[#F9FDFF] via-[#E9F7FF] to-[#D6EFFE] border-[#8CD0F7]',
-    rowBg: 'bg-[#F2FAFF]/85 hover:bg-[#E2F4FE]',
-    badgeText: 'text-[#0369A1]',
-    ovrBadge: 'bg-[#DFF3FF] text-[#0369A1] border border-[#7DD3FC] font-bold',
-    statBadge: 'bg-[#DFF3FF] text-[#0369A1] border border-[#7DD3FC] font-bold',
+    border: 'border-[#0284C7]/70 dark:border-[#60D7FF]/65',
+    bg: 'bg-[#E0F2FE] dark:bg-[#38BDF8]/20',
+    cardBg: 'tier-card-diamond',
+    rowBg: 'tier-row-diamond',
+    badgeText: 'tier-text-diamond',
+    ovrBadge: 'tier-ovr-diamond',
+    statBadge: 'tier-stat-diamond',
     frameOuter: '#0369A1',
     frameInner: '#EBF8FF',
     frameGlow: '#38BDF8',
+    darkFrameOuter: '#0E7CA8',
+    darkFrameInner: '#2B4C59',
+    darkFrameGlow: '#7DD3FC',
   },
 };
 
@@ -514,7 +531,8 @@ export function buildPlayerAvatarRenderData(
   seed: string,
   tier: PlayerTier,
   primaryColor = '#15803D',
-  secondaryColor = '#F8FAFC'
+  secondaryColor = '#F8FAFC',
+  isDark = false
 ): { rects: RleRect[]; grid: (string | null)[][] } {
   const safeSeed = seed || 'default';
   const h = hashSeed(safeSeed);
@@ -633,13 +651,17 @@ export function buildPlayerAvatarRenderData(
 
   // 3. Final composite buffer: 32-bit beveled rounded tier frame + soft interior backdrop + character
   const finalBuf = createBuffer();
-  const frameOuter = tierTheme.frameOuter;
-  const frameBevelLight = adjustColor(tierTheme.frameGlow, 28);
-  const frameBevelMid = tierTheme.frameGlow;
-  const frameBevelDark = adjustColor(tierTheme.frameOuter, 18);
-  const bgTop = adjustColor(tierTheme.frameInner, 40);
-  const bgMid = tierTheme.frameInner;
-  const bgBot = adjustColor(tierTheme.frameInner, -6);
+  const frameOuter = isDark ? tierTheme.darkFrameOuter : tierTheme.frameOuter;
+  const frameGlow = isDark ? tierTheme.darkFrameGlow : tierTheme.frameGlow;
+  const frameInner = isDark ? tierTheme.darkFrameInner : tierTheme.frameInner;
+
+  const frameBevelLight = adjustColor(frameGlow, isDark ? 18 : 28);
+  const frameBevelMid = frameGlow;
+  const frameBevelDark = adjustColor(frameOuter, isDark ? -12 : 18);
+  // In dark mode, keep an illuminated mid-tone stadium-emerald/tier backdrop so dark hair & 1px outlines pop crisply
+  const bgTop = isDark ? adjustColor(frameInner, 18) : adjustColor(frameInner, 40);
+  const bgMid = isDark ? adjustColor(frameInner, 6) : frameInner;
+  const bgBot = isDark ? adjustColor(frameInner, -14) : adjustColor(frameInner, -6);
 
   const isOuterCorner = (x: number, y: number) =>
     (x === 0 || x === 31) && (y === 0 || y === 31);
@@ -772,10 +794,14 @@ export const PlayerAvatar: React.FC<PlayerAvatarProps> = ({
   secondaryColor = '#F8FAFC',
   size = 48,
   className = '',
+  darkFrame,
 }) => {
+  const { isDark } = useTheme();
+  const useDarkBackdrop = darkFrame ?? isDark;
+
   const rects = useMemo(
-    () => buildPlayerAvatarRenderData(seed, tier, primaryColor, secondaryColor).rects,
-    [seed, tier, primaryColor, secondaryColor]
+    () => buildPlayerAvatarRenderData(seed, tier, primaryColor, secondaryColor, useDarkBackdrop).rects,
+    [seed, tier, primaryColor, secondaryColor, useDarkBackdrop]
   );
 
   return (

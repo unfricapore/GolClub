@@ -350,12 +350,12 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-[#070E0B]/88 flex items-center justify-center p-2.5 sm:p-4 overflow-hidden"
+      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-2.5 sm:p-4 overflow-hidden"
       role="dialog"
       aria-modal="true"
       aria-label="Match Center · Partido"
     >
-          <div className="w-full max-w-5xl max-h-[90vh] bg-[#0F1B15] border border-[#283E33] rounded-2xl overflow-hidden text-white shadow-2xl flex flex-col">
+          <div className="w-full max-w-5xl max-h-[90vh] bg-[#0F1B15] border border-[#283E33] dark:border-[#94C5A5]/30 rounded-2xl overflow-hidden text-white shadow-2xl flex flex-col">
             {/* Broadcast Scoreboard Header (Always pinned) */}
             <div className="shrink-0 px-3.5 sm:px-6 py-3.5 sm:py-4 bg-gradient-to-r from-[#0B1410] via-[#112119] to-[#0B1410] border-b border-[#24392E] grid grid-cols-[1fr_auto_1fr] items-center gap-2 sm:gap-5">
               {/* Home Team */}
@@ -540,6 +540,7 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
                                     primaryColor={goalOverlayData.club.primaryColor}
                                     secondaryColor={goalOverlayData.club.secondaryColor}
                                     size={44}
+                                    darkFrame
                                   />
                                 )}
                                 <div className="text-left">

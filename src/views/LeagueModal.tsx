@@ -117,18 +117,18 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-[#0B1410]/75 flex items-center justify-center p-4 overflow-y-auto"
+      className="fixed inset-0 z-50 bg-black/70 dark:bg-black/80 backdrop-blur-[2px] flex items-center justify-center p-4 overflow-hidden"
       role="dialog"
       aria-modal="true"
       aria-label="Gestión de Ligas Privadas"
     >
-      <div className="w-full max-w-2xl bg-white border border-[#DCE3DC] rounded-xl overflow-hidden shadow-2xl my-auto">
-        <div className="px-5 py-4 border-b border-[#E6EBE5] flex items-center justify-between">
+      <div className="w-full max-w-2xl max-h-[90vh] bg-[var(--bg-card)] border border-[var(--border-strong)] rounded-xl overflow-hidden shadow-2xl flex flex-col">
+        <div className="shrink-0 px-5 py-4 border-b border-[var(--border-inner)] flex items-center justify-between">
           <div>
-            <h2 className="font-display text-2xl font-bold text-[#14201A]">
+            <h2 className="font-display text-2xl font-bold text-[var(--text-primary)]">
               Ligas Privadas y Lobby
             </h2>
-            <p className="text-xs text-[#54665D]">
+            <p className="text-xs text-[var(--text-secondary)]">
               Crea tu liga entre amigos (10-20 equipos), aprueba solicitudes y lanza temporadas
             </p>
           </div>
@@ -136,21 +136,21 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Cerrar gestión de ligas"
-            className="p-2 rounded-lg text-[#54665D] hover:bg-[#F3F5F2] cursor-pointer"
+            className="p-2 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Mode Switcher */}
-        <div className="px-4 sm:px-5 pt-4 flex flex-wrap items-center gap-2 border-b border-[#EEF2ED] pb-3">
+        <div className="shrink-0 px-4 sm:px-5 pt-4 flex flex-wrap items-center gap-2 border-b border-[var(--border-inner)] pb-3">
           <button
             type="button"
             onClick={() => setMode('manage')}
             className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg cursor-pointer ${
               mode === 'manage'
-                ? 'bg-[#14201A] text-white'
-                : 'bg-[#F3F5F2] text-[#4A5A52] hover:text-[#14201A]'
+                ? 'bg-[#14201A] dark:bg-[#1E3529] text-white'
+                : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
             }`}
           >
             Liga Actual ({activeLeague.name})
@@ -160,8 +160,8 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
             onClick={() => setMode('create')}
             className={`inline-flex items-center gap-1 px-3.5 py-1.5 text-xs font-semibold rounded-lg cursor-pointer ${
               mode === 'create'
-                ? 'bg-[#15803D] text-white'
-                : 'bg-[#F3F5F2] text-[#4A5A52] hover:text-[#14201A]'
+                ? 'bg-[var(--accent-primary)] text-white'
+                : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
             }`}
           >
             <Plus className="w-3.5 h-3.5" />
@@ -172,8 +172,8 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
             onClick={() => setMode('join')}
             className={`inline-flex items-center gap-1 px-3.5 py-1.5 text-xs font-semibold rounded-lg cursor-pointer ${
               mode === 'join'
-                ? 'bg-[#15803D] text-white'
-                : 'bg-[#F3F5F2] text-[#4A5A52] hover:text-[#14201A]'
+                ? 'bg-[var(--accent-primary)] text-white'
+                : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
             }`}
           >
             <UserPlus className="w-3.5 h-3.5" />
@@ -181,20 +181,20 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
           </button>
         </div>
 
-        <div className="p-5 max-h-[70vh] overflow-y-auto space-y-5">
+        <div className="flex-1 min-h-0 p-5 overflow-y-auto app-scrollbar space-y-5">
           {/* MANAGE CURRENT LEAGUE */}
           {mode === 'manage' && (
             <>
               {leagues.length > 1 && (
                 <div>
-                  <label htmlFor="switch-league" className="block text-xs font-semibold text-[#54665D] mb-1.5">
+                  <label htmlFor="switch-league" className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
                     Cambiar de liga activa
                   </label>
                   <select
                     id="switch-league"
                     value={activeLeague.id}
                     onChange={(e) => onSelectLeague(e.target.value)}
-                    className="w-full px-3 py-2 text-sm font-semibold bg-[#F8FAF7] border border-[#DCE3DC] rounded-lg text-[#14201A]"
+                    className="w-full px-3 py-2 text-sm font-semibold bg-[var(--bg-elevated)] border border-[var(--border-subtle)] rounded-lg text-[var(--text-primary)]"
                   >
                     {leagues.map((lg) => (
                       <option key={lg.id} value={lg.id}>
@@ -206,13 +206,13 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
               )}
 
               {/* Invite Code Box */}
-              <div className="p-4 bg-[#F7F9F6] border border-[#E5EAE4] rounded-lg flex flex-wrap items-center justify-between gap-3">
+              <div className="p-4 bg-[var(--bg-elevated)] border border-[var(--border-inner)] rounded-lg flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <div className="text-xs text-[#54665D]">Código de invitación de la liga</div>
-                  <div className="font-mono text-xl font-bold text-[#14201A] tracking-wider">
+                  <div className="text-xs text-[var(--text-secondary)]">Código de invitación de la liga</div>
+                  <div className="font-mono text-xl font-bold text-[var(--text-primary)] tracking-wider">
                     {activeLeague.inviteCode}
                   </div>
-                  <div className="text-xs text-[#54665D] mt-0.5">
+                  <div className="text-xs text-[var(--text-secondary)] mt-0.5">
                     Máx. {activeLeague.maxTeams} clubes · {activeLeague.matchesPerDay} partido(s)/día (
                     {activeLeague.matchHours?.join(' y ') || '20:00'}) · Mercado {activeLeague.marketSize} jug.
                   </div>
@@ -221,9 +221,9 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                   <button
                     type="button"
                     onClick={handleCopyCode}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 bg-white border border-[#DCE3DC] hover:border-[#15803D] text-xs font-semibold text-[#14201A] rounded-lg cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3 py-2 bg-[var(--bg-card)] border border-[var(--border-subtle)] hover:border-[var(--accent-primary)] text-xs font-semibold text-[var(--text-primary)] rounded-lg cursor-pointer"
                   >
-                    {copied ? <Check className="w-3.5 h-3.5 text-[#15803D]" /> : <Copy className="w-3.5 h-3.5" />}
+                    {copied ? <Check className="w-3.5 h-3.5 text-[var(--accent-bright)]" /> : <Copy className="w-3.5 h-3.5" />}
                     {copied ? 'Copiado' : 'Copiar Código'}
                   </button>
                   {onResetDemoLeague && (
@@ -233,7 +233,7 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                         onResetDemoLeague();
                         onClose();
                       }}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 bg-white border border-[#DCE3DC] hover:border-[#CA8A04] text-xs font-semibold text-[#54665D] hover:text-[#14201A] rounded-lg cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-3 py-2 bg-[var(--bg-card)] border border-[var(--border-subtle)] hover:border-[#CA8A04] text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] rounded-lg cursor-pointer"
                       title="Genera una nueva Liga Demo con plantilla aleatoria"
                     >
                       <RotateCcw className="w-3.5 h-3.5" />
@@ -247,7 +247,7 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                         onStartSeason();
                         onClose();
                       }}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#15803D] hover:bg-[#166534] text-white text-xs font-semibold rounded-lg cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-4 py-2 bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white text-xs font-semibold rounded-lg cursor-pointer"
                     >
                       <Play className="w-3.5 h-3.5" />
                       Iniciar Temporada {activeLeague.currentSeason}
@@ -260,21 +260,21 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
               {isAdmin && activeLeague.status !== 'active' && (
                 <div>
                   <div className="flex items-center justify-between mb-2">
-                    <h3 className="font-display text-xl font-bold text-[#14201A]">
+                    <h3 className="font-display text-xl font-bold text-[var(--text-primary)]">
                       Solicitudes Pendientes ({pendingClubs.length})
                     </h3>
                     {onSimulateJoinRequestDemo && (
                       <button
                         type="button"
                         onClick={onSimulateJoinRequestDemo}
-                        className="text-xs font-semibold text-[#15803D] hover:underline cursor-pointer"
+                        className="text-xs font-semibold text-[var(--accent-bright)] hover:underline cursor-pointer"
                       >
                         + Simular solicitud de amigo
                       </button>
                     )}
                   </div>
                   {pendingClubs.length === 0 ? (
-                    <p className="text-xs text-[#64756C]">
+                    <p className="text-xs text-[var(--text-muted)]">
                       No hay solicitudes pendientes. Comparte el código para que entren amigos antes de iniciar.
                     </p>
                   ) : (
@@ -282,7 +282,7 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                       {pendingClubs.map((c) => (
                         <div
                           key={c.id}
-                          className="p-3 bg-[#FEF9C3]/50 border border-[#CA8A04]/40 rounded-lg flex items-center justify-between gap-3"
+                          className="p-3 tier-card-gold border rounded-lg flex items-center justify-between gap-3"
                         >
                           <div className="flex items-center gap-2.5">
                             <ClubCrest
@@ -292,22 +292,22 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                               size={28}
                             />
                             <div className="text-xs">
-                              <div className="font-semibold text-[#14201A]">{c.clubName}</div>
-                              <div className="text-[#54665D]">Mánager: {c.managerName}</div>
+                              <div className="font-semibold text-[var(--text-primary)]">{c.clubName}</div>
+                              <div className="text-[var(--text-secondary)]">Mánager: {c.managerName}</div>
                             </div>
                           </div>
                           <div className="flex items-center gap-2">
                             <button
                               type="button"
                               onClick={() => onApproveMember(c.id)}
-                              className="px-3 py-1.5 bg-[#15803D] text-white text-xs font-semibold rounded-lg cursor-pointer"
+                              className="px-3 py-1.5 bg-[var(--accent-primary)] text-white text-xs font-semibold rounded-lg cursor-pointer"
                             >
                               Aceptar
                             </button>
                             <button
                               type="button"
                               onClick={() => onRemoveMember(c.id)}
-                              className="px-3 py-1.5 bg-[#E5EAE4] text-[#14201A] text-xs font-semibold rounded-lg cursor-pointer"
+                              className="px-3 py-1.5 bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)] text-xs font-semibold rounded-lg cursor-pointer"
                             >
                               Rechazar
                             </button>
@@ -321,10 +321,10 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
 
               {/* Approved Members List */}
               <div>
-                <h3 className="font-display text-xl font-bold text-[#14201A] mb-2">
+                <h3 className="font-display text-xl font-bold text-[var(--text-primary)] mb-2">
                   Clubes Participantes ({approvedClubs.length}/{activeLeague.maxTeams})
                 </h3>
-                <div className="divide-y divide-[#EEF2ED] border border-[#E6EBE5] rounded-lg">
+                <div className="divide-y divide-[var(--border-inner)] border border-[var(--border-inner)] rounded-lg">
                   {approvedClubs.map((c) => (
                     <div
                       key={c.id}
@@ -338,8 +338,8 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                           size={24}
                         />
                         <div>
-                          <div className="font-semibold text-[#14201A]">{c.clubName}</div>
-                          <div className="text-[#54665D]">
+                          <div className="font-semibold text-[var(--text-primary)]">{c.clubName}</div>
+                          <div className="text-[var(--text-secondary)]">
                             {c.isBot ? 'Bot IA' : c.managerName}
                             {c.userId === activeLeague.adminId ? ' · Admin' : ''}
                           </div>
@@ -350,7 +350,7 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                           type="button"
                           onClick={() => onRemoveMember(c.id)}
                           aria-label={`Expulsar a ${c.clubName}`}
-                          className="p-1.5 text-[#B91C1C] hover:bg-[#FEE2E2] rounded cursor-pointer"
+                          className="p-1.5 text-[var(--danger-text)] hover:bg-[#FEE2E2] dark:hover:bg-[#EF4444]/15 rounded cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -366,11 +366,13 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
           {mode === 'create' && (
             <form onSubmit={handleCreateSubmit} className="space-y-4">
               {formError && (
-                <div className="p-3 bg-[#FEE2E2] text-[#991B1B] text-xs rounded-lg">{formError}</div>
+                <div className="p-3 bg-[#FEE2E2] dark:bg-[#7F1D1D]/40 text-[#991B1B] dark:text-[#FECACA] text-xs rounded-lg">
+                  {formError}
+                </div>
               )}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label htmlFor="new-league-name" className="block text-xs font-semibold text-[#4A5A52] mb-1">
+                  <label htmlFor="new-league-name" className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
                     Nombre de la Liga
                   </label>
                   <input
@@ -380,11 +382,11 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                     value={leagueName}
                     onChange={(e) => setLeagueName(e.target.value)}
                     placeholder="Ej. Liga de los Viernes"
-                    className="w-full px-3 py-2 text-sm bg-[#F8FAF7] border border-[#DCE3DC] rounded-lg"
+                    className="w-full px-3 py-2 text-sm bg-[var(--bg-elevated)] border border-[var(--border-subtle)] rounded-lg text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
                   />
                 </div>
                 <div>
-                  <label htmlFor="new-club-name" className="block text-xs font-semibold text-[#4A5A52] mb-1">
+                  <label htmlFor="new-club-name" className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
                     Nombre de tu Club
                   </label>
                   <input
@@ -394,14 +396,14 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                     value={clubName}
                     onChange={(e) => setClubName(e.target.value)}
                     placeholder="Ej. Real Café CF"
-                    className="w-full px-3 py-2 text-sm bg-[#F8FAF7] border border-[#DCE3DC] rounded-lg"
+                    className="w-full px-3 py-2 text-sm bg-[var(--bg-elevated)] border border-[var(--border-subtle)] rounded-lg text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
                   />
                 </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div>
-                  <label htmlFor="max-teams" className="block text-xs font-semibold text-[#4A5A52] mb-1">
+                  <label htmlFor="max-teams" className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
                     Equipos ({maxTeams}) · Mín 10 / Máx 20
                   </label>
                   <input
@@ -412,11 +414,11 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                     step={2}
                     value={maxTeams}
                     onChange={(e) => setMaxTeams(Number(e.target.value))}
-                    className="w-full accent-[#15803D]"
+                    className="w-full accent-[#3E8E52]"
                   />
                 </div>
                 <div>
-                  <label htmlFor="market-size" className="block text-xs font-semibold text-[#4A5A52] mb-1">
+                  <label htmlFor="market-size" className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
                     Mercado diario ({marketSize} jug.)
                   </label>
                   <input
@@ -427,11 +429,11 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                     step={2}
                     value={marketSize}
                     onChange={(e) => setMarketSize(Number(e.target.value))}
-                    className="w-full accent-[#15803D]"
+                    className="w-full accent-[#3E8E52]"
                   />
                 </div>
                 <div>
-                  <span className="block text-xs font-semibold text-[#4A5A52] mb-1">
+                  <span className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
                     Partidos al día
                   </span>
                   <div className="flex gap-2">
@@ -442,8 +444,8 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                         onClick={() => setMatchesPerDay(n)}
                         className={`flex-1 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer ${
                           matchesPerDay === n
-                            ? 'bg-[#EEF7F0] border-[#15803D] text-[#14532D]'
-                            : 'bg-[#FAFBF9] border-[#DCE3DC] text-[#54665D]'
+                            ? 'bg-[var(--bg-highlight)] border-[var(--accent-primary)] text-[var(--accent-bright)]'
+                            : 'bg-[var(--bg-elevated)] border-[var(--border-subtle)] text-[var(--text-secondary)]'
                         }`}
                       >
                         {n} / día
@@ -454,14 +456,14 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
               </div>
 
               {/* Match Hours Configuration */}
-              <div className="p-3.5 bg-[#F8FAF7] border border-[#E1E7E0] rounded-lg space-y-2.5">
-                <div className="text-xs font-semibold text-[#14201A]">
+              <div className="p-3.5 bg-[var(--bg-elevated)] border border-[var(--border-inner)] rounded-lg space-y-2.5">
+                <div className="text-xs font-semibold text-[var(--text-primary)]">
                   Horario diario de partidos (hora local)
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   {matchesPerDay === 2 && (
                     <div>
-                      <label htmlFor="match-hour-2" className="block text-[11px] font-medium text-[#54665D] mb-1">
+                      <label htmlFor="match-hour-2" className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
                         Primer partido del día
                       </label>
                       <input
@@ -469,12 +471,12 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                         type="time"
                         value={matchHour2}
                         onChange={(e) => setMatchHour2(e.target.value)}
-                        className="w-full px-3 py-1.5 text-sm font-mono bg-white border border-[#DCE3DC] rounded-lg text-[#14201A]"
+                        className="w-full px-3 py-1.5 text-sm font-mono bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-lg text-[var(--text-primary)]"
                       />
                     </div>
                   )}
                   <div>
-                    <label htmlFor="match-hour-1" className="block text-[11px] font-medium text-[#54665D] mb-1">
+                    <label htmlFor="match-hour-1" className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
                       {matchesPerDay === 2 ? 'Segundo partido del día' : 'Hora del partido diario'}
                     </label>
                     <input
@@ -482,14 +484,14 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                       type="time"
                       value={matchHour1}
                       onChange={(e) => setMatchHour1(e.target.value)}
-                      className="w-full px-3 py-1.5 text-sm font-mono bg-white border border-[#DCE3DC] rounded-lg text-[#14201A]"
+                      className="w-full px-3 py-1.5 text-sm font-mono bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-lg text-[var(--text-primary)]"
                     />
                   </div>
                 </div>
               </div>
 
               <div>
-                <span className="block text-xs font-semibold text-[#4A5A52] mb-1.5">
+                <span className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
                   Colores de equipación
                 </span>
                 <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
@@ -499,11 +501,13 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                       type="button"
                       onClick={() => setKitIdx(idx)}
                       className={`p-2 rounded-lg border flex flex-col items-center gap-1 cursor-pointer ${
-                        kitIdx === idx ? 'border-[#15803D] bg-[#EEF7F0]' : 'border-[#E1E7E0]'
+                        kitIdx === idx
+                          ? 'border-[var(--accent-primary)] bg-[var(--bg-highlight)]'
+                          : 'border-[var(--border-inner)] bg-[var(--bg-elevated)]'
                       }`}
                     >
                       <ClubCrest primaryColor={kit.p} secondaryColor={kit.s} shortName="GOL" size={24} />
-                      <span className="text-[10px] text-[#4A5A52]">{kit.label}</span>
+                      <span className="text-[10px] text-[var(--text-secondary)]">{kit.label}</span>
                     </button>
                   ))}
                 </div>
@@ -511,7 +515,7 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
 
               <button
                 type="submit"
-                className="w-full py-2.5 bg-[#15803D] hover:bg-[#166534] text-white text-sm font-semibold rounded-lg cursor-pointer"
+                className="w-full py-2.5 bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white text-sm font-semibold rounded-lg cursor-pointer"
               >
                 Crear Liga en Pretemporada (Lobby)
               </button>
@@ -522,13 +526,13 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
           {mode === 'join' && (
             <form onSubmit={handleJoinSubmit} className="space-y-4">
               {joinFeedback && (
-                <div className="p-3 bg-[#EEF7F0] text-[#14532D] text-xs rounded-lg border border-[#15803D]/30">
+                <div className="p-3 bg-[var(--bg-highlight)] text-[var(--text-primary)] text-xs rounded-lg border border-[var(--accent-primary)]/40">
                   {joinFeedback}
                 </div>
               )}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label htmlFor="invite-code" className="block text-xs font-semibold text-[#4A5A52] mb-1">
+                  <label htmlFor="invite-code" className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
                     Código de Invitación
                   </label>
                   <input
@@ -538,11 +542,11 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                     value={inviteCode}
                     onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
                     placeholder="GOL-OFI26"
-                    className="w-full px-3 py-2 text-sm font-mono uppercase bg-[#F8FAF7] border border-[#DCE3DC] rounded-lg"
+                    className="w-full px-3 py-2 text-sm font-mono uppercase bg-[var(--bg-elevated)] border border-[var(--border-subtle)] rounded-lg text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
                   />
                 </div>
                 <div>
-                  <label htmlFor="join-club-name" className="block text-xs font-semibold text-[#4A5A52] mb-1">
+                  <label htmlFor="join-club-name" className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
                     Nombre de tu Club
                   </label>
                   <input
@@ -552,13 +556,13 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                     value={joinClubName}
                     onChange={(e) => setJoinClubName(e.target.value)}
                     placeholder="Ej. Deportivo Tarde"
-                    className="w-full px-3 py-2 text-sm bg-[#F8FAF7] border border-[#DCE3DC] rounded-lg"
+                    className="w-full px-3 py-2 text-sm bg-[var(--bg-elevated)] border border-[var(--border-subtle)] rounded-lg text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
                   />
                 </div>
               </div>
               <button
                 type="submit"
-                className="w-full py-2.5 bg-[#15803D] hover:bg-[#166534] text-white text-sm font-semibold rounded-lg cursor-pointer"
+                className="w-full py-2.5 bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white text-sm font-semibold rounded-lg cursor-pointer"
               >
                 Enviar Solicitud de Ingreso
               </button>

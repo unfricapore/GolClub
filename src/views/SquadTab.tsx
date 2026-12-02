@@ -118,14 +118,14 @@ export const SquadTab: React.FC<SquadTabProps> = ({
       {/* Top Row: Interactive Tactical Pitch + Bench & Mentality Controls */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Tactical Pitch (7 cols) */}
-        <section className="lg:col-span-7 bg-white border border-[#DCE3DC] rounded-xl p-5">
+        <section className="lg:col-span-7 bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-5">
           <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
             <div>
-              <h2 className="font-display text-2xl font-bold text-[#14201A]">
+              <h2 className="font-display text-2xl font-bold text-[var(--text-primary)]">
                 Pizarra Táctica · Once Titular
               </h2>
-              <p className="text-xs text-[#54665D]">
-                Media del once: <strong className="font-mono text-[#14201A]">{teamOvr} OVR</strong> · Haz clic en dos futbolistas para intercambiar posiciones
+              <p className="text-xs text-[var(--text-secondary)]">
+                Media del once: <strong className="font-mono text-[var(--text-primary)]">{teamOvr} OVR</strong> · Haz clic en dos futbolistas para intercambiar posiciones
               </p>
             </div>
 
@@ -137,7 +137,7 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                 id="formation-select"
                 value={myClub.tactics.formation}
                 onChange={(e) => handleFormationChange(e.target.value as FormationId)}
-                className="px-3 py-1.5 text-sm font-semibold bg-[#F7F9F6] border border-[#DCE3DC] rounded-lg text-[#14201A] cursor-pointer"
+                className="px-3 py-1.5 text-sm font-semibold bg-[var(--bg-elevated)] border border-[var(--border-subtle)] rounded-lg text-[var(--text-primary)] cursor-pointer"
               >
                 {(Object.keys(FORMATIONS) as FormationId[]).map((f) => (
                   <option key={f} value={f}>
@@ -148,7 +148,7 @@ export const SquadTab: React.FC<SquadTabProps> = ({
               <button
                 type="button"
                 onClick={handleAutoPick}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#14201A] hover:bg-[#15803D] text-white rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#14201A] hover:bg-[#15803D] dark:bg-[#3E8E52] dark:hover:bg-[#4DA864] text-white rounded-lg transition-colors cursor-pointer whitespace-nowrap"
               >
                 <Sparkles className="w-3.5 h-3.5" />
                 Auto-11
@@ -214,8 +214,8 @@ export const SquadTab: React.FC<SquadTabProps> = ({
         {/* Mentality + Bench + Wage Bill (5 cols) */}
         <section className="lg:col-span-5 space-y-5">
           {/* Mentality Selector */}
-          <div className="bg-white border border-[#DCE3DC] rounded-xl p-5">
-            <h3 className="font-display text-xl font-bold text-[#14201A]">
+          <div className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-5">
+            <h3 className="font-display text-xl font-bold text-[var(--text-primary)]">
               Mentalidad del Equipo
             </h3>
             <div className="mt-3 grid grid-cols-3 gap-2">
@@ -235,12 +235,12 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                     }
                     className={`p-2.5 rounded-lg border text-left transition-colors cursor-pointer ${
                       active
-                        ? 'bg-[#EEF7F0] border-[#15803D] text-[#14201A]'
-                        : 'bg-[#FAFBF9] border-[#E1E7E0] text-[#4A5A52] hover:border-[#15803D]/50'
+                        ? 'bg-[var(--bg-highlight)] border-[var(--accent-primary)] text-[var(--text-primary)]'
+                        : 'bg-[var(--bg-elevated)] border-[var(--border-inner)] text-[var(--text-secondary)] hover:border-[var(--accent-primary)]/60 hover:bg-[var(--bg-hover)]'
                     }`}
                   >
-                    <div className="text-xs font-bold text-[#14201A]">{m.label}</div>
-                    <div className="text-[11px] text-[#54665D] mt-0.5 leading-tight">{m.desc}</div>
+                    <div className="text-xs font-bold text-[var(--text-primary)]">{m.label}</div>
+                    <div className="text-[11px] text-[var(--text-secondary)] mt-0.5 leading-tight">{m.desc}</div>
                   </button>
                 );
               })}
@@ -248,23 +248,23 @@ export const SquadTab: React.FC<SquadTabProps> = ({
           </div>
 
           {/* Substitutes Bench */}
-          <div className="bg-white border border-[#DCE3DC] rounded-xl p-5">
+          <div className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-5">
             <div className="flex items-center justify-between">
-              <h3 className="font-display text-xl font-bold text-[#14201A]">
+              <h3 className="font-display text-xl font-bold text-[var(--text-primary)]">
                 Banquillo ({bench.length})
               </h3>
               {selectedPlayerId && (
-                <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#15803D]">
+                <span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--accent-bright)]">
                   <ArrowLeftRight className="w-3.5 h-3.5" />
                   Elige con quién cambiar
                 </span>
               )}
             </div>
-            <p className="text-xs text-[#54665D] mt-0.5">
+            <p className="text-xs text-[var(--text-secondary)] mt-0.5">
               Los suplentes recuperan +18% energía en cada partido para rotar.
             </p>
 
-            <div className="mt-3 space-y-2 max-h-[250px] overflow-y-auto pr-1">
+            <div className="mt-3 space-y-2 max-h-[250px] overflow-y-auto app-scrollbar pr-1">
               {bench.map((p) => {
                 const isSelected = selectedPlayerId === p.id;
                 const tier = getTierFromOvr(p.ovr);
@@ -276,8 +276,8 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                     onClick={() => handleSelectForSwap(p.id)}
                     className={`w-full p-2.5 rounded-lg border flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
                       isSelected
-                        ? 'bg-[#FEF9C3] border-[#CA8A04] ring-2 ring-[#CA8A04]/40'
-                        : `${tierTheme.cardBg} hover:border-[#15803D]/60`
+                        ? 'bg-[#FEF9C3] dark:bg-[#EAB308]/25 border-[#CA8A04] dark:border-[#F5C542] ring-2 ring-[#CA8A04]/40'
+                        : `${tierTheme.cardBg} hover:border-[var(--accent-primary)]`
                     }`}
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
@@ -289,8 +289,8 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                         size={36}
                       />
                       <div className="min-w-0">
-                        <div className="text-sm font-semibold text-[#14201A] truncate">{p.name}</div>
-                        <div className="text-xs text-[#54665D] font-mono tabular-nums">
+                        <div className="text-sm font-semibold text-[var(--text-primary)] truncate">{p.name}</div>
+                        <div className="text-xs text-[var(--text-secondary)] font-mono tabular-nums">
                           {p.position} ·{' '}
                           <span className={`font-semibold ${tierTheme.badgeText}`}>
                             {getTierLabel(tier)}
@@ -313,32 +313,32 @@ export const SquadTab: React.FC<SquadTabProps> = ({
           </div>
 
           {/* Wage Bill Summary */}
-          <div className="bg-white border border-[#DCE3DC] rounded-xl p-4 flex items-center justify-between text-xs font-mono tabular-nums">
+          <div className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-4 flex items-center justify-between text-xs font-mono tabular-nums">
             <div>
-              <div className="text-[#54665D] font-sans">Masa salarial temporada</div>
-              <div className="text-base font-bold text-[#14201A]">{formatMoney(totalSeasonSalary)}</div>
+              <div className="text-[var(--text-secondary)] font-sans">Masa salarial temporada</div>
+              <div className="text-base font-bold text-[var(--text-primary)]">{formatMoney(totalSeasonSalary)}</div>
             </div>
             <div className="text-right">
-              <div className="text-[#54665D] font-sans">Descuento por jornada</div>
-              <div className="text-base font-bold text-[#B91C1C]">-{formatMoney(salaryPerRound)}</div>
+              <div className="text-[var(--text-secondary)] font-sans">Descuento por jornada</div>
+              <div className="text-base font-bold text-[var(--danger-text)]">-{formatMoney(salaryPerRound)}</div>
             </div>
           </div>
         </section>
       </div>
 
       {/* Full Squad Roster Table with 5 Base Stats + Tier + Salary + Sell Toggle */}
-      <section className="bg-white border border-[#DCE3DC] rounded-xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-[#E6EBE5] flex flex-wrap items-center justify-between gap-3">
+      <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl overflow-hidden">
+        <div className="px-5 py-4 border-b border-[var(--border-inner)] flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="font-display text-2xl font-bold text-[#14201A]">
+            <h2 className="font-display text-2xl font-bold text-[var(--text-primary)]">
               Plantilla Completa ({myPlayers.length} jugadores)
             </h2>
-            <p className="text-xs text-[#54665D]">
+            <p className="text-xs text-[var(--text-secondary)]">
               Rangos: Bronce (0-59) · Plata (60-75) · Oro (76-90) · Diamante (91-99)
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1 p-1 bg-[#F1F4F0] rounded-lg max-w-full">
+          <div className="flex flex-wrap items-center gap-1 p-1 bg-[var(--bg-pill)] border border-[var(--border-inner)] rounded-lg max-w-full">
             {(['ALL', 'POR', 'DEF', 'MED', 'DEL'] as const).map((pos) => (
               <button
                 key={pos}
@@ -346,8 +346,8 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                 onClick={() => setPosFilter(pos)}
                 className={`px-2.5 sm:px-3 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
                   posFilter === pos
-                    ? 'bg-white text-[#14201A] shadow-xs'
-                    : 'text-[#54665D] hover:text-[#14201A]'
+                    ? 'bg-[var(--bg-card)] dark:bg-[#1E3529] text-[var(--text-primary)] shadow-xs'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                 }`}
               >
                 {pos === 'ALL' ? 'Todos' : pos}
@@ -356,10 +356,10 @@ export const SquadTab: React.FC<SquadTabProps> = ({
           </div>
         </div>
 
-        <div className="overflow-x-auto">
+        <div className="overflow-x-auto app-scrollbar">
           <table className="w-full text-left border-collapse text-sm">
             <thead>
-              <tr className="border-b border-[#E6EBE5] bg-[#F8FAF7] text-[11px] font-semibold text-[#64756C]">
+              <tr className="border-b border-[var(--border-inner)] bg-[var(--bg-elevated)] text-[11px] font-semibold text-[var(--text-muted)]">
                 <th className="py-2.5 px-4">Jugador</th>
                 <th className="py-2.5 px-2">Pos / Rango</th>
                 <th className="py-2.5 px-2 text-right">OVR</th>
@@ -372,7 +372,7 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                 <th className="py-2.5 px-4 text-right">Mercado</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#EEF2ED]">
+            <tbody className="divide-y divide-[var(--border-inner)]">
               {filteredRoster.map((p) => {
                 const isStarter = myClub.tactics.starterIds.includes(p.id);
                 const tier = getTierFromOvr(p.ovr);
@@ -389,18 +389,18 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                           size={38}
                         />
                         <div className="min-w-0">
-                          <div className="font-semibold text-[#14201A] whitespace-nowrap">
+                          <div className="font-semibold text-[var(--text-primary)] whitespace-nowrap">
                             {p.name}
                           </div>
-                          <div className="text-[11px] text-[#54665D]">
+                          <div className="text-[11px] text-[var(--text-secondary)]">
                             {isStarter ? 'Titular' : 'Suplente'} · Energía {p.stamina}%
                           </div>
                         </div>
                       </div>
                     </td>
                     <td className="py-2.5 px-2 whitespace-nowrap">
-                      <span className="font-mono text-xs font-bold text-[#14201A]">{p.position}</span>
-                      <span className="mx-1.5 text-[#A1B0A7]">·</span>
+                      <span className="font-mono text-xs font-bold text-[var(--text-primary)]">{p.position}</span>
+                      <span className="mx-1.5 text-[var(--text-muted)]">·</span>
                       <span className={`text-xs font-semibold ${tierTheme.badgeText}`}>
                         {getTierLabel(tier)}
                       </span>
@@ -424,8 +424,8 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                       </td>
                     ))}
                     <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums whitespace-nowrap">
-                      <div className="font-semibold text-[#14201A]">{formatMoney(p.marketValue)}</div>
-                      <div className="text-[#64756C]">{formatMoney(p.seasonSalary)}/t</div>
+                      <div className="font-semibold text-[var(--text-primary)]">{formatMoney(p.marketValue)}</div>
+                      <div className="text-[var(--text-muted)]">{formatMoney(p.seasonSalary)}/t</div>
                     </td>
                     <td className="py-2.5 px-4 text-right whitespace-nowrap">
                       <button
@@ -433,8 +433,8 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                         onClick={() => onToggleForSale(p.id)}
                         className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                           p.isForSale
-                            ? 'bg-[#FEF3E7] text-[#9A3412] border border-[#B45309]/40 hover:bg-[#FDE6CE]'
-                            : 'bg-[#F1F4F0] text-[#14201A] hover:bg-[#E2E8E0]'
+                            ? 'tier-ovr-bronze hover:opacity-90'
+                            : 'bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] border border-[var(--border-subtle)]'
                         }`}
                       >
                         {p.isForSale ? 'En Venta' : 'Poner en Venta'}

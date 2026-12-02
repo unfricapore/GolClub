@@ -53,26 +53,26 @@ export const StadiumTab: React.FC<StadiumTabProps> = ({
       {/* Top Row: Architectural Stadium Graphic & Capacity Upgrade + Fan Happiness / Ticket Pricing */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
         {/* Stadium & Upgrade Card (7 cols) */}
-        <section className="lg:col-span-7 bg-white border border-[#DCE3DC] rounded-xl p-6 flex flex-col justify-between gap-5">
+        <section className="lg:col-span-7 bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-6 flex flex-col justify-between gap-5">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div>
-              <h2 className="font-display text-3xl font-bold text-[#14201A]">
+              <h2 className="font-display text-3xl font-bold text-[var(--text-primary)]">
                 Estadio de {myClub.clubName}
               </h2>
-              <p className="text-sm text-[#54665D] mt-0.5">
+              <p className="text-sm text-[var(--text-secondary)] mt-0.5">
                 Nivel {myClub.stadiumLevel}/10 · Aforo máximo{' '}
-                <strong className="font-mono text-[#14201A] tabular-nums">
+                <strong className="font-mono text-[var(--text-primary)] tabular-nums">
                   {capacity.toLocaleString('es-ES')}
                 </strong>{' '}
                 espectadores
               </p>
             </div>
             <div className="text-right">
-              <div className="text-xs text-[#64756C]">Taquilla estimada (local)</div>
-              <div className="font-mono text-xl font-bold text-[#15803D] tabular-nums">
+              <div className="text-xs text-[var(--text-muted)]">Taquilla estimada (local)</div>
+              <div className="font-mono text-xl font-bold text-[var(--accent-bright)] tabular-nums">
                 +{formatMoney(gateEstimate.gateReceipts)}
               </div>
-              <div className="text-xs text-[#54665D] font-mono tabular-nums">
+              <div className="text-xs text-[var(--text-secondary)] font-mono tabular-nums">
                 ~{gateEstimate.attendance.toLocaleString('es-ES')} asistentes
               </div>
             </div>
@@ -132,18 +132,18 @@ export const StadiumTab: React.FC<StadiumTabProps> = ({
             </svg>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-4 pt-2 border-t border-[#E6EBE5]">
-            <div className="text-sm text-[#4A5A52]">
+          <div className="flex flex-wrap items-center justify-between gap-4 pt-2 border-t border-[var(--border-inner)]">
+            <div className="text-sm text-[var(--text-secondary)]">
               {myClub.stadiumLevel < 10 ? (
                 <>
-                  Ampliar a <strong className="text-[#14201A]">Nivel {myClub.stadiumLevel + 1}</strong>:{' '}
+                  Ampliar a <strong className="text-[var(--text-primary)]">Nivel {myClub.stadiumLevel + 1}</strong>:{' '}
                   <span className="font-mono tabular-nums">
                     {nextCapacity.toLocaleString('es-ES')}
                   </span>{' '}
                   asientos · Espacios de patrocinio: {calculateMaxSponsorSlots(myClub.stadiumLevel + 1)}
                 </>
               ) : (
-                <strong className="text-[#15803D]">Estadio al nivel máximo (45.000 asientos).</strong>
+                <strong className="text-[var(--accent-bright)]">Estadio al nivel máximo (45.000 asientos).</strong>
               )}
             </div>
 
@@ -154,8 +154,8 @@ export const StadiumTab: React.FC<StadiumTabProps> = ({
                 disabled={!canAffordUpgrade}
                 className={`inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold rounded-lg transition-colors whitespace-nowrap ${
                   canAffordUpgrade
-                    ? 'bg-[#15803D] hover:bg-[#166534] text-white cursor-pointer'
-                    : 'bg-[#E5EAE4] text-[#7D8C84] cursor-not-allowed'
+                    ? 'bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white cursor-pointer'
+                    : 'bg-[var(--bg-elevated)] text-[var(--text-muted)] border border-[var(--border-inner)] cursor-not-allowed'
                 }`}
               >
                 <ArrowUpCircle className="w-4 h-4" />
@@ -166,32 +166,32 @@ export const StadiumTab: React.FC<StadiumTabProps> = ({
         </section>
 
         {/* Ticket Price & Fan Happiness Card (5 cols) */}
-        <section className="lg:col-span-5 bg-white border border-[#DCE3DC] rounded-xl p-6 flex flex-col justify-between gap-5">
+        <section className="lg:col-span-5 bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-6 flex flex-col justify-between gap-5">
           <div>
             <div className="flex items-center justify-between">
-              <h2 className="font-display text-2xl font-bold text-[#14201A]">
+              <h2 className="font-display text-2xl font-bold text-[var(--text-primary)]">
                 Afición y Entradas
               </h2>
-              <span className="font-mono text-lg font-bold text-[#14201A] tabular-nums">
+              <span className="font-mono text-lg font-bold text-[var(--text-primary)] tabular-nums">
                 {myClub.fanHappiness}%
               </span>
             </div>
 
             {/* Fan Happiness Meter */}
             <div className="mt-2.5">
-              <div className="h-3 bg-[#E6EBE5] rounded-full overflow-hidden">
+              <div className="h-3 bg-[var(--bg-elevated)] rounded-full overflow-hidden border border-[var(--border-inner)]">
                 <div
                   className={`h-full transition-all duration-300 ${
                     myClub.fanHappiness >= 70
-                      ? 'bg-[#15803D]'
+                      ? 'bg-[#15803D] dark:bg-[#56D382]'
                       : myClub.fanHappiness >= 40
-                      ? 'bg-[#D97706]'
-                      : 'bg-[#DC2626]'
+                      ? 'bg-[#D97706] dark:bg-[#F59E0B]'
+                      : 'bg-[#DC2626] dark:bg-[#F87171]'
                   }`}
                   style={{ width: `${myClub.fanHappiness}%` }}
                 />
               </div>
-              <p className="text-xs text-[#54665D] mt-2">
+              <p className="text-xs text-[var(--text-secondary)] mt-2">
                 {myClub.fanHappiness >= 75
                   ? 'Ambiente eléctrico: máximo impulso en casa y alta asistencia.'
                   : myClub.fanHappiness >= 45
@@ -202,7 +202,7 @@ export const StadiumTab: React.FC<StadiumTabProps> = ({
 
             {/* Ticket Price Selector */}
             <div className="mt-5">
-              <div className="text-xs font-semibold text-[#4A5A52] mb-2">
+              <div className="text-xs font-semibold text-[var(--text-secondary)] mb-2">
                 Precio de entradas por partido como local
               </div>
               <div className="grid grid-cols-2 gap-2.5">
@@ -216,17 +216,17 @@ export const StadiumTab: React.FC<StadiumTabProps> = ({
                       onClick={() => onChangeTicketPrice(lvl)}
                       className={`p-3 rounded-lg border text-left transition-colors cursor-pointer ${
                         active
-                          ? 'bg-[#EEF7F0] border-[#15803D] text-[#14201A]'
-                          : 'bg-[#FAFBF9] border-[#E1E7E0] text-[#4A5A52] hover:border-[#15803D]/50'
+                          ? 'bg-[var(--bg-highlight)] border-[var(--accent-primary)] text-[var(--text-primary)]'
+                          : 'bg-[var(--bg-elevated)] border-[var(--border-inner)] text-[var(--text-secondary)] hover:border-[var(--accent-primary)]/60 hover:bg-[var(--bg-hover)]'
                       }`}
                     >
                       <div className="flex items-center justify-between">
-                        <span className="text-sm font-semibold text-[#14201A]">{item.label}</span>
-                        <span className="font-mono text-xs font-bold text-[#15803D] tabular-nums">
+                        <span className="text-sm font-semibold text-[var(--text-primary)]">{item.label}</span>
+                        <span className="font-mono text-xs font-bold text-[var(--accent-bright)] tabular-nums">
                           €{item.euro}
                         </span>
                       </div>
-                      <div className="text-[11px] text-[#54665D] mt-1 leading-tight">{item.desc}</div>
+                      <div className="text-[11px] text-[var(--text-secondary)] mt-1 leading-tight">{item.desc}</div>
                     </button>
                   );
                 })}
@@ -235,16 +235,16 @@ export const StadiumTab: React.FC<StadiumTabProps> = ({
           </div>
 
           {/* Prorated Per-Round Cashflow Summary */}
-          <div className="pt-4 border-t border-[#E6EBE5] space-y-1.5 text-xs font-mono tabular-nums">
-            <div className="flex justify-between text-[#4A5A52]">
+          <div className="pt-4 border-t border-[var(--border-inner)] space-y-1.5 text-xs font-mono tabular-nums">
+            <div className="flex justify-between text-[var(--text-secondary)]">
               <span>Patrocinadores / jornada ({totalRounds} jor.)</span>
-              <span className="text-[#15803D] font-bold">+{formatMoney(sponsorPerRound)}</span>
+              <span className="text-[var(--accent-bright)] font-bold">+{formatMoney(sponsorPerRound)}</span>
             </div>
-            <div className="flex justify-between text-[#4A5A52]">
+            <div className="flex justify-between text-[var(--text-secondary)]">
               <span>Salarios plantilla / jornada</span>
-              <span className="text-[#B91C1C] font-bold">-{formatMoney(salaryPerRound)}</span>
+              <span className="text-[var(--danger-text)] font-bold">-{formatMoney(salaryPerRound)}</span>
             </div>
-            <div className="flex justify-between text-[#14201A] font-bold pt-1 border-t border-[#EEF2ED]">
+            <div className="flex justify-between text-[var(--text-primary)] font-bold pt-1 border-t border-[var(--border-inner)]">
               <span>Balance base por jornada</span>
               <span>
                 {sponsorPerRound - salaryPerRound >= 0 ? '+' : ''}
@@ -256,17 +256,17 @@ export const StadiumTab: React.FC<StadiumTabProps> = ({
       </div>
 
       {/* Prorated Season Sponsors Section */}
-      <section className="bg-white border border-[#DCE3DC] rounded-xl p-6">
-        <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-[#E6EBE5]">
+      <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-6">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-[var(--border-inner)]">
           <div>
-            <h2 className="font-display text-2xl font-bold text-[#14201A]">
+            <h2 className="font-display text-2xl font-bold text-[var(--text-primary)]">
               Patrocinadores de Temporada (Pago Prorrateado)
             </h2>
-            <p className="text-sm text-[#54665D]">
-              Espacios activos: <strong className="font-mono text-[#14201A]">{myClub.sponsors.length}/{maxSponsorSlots}</strong> · El importe de temporada se divide entre las {totalRounds} jornadas y se abona en cada partido.
+            <p className="text-sm text-[var(--text-secondary)]">
+              Espacios activos: <strong className="font-mono text-[var(--text-primary)]">{myClub.sponsors.length}/{maxSponsorSlots}</strong> · El importe de temporada se divide entre las {totalRounds} jornadas y se abona en cada partido.
             </p>
           </div>
-          <div className="text-xs text-[#64756C]">
+          <div className="text-xs text-[var(--text-muted)]">
             Desbloquea más espacios en Estadio Niv. 2, 4 y 7
           </div>
         </div>
@@ -283,34 +283,34 @@ export const StadiumTab: React.FC<StadiumTabProps> = ({
                 key={sp.id}
                 className={`p-4 rounded-lg border flex flex-col justify-between gap-4 ${
                   signed
-                    ? 'bg-[#EEF7F0] border-[#15803D]/50'
+                    ? 'bg-[var(--bg-highlight)] border-[var(--accent-primary)]/60'
                     : unlocked
-                    ? 'bg-[#FAFBF9] border-[#E1E7E0]'
-                    : 'bg-[#F5F7F5] border-[#E6EBE5] opacity-75'
+                    ? 'bg-[var(--bg-elevated)] border-[var(--border-inner)]'
+                    : 'bg-[var(--bg-elevated)]/60 border-[var(--border-inner)] opacity-70'
                 }`}
               >
                 <div>
                   <div className="flex items-start justify-between gap-2">
-                    <h3 className="font-display text-xl font-bold text-[#14201A]">{sp.name}</h3>
-                    <span className="font-mono text-xs text-[#64756C] shrink-0">
+                    <h3 className="font-display text-xl font-bold text-[var(--text-primary)]">{sp.name}</h3>
+                    <span className="font-mono text-xs text-[var(--text-muted)] shrink-0">
                       Niv. {sp.minStadiumLevel}+
                     </span>
                   </div>
-                  <p className="text-xs text-[#54665D] mt-0.5">{sp.tagline}</p>
+                  <p className="text-xs text-[var(--text-secondary)] mt-0.5">{sp.tagline}</p>
 
                   <div className="mt-3 font-mono tabular-nums">
-                    <div className="text-lg font-bold text-[#15803D]">
+                    <div className="text-lg font-bold text-[var(--accent-bright)]">
                       {formatMoney(sp.seasonPayout)}{' '}
-                      <span className="text-xs font-normal text-[#54665D]">/ temp.</span>
+                      <span className="text-xs font-normal text-[var(--text-secondary)]">/ temp.</span>
                     </div>
-                    <div className="text-xs text-[#4A5A52]">
+                    <div className="text-xs text-[var(--text-secondary)]">
                       +{formatMoney(perRound)} abonados por jornada
                     </div>
                   </div>
                 </div>
 
                 {signed ? (
-                  <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#15803D]">
+                  <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--accent-bright)]">
                     <Check className="w-4 h-4" />
                     Contrato activo esta temporada
                   </div>
@@ -321,8 +321,8 @@ export const StadiumTab: React.FC<StadiumTabProps> = ({
                     onClick={() => onSignSponsor(sp.id)}
                     className={`w-full py-2 px-3 rounded-lg text-xs font-semibold transition-colors ${
                       unlocked && hasSlot
-                        ? 'bg-[#14201A] hover:bg-[#15803D] text-white cursor-pointer'
-                        : 'bg-[#E5EAE4] text-[#7D8C84] cursor-not-allowed'
+                        ? 'bg-[#14201A] hover:bg-[#15803D] dark:bg-[#3E8E52] dark:hover:bg-[#4DA864] text-white cursor-pointer'
+                        : 'bg-[var(--bg-card)] text-[var(--text-muted)] border border-[var(--border-inner)] cursor-not-allowed'
                     }`}
                   >
                     {!unlocked

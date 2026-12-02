@@ -107,21 +107,21 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
     <div className="space-y-6">
       {/* League Lobby / Offseason Notice Banner */}
       {league.status !== 'active' && (
-        <section className="bg-white border border-[#DCE3DC] rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
+        <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
           <div>
-            <h2 className="font-display text-2xl font-bold text-[#14201A]">
+            <h2 className="font-display text-2xl font-bold text-[var(--text-primary)]">
               {league.status === 'lobby'
                 ? 'Pretemporada abierta · Esperando inicio de liga'
                 : `Pretemporada · Temporada ${league.currentSeason}`}
             </h2>
-            <p className="text-sm text-[#4A5A52] mt-1">
-              Comparte el código <strong className="font-mono text-[#14201A]">{league.inviteCode}</strong> con tus amigos. Al iniciar la temporada se rellenarán los huecos con Bots IA hasta completar al menos 10 clubes.
+            <p className="text-sm text-[var(--text-secondary)] mt-1">
+              Comparte el código <strong className="font-mono text-[var(--text-primary)]">{league.inviteCode}</strong> con tus amigos. Al iniciar la temporada se rellenarán los huecos con Bots IA hasta completar al menos 10 clubes.
             </p>
           </div>
           <button
             type="button"
             onClick={onOpenLeagueAdmin}
-            className="px-4 py-2.5 bg-[#15803D] hover:bg-[#166534] text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            className="px-4 py-2.5 bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             Gestionar Liga y Lobby
           </button>
@@ -131,9 +131,9 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
       {/* Primary Focal Anchor: Next Match + Quick Action Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
         {/* Next Match Hero Card (7 cols) */}
-        <section className="lg:col-span-7 bg-white border border-[#DCE3DC] rounded-xl p-6 flex flex-col justify-between">
+        <section className="lg:col-span-7 bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-6 flex flex-col justify-between">
           <div>
-            <div className="flex items-center justify-between gap-3 text-xs text-[#54665D]">
+            <div className="flex items-center justify-between gap-3 text-xs text-[var(--text-secondary)]">
               <span>
                 Próximo partido · Jornada {nextMatch?.round ?? league.currentRound}/{league.totalRounds || 18}
               </span>
@@ -141,15 +141,15 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                 <span
                   className={`inline-flex items-center gap-1.5 font-mono font-semibold tabular-nums ${
                     nextMatch.status === 'live'
-                      ? 'text-[#15803D]'
+                      ? 'text-[var(--accent-bright)]'
                       : nextMatch.status === 'finished'
-                      ? 'text-[#54665D]'
-                      : 'text-[#B45309]'
+                      ? 'text-[var(--text-muted)]'
+                      : 'text-[#B45309] dark:text-[#FBBF24]'
                   }`}
                 >
                   {nextMatch.status === 'live' ? (
                     <>
-                      <span className="w-2 h-2 rounded-full bg-[#16A34A] animate-pulse" />
+                      <span className="w-2 h-2 rounded-full bg-[#16A34A] dark:bg-[#56D382] animate-pulse" />
                       En juego
                     </>
                   ) : nextMatch.status === 'finished' ? (
@@ -164,7 +164,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
             </div>
 
             {nextMatch && homeClub && awayClub ? (
-              <div className="mt-5 py-5 px-4 bg-[#F7F9F6] rounded-lg border border-[#E5EAE4] grid grid-cols-[1fr_auto_1fr] items-center gap-3 sm:gap-4">
+              <div className="mt-5 py-5 px-4 bg-[var(--bg-elevated)] rounded-lg border border-[var(--border-inner)] grid grid-cols-[1fr_auto_1fr] items-center gap-3 sm:gap-4">
                 <div className="flex flex-col sm:flex-row items-center gap-2 sm:gap-3 min-w-0 text-center sm:text-left">
                   <ClubCrest
                     primaryColor={homeClub.primaryColor}
@@ -173,28 +173,28 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                     size={42}
                   />
                   <div className="min-w-0 w-full">
-                    <div className="font-display text-lg sm:text-2xl font-bold text-[#14201A] leading-tight truncate">
+                    <div className="font-display text-lg sm:text-2xl font-bold text-[var(--text-primary)] leading-tight truncate">
                       {homeClub.clubName}
                     </div>
-                    <div className="text-[11px] sm:text-xs text-[#54665D] truncate">
+                    <div className="text-[11px] sm:text-xs text-[var(--text-secondary)] truncate">
                       Local · {homeClub.managerName}
                     </div>
                   </div>
                 </div>
 
                 <div className="text-center px-1 sm:px-2 shrink-0">
-                  <div className="font-display text-2xl sm:text-3xl font-bold text-[#14201A]">VS</div>
-                  <div className="text-[10px] sm:text-[11px] font-mono text-[#64756C] whitespace-nowrap">
+                  <div className="font-display text-2xl sm:text-3xl font-bold text-[var(--text-primary)]">VS</div>
+                  <div className="text-[10px] sm:text-[11px] font-mono text-[var(--text-muted)] whitespace-nowrap">
                     9 min reales
                   </div>
                 </div>
 
                 <div className="flex flex-col-reverse sm:flex-row items-center gap-2 sm:gap-3 min-w-0 sm:justify-end text-center sm:text-right">
                   <div className="min-w-0 w-full">
-                    <div className="font-display text-lg sm:text-2xl font-bold text-[#14201A] leading-tight truncate">
+                    <div className="font-display text-lg sm:text-2xl font-bold text-[var(--text-primary)] leading-tight truncate">
                       {awayClub.clubName}
                     </div>
-                    <div className="text-[11px] sm:text-xs text-[#54665D] truncate">
+                    <div className="text-[11px] sm:text-xs text-[var(--text-secondary)] truncate">
                       Visitante · {awayClub.managerName}
                     </div>
                   </div>
@@ -207,7 +207,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                 </div>
               </div>
             ) : (
-              <div className="mt-5 py-8 text-center bg-[#F7F9F6] rounded-lg border border-[#E5EAE4] text-sm text-[#54665D]">
+              <div className="mt-5 py-8 text-center bg-[var(--bg-elevated)] rounded-lg border border-[var(--border-inner)] text-sm text-[var(--text-secondary)]">
                 No hay partidos programados todavía. Abre el panel de liga para iniciar temporada.
               </div>
             )}
@@ -217,7 +217,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
             <button
               type="button"
               onClick={() => onNavigate('squad')}
-              className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#14201A] hover:text-[#15803D] transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)] hover:text-[var(--accent-bright)] transition-colors cursor-pointer"
             >
               Ajustar alineación ({myClub.tactics.formation})
               <ArrowRight className="w-4 h-4" />
@@ -235,7 +235,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                     <button
                       type="button"
                       onClick={() => onOpenMatch(nextMatch)}
-                      className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#15803D] hover:bg-[#166534] text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                      className="inline-flex items-center gap-2 px-5 py-2.5 bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
                     >
                       <Play className="w-4 h-4" />
                       Ver Partido en Vivo
@@ -244,7 +244,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                     <button
                       type="button"
                       onClick={() => onOpenMatch(nextMatch)}
-                      className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#14201A] hover:bg-[#15803D] text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                      className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#14201A] hover:bg-[#15803D] dark:bg-[#1F3A2B] dark:hover:bg-[#3E8E52] dark:border dark:border-[#4DA864]/70 text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
                     >
                       <FileText className="w-4 h-4" />
                       Ver Resumen
@@ -253,7 +253,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                     <button
                       type="button"
                       onClick={() => onOpenMatch(nextMatch)}
-                      className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#14201A] hover:bg-[#15803D] text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                      className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#14201A] hover:bg-[#15803D] dark:bg-[#3E8E52] dark:hover:bg-[#4DA864] text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
                     >
                       <Eye className="w-4 h-4" />
                       Ver Previa
@@ -264,7 +264,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                     <button
                       type="button"
                       onClick={() => onOpenMatch(nextMatch, true)}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#FEF3C7] hover:bg-[#FDE68A] border border-[#F5C84B] text-[#854D0E] text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#FEF3C7] hover:bg-[#FDE68A] dark:bg-[#EAB308]/20 dark:hover:bg-[#EAB308]/30 border border-[#F5C84B] dark:border-[#F5C542]/55 text-[#854D0E] dark:text-[#FDE047] text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
                       title="Botón temporal solo para el Admin durante pruebas"
                     >
                       <FastForward className="w-3.5 h-3.5" />
@@ -278,17 +278,17 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
         </section>
 
         {/* Daily Training & Economic Pulse Card (5 cols) */}
-        <section className="lg:col-span-5 bg-white border border-[#DCE3DC] rounded-xl p-6 flex flex-col justify-between gap-5">
+        <section className="lg:col-span-5 bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-6 flex flex-col justify-between gap-5">
           <div>
             <div className="flex items-center justify-between">
-              <h2 className="font-display text-2xl font-bold text-[#14201A]">
+              <h2 className="font-display text-2xl font-bold text-[var(--text-primary)]">
                 Entrenamiento Diario
               </h2>
-              <span className="font-mono text-sm font-bold text-[#15803D] tabular-nums">
+              <span className="font-mono text-sm font-bold text-[var(--accent-bright)] tabular-nums">
                 {playedDisciplinesToday}/5 jugados
               </span>
             </div>
-            <p className="text-xs text-[#54665D] mt-1">
+            <p className="text-xs text-[var(--text-secondary)] mt-1">
               Compite contra los mánagers humanos hoy. Quien no entrene empata a 0 y pierde -1.
             </p>
 
@@ -305,12 +305,12 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                     onClick={() => onNavigate('training')}
                     className={`p-2.5 rounded-lg border text-center transition-colors cursor-pointer ${
                       done
-                        ? 'bg-[#EEF7F0] border-[#15803D]/35 text-[#14532D]'
-                        : 'bg-[#F8FAF7] border-[#E1E7E0] text-[#4A5A52] hover:border-[#15803D]/50'
+                        ? 'bg-[var(--bg-highlight)] border-[var(--accent-primary)]/45 text-[var(--accent-bright)]'
+                        : 'bg-[var(--bg-elevated)] border-[var(--border-inner)] text-[var(--text-secondary)] hover:border-[var(--accent-primary)]/60 hover:bg-[var(--bg-hover)]'
                     }`}
                   >
                     <div className="text-[11px] font-semibold truncate">{MINIGAME_META[key].name}</div>
-                    <div className="font-mono text-xs font-bold mt-1 tabular-nums">
+                    <div className="font-mono text-xs font-bold mt-1 tabular-nums text-[var(--text-primary)]">
                       {entry?.attemptsUsed ?? 0}/3
                     </div>
                   </button>
@@ -319,12 +319,12 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
             </div>
           </div>
 
-          <div className="pt-4 border-t border-[#E6EBE5] flex items-center justify-between gap-3">
-            <div className="text-xs text-[#54665D]">
+          <div className="pt-4 border-t border-[var(--border-inner)] flex items-center justify-between gap-3">
+            <div className="text-xs text-[var(--text-secondary)]">
               Balance base / jornada:{' '}
               <strong
                 className={`font-mono tabular-nums ${
-                  netPerRound >= 0 ? 'text-[#15803D]' : 'text-[#B91C1C]'
+                  netPerRound >= 0 ? 'text-[var(--accent-bright)]' : 'text-[var(--danger-text)]'
                 }`}
               >
                 {netPerRound >= 0 ? '+' : ''}
@@ -335,7 +335,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
             <button
               type="button"
               onClick={() => onNavigate('training')}
-              className="text-sm font-semibold text-[#15803D] hover:text-[#14532D] whitespace-nowrap cursor-pointer"
+              className="text-sm font-semibold text-[var(--accent-bright)] hover:underline whitespace-nowrap cursor-pointer"
             >
               Ir a Entrenar
             </button>
@@ -346,11 +346,11 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
       {/* Bottom Split: League Standings + Social Feed */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Standings (6 cols) */}
-        <section className="lg:col-span-6 bg-white border border-[#DCE3DC] rounded-xl overflow-hidden">
-          <div className="px-5 py-4 border-b border-[#E6EBE5] flex items-center justify-between">
+        <section className="lg:col-span-6 bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl overflow-hidden">
+          <div className="px-5 py-4 border-b border-[var(--border-inner)] flex items-center justify-between">
             <div>
-              <h2 className="font-display text-2xl font-bold text-[#14201A]">Clasificación</h2>
-              <p className="text-xs text-[#54665D]">
+              <h2 className="font-display text-2xl font-bold text-[var(--text-primary)]">Clasificación</h2>
+              <p className="text-xs text-[var(--text-secondary)]">
                 Tu posición: {myPosition}º de {standings.length} · Temporada {league.currentSeason}
               </p>
             </div>
@@ -358,24 +358,24 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
               <button
                 type="button"
                 onClick={() => setShowFullTable((v) => !v)}
-                className="text-xs font-semibold text-[#54665D] hover:text-[#14201A] cursor-pointer"
+                className="text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
               >
                 {showFullTable ? 'Resumen' : `Expandir (${standings.length})`}
               </button>
               <button
                 type="button"
                 onClick={() => onNavigate('league')}
-                className="text-xs font-semibold text-[#15803D] hover:underline cursor-pointer"
+                className="text-xs font-semibold text-[var(--accent-bright)] hover:underline cursor-pointer"
               >
                 Ir a Liga →
               </button>
             </div>
           </div>
 
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto app-scrollbar">
             <table className="w-full text-left border-collapse text-sm">
               <thead>
-                <tr className="border-b border-[#E6EBE5] text-[11px] font-semibold text-[#64756C] bg-[#F8FAF7]">
+                <tr className="border-b border-[var(--border-inner)] text-[11px] font-semibold text-[var(--text-muted)] bg-[var(--bg-elevated)]">
                   <th className="py-2.5 px-4 w-10">#</th>
                   <th className="py-2.5 px-2">Club</th>
                   <th className="py-2.5 px-2 text-right">PJ</th>
@@ -383,7 +383,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                   <th className="py-2.5 px-4 text-right">PTS</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#EEF2ED]">
+              <tbody className="divide-y divide-[var(--border-inner)]">
                 {compactStandings.map((club) => {
                   const rank = standings.findIndex((c) => c.id === club.id) + 1;
                   const gd = club.standing.goalsFor - club.standing.goalsAgainst;
@@ -391,9 +391,13 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                   return (
                     <tr
                       key={club.id}
-                      className={isMine ? 'bg-[#EEF7F0] font-semibold' : 'hover:bg-[#F9FBF9]'}
+                      className={
+                        isMine
+                          ? 'bg-[var(--bg-highlight)] font-semibold'
+                          : 'hover:bg-[var(--bg-hover)]/60 transition-colors'
+                      }
                     >
-                      <td className="py-2.5 px-4 font-mono text-xs tabular-nums text-[#54665D]">
+                      <td className="py-2.5 px-4 font-mono text-xs tabular-nums text-[var(--text-secondary)]">
                         {rank}
                       </td>
                       <td className="py-2.5 px-2">
@@ -405,20 +409,20 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                             size={24}
                           />
                           <div className="min-w-0">
-                            <div className="text-[#14201A] truncate">{club.clubName}</div>
-                            <div className="text-[11px] font-normal text-[#64756C]">
+                            <div className="text-[var(--text-primary)] truncate">{club.clubName}</div>
+                            <div className="text-[11px] font-normal text-[var(--text-muted)]">
                               {club.isBot ? 'Bot IA' : club.managerName}
                             </div>
                           </div>
                         </div>
                       </td>
-                      <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums text-[#4A5A52]">
+                      <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums text-[var(--text-secondary)]">
                         {club.standing.played}
                       </td>
-                      <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums text-[#4A5A52]">
+                      <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums text-[var(--text-secondary)]">
                         {gd > 0 ? `+${gd}` : gd}
                       </td>
-                      <td className="py-2.5 px-4 text-right font-mono font-bold tabular-nums text-[#14201A]">
+                      <td className="py-2.5 px-4 text-right font-mono font-bold tabular-nums text-[var(--text-primary)]">
                         {club.standing.points}
                       </td>
                     </tr>
@@ -429,11 +433,11 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
           </div>
 
           {league.champions.length > 0 && (
-            <div className="px-5 py-3 bg-[#F8FAF7] border-t border-[#E6EBE5] flex items-center gap-2 text-xs text-[#4A5A52]">
-              <Trophy className="w-3.5 h-3.5 text-[#B45309] shrink-0" />
+            <div className="px-5 py-3 bg-[var(--bg-elevated)] border-t border-[var(--border-inner)] flex items-center gap-2 text-xs text-[var(--text-secondary)]">
+              <Trophy className="w-3.5 h-3.5 text-[#CA8A04] dark:text-[#FDE047] shrink-0" />
               <span>
                 Último campeón (T{league.champions[0].season}):{' '}
-                <strong className="text-[#14201A]">{league.champions[0].clubName}</strong> (
+                <strong className="text-[var(--text-primary)]">{league.champions[0].clubName}</strong> (
                 {league.champions[0].points} pts)
               </span>
             </div>
@@ -441,27 +445,27 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
         </section>
 
         {/* League Social Feed (6 cols) */}
-        <section className="lg:col-span-6 bg-white border border-[#DCE3DC] rounded-xl overflow-hidden">
-          <div className="px-5 py-4 border-b border-[#E6EBE5] flex items-center justify-between">
+        <section className="lg:col-span-6 bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl overflow-hidden">
+          <div className="px-5 py-4 border-b border-[var(--border-inner)] flex items-center justify-between">
             <div>
-              <h2 className="font-display text-2xl font-bold text-[#14201A]">Muro de la Liga</h2>
-              <p className="text-xs text-[#54665D]">
+              <h2 className="font-display text-2xl font-bold text-[var(--text-primary)]">Muro de la Liga</h2>
+              <p className="text-xs text-[var(--text-secondary)]">
                 Fichajes, rankings diarios de entrenamiento y resultados
               </p>
             </div>
-            <span className="text-xs font-mono text-[#64756C]">{league.inviteCode}</span>
+            <span className="text-xs font-mono text-[var(--text-muted)]">{league.inviteCode}</span>
           </div>
 
-          <ul className="divide-y divide-[#EEF2ED] max-h-[360px] overflow-y-auto">
+          <ul className="divide-y divide-[var(--border-inner)] max-h-[360px] overflow-y-auto app-scrollbar">
             {league.feed.length === 0 ? (
-              <li className="p-6 text-sm text-[#64756C] text-center">
+              <li className="p-6 text-sm text-[var(--text-muted)] text-center">
                 Aún no hay actividad registrada en la liga.
               </li>
             ) : (
               league.feed.slice(0, 14).map((ev) => (
-                <li key={ev.id} className="px-5 py-3.5 hover:bg-[#FAFBF9] transition-colors">
-                  <div className="flex items-center gap-2 text-[11px] text-[#64756C]">
-                    <span className="font-semibold text-[#15803D]">{feedLabel(ev.category)}</span>
+                <li key={ev.id} className="px-5 py-3.5 hover:bg-[var(--bg-hover)]/50 transition-colors">
+                  <div className="flex items-center gap-2 text-[11px] text-[var(--text-muted)]">
+                    <span className="font-semibold text-[var(--accent-bright)]">{feedLabel(ev.category)}</span>
                     <span aria-hidden="true">·</span>
                     <span className="font-mono tabular-nums">
                       {new Date(ev.createdAt).toLocaleTimeString('es-ES', {
@@ -470,7 +474,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                       })}
                     </span>
                   </div>
-                  <p className="mt-1 text-sm text-[#14201A] leading-snug">{ev.message}</p>
+                  <p className="mt-1 text-sm text-[var(--text-primary)] leading-snug">{ev.message}</p>
                 </li>
               ))
             )}

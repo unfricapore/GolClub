@@ -1366,12 +1366,12 @@ export const MinigameCanvasModal: React.FC<MinigameCanvasModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-[#0D1712]/85 flex items-center justify-center p-2.5 sm:p-6 overflow-y-auto"
+      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-2.5 sm:p-6 overflow-y-auto"
       role="dialog"
       aria-modal="true"
       aria-label={`Minijuego de ${meta.name}`}
     >
-      <div className="w-full max-w-2xl bg-[#101C16] border border-[#2A3F34] rounded-xl overflow-hidden text-white shadow-2xl my-auto">
+      <div className="w-full max-w-2xl bg-[#101C16] border border-[#2A3F34] dark:border-[#94C5A5]/30 rounded-xl overflow-hidden text-white shadow-2xl my-auto">
         {/* Top Arcade HUD Bar */}
         <div className="flex items-center justify-between gap-2 sm:gap-4 px-3.5 sm:px-4 py-3 bg-[#0B1410] border-b border-[#24372D]">
           <div className="flex items-center gap-2.5 min-w-0">
