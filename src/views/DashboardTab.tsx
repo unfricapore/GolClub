@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowRight, Clock, FastForward, Play, Trophy } from 'lucide-react';
+import { ArrowRight, Eye, FastForward, FileText, Play, Trophy } from 'lucide-react';
 import type { Club, LeagueState, MatchRecord, TabId } from '../types/game';
 import {
   calculateProratedSalaryExpense,
@@ -138,10 +138,27 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                 Próximo partido · Jornada {nextMatch?.round ?? league.currentRound}/{league.totalRounds || 18}
               </span>
               {nextMatch && (
-                <span className="font-mono font-semibold text-[#15803D] tabular-nums">
-                  {nextMatch.status === 'live'
-                    ? 'En juego'
-                    : `Inicio en ${formatCountdown(nextMatch.scheduledAt, nowMs)}`}
+                <span
+                  className={`inline-flex items-center gap-1.5 font-mono font-semibold tabular-nums ${
+                    nextMatch.status === 'live'
+                      ? 'text-[#15803D]'
+                      : nextMatch.status === 'finished'
+                      ? 'text-[#54665D]'
+                      : 'text-[#B45309]'
+                  }`}
+                >
+                  {nextMatch.status === 'live' ? (
+                    <>
+                      <span className="w-2 h-2 rounded-full bg-[#16A34A] animate-pulse" />
+                      En juego
+                    </>
+                  ) : nextMatch.status === 'finished' ? (
+                    'Finalizado'
+                  ) : nowMs < nextMatch.scheduledAt ? (
+                    `Próximo · ${formatCountdown(nextMatch.scheduledAt, nowMs)}`
+                  ) : (
+                    'Próximo · Listo'
+                  )}
                 </span>
               )}
             </div>
@@ -208,26 +225,39 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
 
             {nextMatch && (() => {
               const isLive = nextMatch.status === 'live';
+              const isFinished = nextMatch.status === 'finished';
               const timeReached = nowMs >= nextMatch.scheduledAt;
-              const canPlayNow = isLive || isDemo || timeReached;
-              const canAdminForce = !isDemo && isAdmin && !isLive && !timeReached;
+              const canAdminForce = !isDemo && isAdmin && nextMatch.status === 'scheduled' && !timeReached;
 
               return (
                 <div className="flex flex-wrap items-center gap-2">
-                  {canPlayNow ? (
+                  {isLive ? (
                     <button
                       type="button"
                       onClick={() => onOpenMatch(nextMatch)}
                       className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#15803D] hover:bg-[#166534] text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
                     >
                       <Play className="w-4 h-4" />
-                      {isLive ? 'Ver Partido en Vivo' : 'Disputar Jornada en Vivo'}
+                      Ver Partido en Vivo
+                    </button>
+                  ) : isFinished ? (
+                    <button
+                      type="button"
+                      onClick={() => onOpenMatch(nextMatch)}
+                      className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#14201A] hover:bg-[#15803D] text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <FileText className="w-4 h-4" />
+                      Ver Resumen
                     </button>
                   ) : (
-                    <span className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#F1F4F0] border border-[#DCE3DC] text-[#4A5A52] text-xs font-mono font-semibold rounded-lg whitespace-nowrap">
-                      <Clock className="w-3.5 h-3.5 text-[#15803D]" />
-                      Inicio en {formatCountdown(nextMatch.scheduledAt, nowMs)}
-                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onOpenMatch(nextMatch)}
+                      className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#14201A] hover:bg-[#15803D] text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <Eye className="w-4 h-4" />
+                      Ver Previa
+                    </button>
                   )}
 
                   {canAdminForce && (

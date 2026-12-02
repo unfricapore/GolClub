@@ -1,450 +1,724 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { FastForward, Play, Volume2, VolumeX, X } from 'lucide-react';
-import type { Club, MatchRecord } from '../types/game';
-import { formatMoney } from '../engine/calculations';
+import { FastForward, Radio, Volume2, VolumeX, X } from 'lucide-react';
+import type { Club, MatchEvent, MatchRecord, Player } from '../types/game';
 import {
+  computePartialMatchStats,
   getSynchronizedMatchMinute,
   TOTAL_MATCH_MINUTES,
 } from '../engine/matchSimulator';
 import { ClubCrest } from '../components/ClubCrest';
+import { getTierFromOvr, PlayerAvatar } from '../components/PlayerAvatar';
 import { isAudioMuted, setAudioMuted, sfx } from '../components/AudioFx';
+import { MatchPitchCanvas } from './MatchPitchCanvas';
+import { MatchPreviewView } from './MatchPreviewView';
+import { MatchSummaryView } from './MatchSummaryView';
 
 interface MatchSimulatorModalProps {
   match: MatchRecord;
   homeClub: Club;
   awayClub: Club;
+  homePlayers: Player[];
+  awayPlayers: Player[];
+  homeRank: number;
+  awayRank: number;
+  currentRound: number;
   myClubId: string;
+  isDemo: boolean;
+  isAdmin: boolean;
+  nowMs: number;
+  onStartMatch: (forceStart?: boolean) => void;
+  onAdjustLineup: () => void;
   onSettleRound: () => void;
   onClose: () => void;
 }
 
-const PITCH_W = 720;
-const PITCH_H = 380;
+type VisualPause =
+  | { type: 'goal'; event: MatchEvent }
+  | { type: 'halftime'; homeScore: number; awayScore: number };
+
+const GOAL_PAUSE_MS = 5000;
+const HALFTIME_PAUSE_MS = 4500;
+
+function isFeedEvent(ev: MatchEvent): boolean {
+  return (
+    ev.kind === 'kickoff' ||
+    ev.kind === 'goal' ||
+    ev.kind === 'penalty_goal' ||
+    ev.kind === 'penalty_missed' ||
+    ev.kind === 'yellow_card' ||
+    ev.kind === 'red_card' ||
+    ev.kind === 'injury' ||
+    ev.kind === 'shot_saved' ||
+    ev.kind === 'halftime' ||
+    ev.kind === 'fulltime'
+  );
+}
+
+function getEventBadge(kind: MatchEvent['kind']): { icon: string; accent: string; label: string } {
+  switch (kind) {
+    case 'goal':
+      return { icon: '⚽', accent: 'text-[#FDE047] bg-[#FDE047]/15 border-[#FDE047]/40', label: 'GOL' };
+    case 'penalty_goal':
+      return { icon: '🎯', accent: 'text-[#FDE047] bg-[#FDE047]/15 border-[#FDE047]/40', label: 'PENALTI · GOL' };
+    case 'penalty_missed':
+      return { icon: '🎯', accent: 'text-[#FCA5A5] bg-[#EF4444]/15 border-[#EF4444]/40', label: 'PENALTI FALLADO' };
+    case 'yellow_card':
+      return { icon: '🟨', accent: 'text-[#FDE047] bg-[#EAB308]/12 border-[#EAB308]/35', label: 'AMARILLA' };
+    case 'red_card':
+      return { icon: '🟥', accent: 'text-[#FCA5A5] bg-[#DC2626]/20 border-[#DC2626]/45', label: 'ROJA' };
+    case 'injury':
+      return { icon: '🚑', accent: 'text-[#FDBA74] bg-[#EA580C]/15 border-[#EA580C]/40', label: 'LESIÓN' };
+    case 'shot_saved':
+      return { icon: '🧤', accent: 'text-[#7DD3FC] bg-[#0284C7]/15 border-[#38BDF8]/35', label: 'PARADA' };
+    case 'halftime':
+      return { icon: '⏱️', accent: 'text-[#86EFAC] bg-[#15803D]/20 border-[#15803D]/45', label: 'DESCANSO' };
+    case 'fulltime':
+      return { icon: '⏱️', accent: 'text-[#86EFAC] bg-[#15803D]/20 border-[#15803D]/45', label: 'FINAL' };
+    default:
+      return { icon: '⏱️', accent: 'text-[#9BB0A4] bg-[#1B2E24] border-[#2C4236]', label: 'INICIO' };
+  }
+}
 
 export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
   match,
   homeClub,
   awayClub,
+  homePlayers,
+  awayPlayers,
+  homeRank,
+  awayRank,
+  currentRound,
   myClubId,
+  isDemo,
+  isAdmin,
+  nowMs,
+  onStartMatch,
+  onAdjustLineup,
   onSettleRound,
   onClose,
 }) => {
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const [currentMinute, setCurrentMinute] = useState<number>(() =>
+  const initialMinute =
     match.status === 'finished'
       ? TOTAL_MATCH_MINUTES
-      : getSynchronizedMatchMinute(match.scheduledAt, Date.now(), 1)
-  );
+      : match.status === 'live'
+        ? getSynchronizedMatchMinute(match.scheduledAt, Date.now(), 1)
+        : 0;
+
+  const [currentMinute, setCurrentMinute] = useState<number>(initialMinute);
+  const [visualPause, setVisualPause] = useState<VisualPause | null>(null);
   const [muted, setMuted] = useState(isAudioMuted());
   const [settledClicked, setSettledClicked] = useState(match.status === 'finished');
-  const lastSoundMinuteRef = useRef(-1);
+  const [skippedToEnd, setSkippedToEnd] = useState(match.status === 'finished');
 
-  // Temporary testing helper (to be removed once v1 is stable)
+  // Refs for pause accounting & deduplicating dramatic overlays
+  const pausedOffsetMsRef = useRef(0);
+  const pauseStartedAtRef = useRef<number | null>(null);
+  const pauseTimeoutRef = useRef<number | null>(null);
+  const celebratedKeysRef = useRef<Set<string>>(new Set());
+  const lastSoundMinuteRef = useRef(-1);
+  const feedScrollRef = useRef<HTMLDivElement | null>(null);
+  const prevMatchStatusRef = useRef(match.status);
+
+  // Lock background body scroll while Match Center modal is mounted (compensating scrollbar width)
+  useEffect(() => {
+    const prevOverflow = document.body.style.overflow;
+    const prevPaddingRight = document.body.style.paddingRight;
+    const scrollbarWidth = window.innerWidth - document.documentElement.clientWidth;
+    document.body.style.overflow = 'hidden';
+    if (scrollbarWidth > 0) {
+      document.body.style.paddingRight = `${scrollbarWidth}px`;
+    }
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      document.body.style.paddingRight = prevPaddingRight;
+    };
+  }, []);
+
+  // Mark already-past events as celebrated if opening an already-running match mid-game
+  useEffect(() => {
+    const initialSet = new Set<string>();
+    if (match.status === 'live') {
+      const mNow = getSynchronizedMatchMinute(match.scheduledAt, Date.now(), 1);
+      for (const ev of match.timeline) {
+        if (ev.minute < mNow) {
+          initialSet.add(`${ev.minute}_${ev.kind}`);
+        }
+      }
+      setCurrentMinute(mNow);
+    } else if (match.status === 'finished') {
+      setCurrentMinute(TOTAL_MATCH_MINUTES);
+      setSkippedToEnd(true);
+      setSettledClicked(true);
+    } else {
+      setCurrentMinute(0);
+      setSkippedToEnd(false);
+    }
+    celebratedKeysRef.current = initialSet;
+    pausedOffsetMsRef.current = 0;
+    pauseStartedAtRef.current = null;
+    setVisualPause(null);
+    return () => {
+      if (pauseTimeoutRef.current !== null) {
+        window.clearTimeout(pauseTimeoutRef.current);
+        pauseTimeoutRef.current = null;
+      }
+    };
+  }, [match.id]);
+
+  // Smooth transition when Previa -> Live occurs inside the same open modal
+  useEffect(() => {
+    if (prevMatchStatusRef.current === 'scheduled' && match.status === 'live') {
+      celebratedKeysRef.current = new Set();
+      pausedOffsetMsRef.current = 0;
+      pauseStartedAtRef.current = null;
+      setVisualPause(null);
+      setSkippedToEnd(false);
+      setCurrentMinute(0);
+      sfx.whistle();
+    }
+    if (match.status === 'finished') {
+      setSettledClicked(true);
+      setCurrentMinute(TOTAL_MATCH_MINUTES);
+      setSkippedToEnd(true);
+    }
+    prevMatchStatusRef.current = match.status;
+  }, [match.status]);
+
+  const playerLookup = useMemo(() => {
+    const map = new Map<string, Player>();
+    for (const p of homePlayers) map.set(p.id, p);
+    for (const p of awayPlayers) map.set(p.id, p);
+    return map;
+  }, [awayPlayers, homePlayers]);
+
+  const viewPhase: 'preview' | 'live' | 'summary' =
+    match.status === 'scheduled'
+      ? 'preview'
+      : match.status === 'finished' || skippedToEnd || (currentMinute >= TOTAL_MATCH_MINUTES && !visualPause)
+        ? 'summary'
+        : 'live';
+
+  // Fixed real-time sync tick with dramatic pause support for Goals (~5s) and Halftime (~4.5s)
+  const visualPauseRef = useRef(visualPause);
+  visualPauseRef.current = visualPause;
+  const currentMinRef = useRef(currentMinute);
+  currentMinRef.current = currentMinute;
+
+  useEffect(() => {
+    if (viewPhase !== 'live') return;
+
+    const timer = window.setInterval(() => {
+      if (visualPauseRef.current !== null) return;
+
+      const effectiveNow = Date.now() - pausedOffsetMsRef.current;
+      const targetMinute = getSynchronizedMatchMinute(match.scheduledAt, effectiveNow, 1);
+      const cur = currentMinRef.current;
+      if (targetMinute <= cur) return;
+
+      // Scan ahead up to targetMinute for any uncelebrated Goal or Halftime
+      const nextDramatic = match.timeline.find((ev) => {
+        if (ev.minute < cur || ev.minute > targetMinute) return false;
+        const key = `${ev.minute}_${ev.kind}`;
+        if (celebratedKeysRef.current.has(key)) return false;
+        return ev.kind === 'goal' || ev.kind === 'penalty_goal' || ev.kind === 'halftime';
+      });
+
+      if (nextDramatic) {
+        const key = `${nextDramatic.minute}_${nextDramatic.kind}`;
+        celebratedKeysRef.current.add(key);
+        setCurrentMinute(nextDramatic.minute);
+        pauseStartedAtRef.current = Date.now();
+
+        if (nextDramatic.kind === 'halftime') {
+          sfx.whistle();
+          setVisualPause({
+            type: 'halftime',
+            homeScore: nextDramatic.homeScore,
+            awayScore: nextDramatic.awayScore,
+          });
+          pauseTimeoutRef.current = window.setTimeout(() => {
+            if (pauseStartedAtRef.current !== null) {
+              pausedOffsetMsRef.current += Date.now() - pauseStartedAtRef.current;
+              pauseStartedAtRef.current = null;
+            }
+            setVisualPause(null);
+            setCurrentMinute((m) => Math.max(m, 46));
+            sfx.whistle();
+          }, HALFTIME_PAUSE_MS);
+        } else {
+          sfx.goalFanfare();
+          setVisualPause({ type: 'goal', event: nextDramatic });
+          pauseTimeoutRef.current = window.setTimeout(() => {
+            if (pauseStartedAtRef.current !== null) {
+              pausedOffsetMsRef.current += Date.now() - pauseStartedAtRef.current;
+              pauseStartedAtRef.current = null;
+            }
+            setVisualPause(null);
+          }, GOAL_PAUSE_MS);
+        }
+        return;
+      }
+
+      setCurrentMinute(targetMinute);
+    }, 200);
+
+    return () => window.clearInterval(timer);
+  }, [match.scheduledAt, match.timeline, viewPhase]);
+
   const skipToFullTime = () => {
+    if (pauseTimeoutRef.current !== null) {
+      window.clearTimeout(pauseTimeoutRef.current);
+      pauseTimeoutRef.current = null;
+    }
+    setVisualPause(null);
     setCurrentMinute(TOTAL_MATCH_MINUTES);
+    setSkippedToEnd(true);
     sfx.whistle();
   };
 
-  // Fixed real-time sync tick: 9 real minutes = 94 match minutes (~10 match min / real min)
-  useEffect(() => {
-    if (match.status === 'finished') {
-      setCurrentMinute(TOTAL_MATCH_MINUTES);
-      return;
-    }
-    const timer = window.setInterval(() => {
-      const m = getSynchronizedMatchMinute(match.scheduledAt, Date.now(), 1);
-      setCurrentMinute((prev) => Math.max(prev, m));
-    }, 250);
-    return () => window.clearInterval(timer);
-  }, [match.scheduledAt, match.status]);
-
   // Visible events up to currentMinute
-  const visibleEvents = useMemo(() => {
-    return match.timeline.filter((ev) => ev.minute <= currentMinute);
-  }, [currentMinute, match.timeline]);
+  const visibleEvents = useMemo(
+    () => match.timeline.filter((ev) => ev.minute <= currentMinute),
+    [currentMinute, match.timeline]
+  );
 
   const latestEvent = visibleEvents[visibleEvents.length - 1] ?? match.timeline[0];
-  const isFinishedPlayback = currentMinute >= TOTAL_MATCH_MINUTES;
 
-  // Trigger audio cue on key highlights
-  useEffect(() => {
-    if (!latestEvent || latestEvent.minute === lastSoundMinuteRef.current) return;
-    lastSoundMinuteRef.current = latestEvent.minute;
-    if (latestEvent.kind === 'goal') sfx.goalFanfare();
-    else if (latestEvent.kind === 'shot_saved') sfx.save();
-    else if (latestEvent.kind === 'fulltime' || latestEvent.kind === 'kickoff') sfx.whistle();
-  }, [latestEvent]);
-
-  // Canvas 2D live pitch & highlight animation
-  const eventRef = useRef(latestEvent);
-  eventRef.current = latestEvent;
-
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    let rafId = 0;
-    let ballX = PITCH_W / 2;
-    let ballY = PITCH_H / 2;
-    let highlightPulse = 0;
-
-    const render = () => {
-      const ev = eventRef.current;
-      const targetX = PITCH_W / 2 + (ev?.ballZone ?? 0) * (PITCH_W * 0.43);
-      const targetY = 30 + (ev?.ballY ?? 0.5) * (PITCH_H - 60);
-
-      ballX += (targetX - ballX) * 0.08;
-      ballY += (targetY - ballY) * 0.08;
-      highlightPulse += 0.09;
-
-      // Mowed grass vertical stripes
-      const stripeW = 45;
-      for (let x = 0; x < PITCH_W; x += stripeW) {
-        ctx.fillStyle = Math.floor(x / stripeW) % 2 === 0 ? '#1B6E3A' : '#176233';
-        ctx.fillRect(x, 0, stripeW, PITCH_H);
-      }
-
-      // Pitch markings
-      ctx.strokeStyle = 'rgba(255,255,255,0.68)';
-      ctx.lineWidth = 2;
-      ctx.strokeRect(24, 20, PITCH_W - 48, PITCH_H - 40);
-      // Halfway line & circle
-      ctx.beginPath();
-      ctx.moveTo(PITCH_W / 2, 20);
-      ctx.lineTo(PITCH_W / 2, PITCH_H - 20);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(PITCH_W / 2, PITCH_H / 2, 48, 0, Math.PI * 2);
-      ctx.stroke();
-      // Penalty boxes
-      ctx.strokeRect(24, 102, 86, 176);
-      ctx.strokeRect(PITCH_W - 110, 102, 86, 176);
-      // Goals
-      ctx.fillStyle = 'rgba(255,255,255,0.22)';
-      ctx.fillRect(10, 152, 14, 76);
-      ctx.fillRect(PITCH_W - 24, 152, 14, 76);
-
-      // Simplified 2D formation dots shifting smoothly with ball zone
-      const zoneShift = (ev?.ballZone ?? 0) * 58;
-      const drawTeamDots = (isHome: boolean, color: string, border: string) => {
-        const baseXs = isHome ? [44, 165, 290, 410] : [PITCH_W - 44, PITCH_W - 165, PITCH_W - 290, PITCH_W - 410];
-        const rows = [
-          [0.5],
-          [0.2, 0.4, 0.6, 0.8],
-          [0.22, 0.5, 0.78],
-          [0.35, 0.65],
-        ];
-        rows.forEach((ys, lineIdx) => {
-          ys.forEach((yf, j) => {
-            const px = Math.max(
-              38,
-              Math.min(
-                PITCH_W - 38,
-                baseXs[lineIdx] + (lineIdx === 0 ? 0 : zoneShift * (lineIdx * 0.35))
-              )
-            );
-            const py = 32 + yf * (PITCH_H - 64) + Math.sin(highlightPulse + j) * 2.5;
-            ctx.fillStyle = color;
-            ctx.beginPath();
-            ctx.arc(px, py, 8, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.strokeStyle = border;
-            ctx.lineWidth = 2;
-            ctx.stroke();
-          });
-        });
-      };
-
-      drawTeamDots(true, homeClub.primaryColor, '#FFFFFF');
-      const awayUsesAlt =
-        awayClub.primaryColor.toLowerCase() === homeClub.primaryColor.toLowerCase() ||
-        awayClub.primaryColor.toLowerCase().includes('15803d') ||
-        awayClub.primaryColor.toLowerCase().includes('4d7c0f');
-      drawTeamDots(
-        false,
-        awayUsesAlt ? '#F8FAFC' : awayClub.primaryColor,
-        awayUsesAlt ? '#14201A' : '#FDE047'
-      );
-
-      // Highlight trajectory ray on shot / goal / save
-      if (ev && (ev.kind === 'goal' || ev.kind === 'shot_saved' || ev.kind === 'shot_missed')) {
-        const goalX = ev.team === 'home' ? PITCH_W - 20 : 20;
-        const goalY = PITCH_H / 2;
-        ctx.strokeStyle = ev.kind === 'goal' ? '#FDE047' : '#FFFFFF';
-        ctx.lineWidth = 3;
-        ctx.setLineDash([7, 5]);
-        ctx.beginPath();
-        ctx.moveTo(ballX, ballY);
-        ctx.lineTo(goalX, goalY);
-        ctx.stroke();
-        ctx.setLineDash([]);
-
-        // Pulsing ring at highlight
-        ctx.strokeStyle = ev.kind === 'goal' ? '#FDE047' : '#38BDF8';
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.arc(ballX, ballY, 14 + Math.abs(Math.sin(highlightPulse * 2)) * 12, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-
-      // Ball shadow & ball
-      ctx.fillStyle = 'rgba(0,0,0,0.35)';
-      ctx.beginPath();
-      ctx.ellipse(ballX, ballY + 6, 8, 4, 0, 0, Math.PI * 2);
-      ctx.fill();
-
-      ctx.fillStyle = '#FFFFFF';
-      ctx.beginPath();
-      ctx.arc(ballX, ballY, 7, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = '#14201A';
-      ctx.lineWidth = 2;
-      ctx.stroke();
-
-      // Highlight Banner overlay on canvas
-      if (ev && (ev.kind === 'goal' || ev.kind === 'shot_saved' || ev.kind === 'yellow_card')) {
-        const label =
-          ev.kind === 'goal'
-            ? `¡GOL! ${ev.playerName ?? ''}`
-            : ev.kind === 'shot_saved'
-            ? `PARADÓN · ${ev.keeperName ?? ''}`
-            : `AMARILLA · ${ev.playerName ?? ''}`;
-        ctx.fillStyle = ev.kind === 'goal' ? 'rgba(21, 128, 61, 0.92)' : 'rgba(15, 23, 42, 0.86)';
-        ctx.fillRect(PITCH_W / 2 - 150, 26, 300, 34);
-        ctx.fillStyle = ev.kind === 'goal' ? '#FEF08A' : '#FFFFFF';
-        ctx.font = '700 15px "Barlow Condensed", sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillText(label.toUpperCase(), PITCH_W / 2, 48);
-        ctx.textAlign = 'left';
-      }
-
-      rafId = requestAnimationFrame(render);
-    };
-
-    rafId = requestAnimationFrame(render);
-    return () => cancelAnimationFrame(rafId);
-  }, [awayClub.primaryColor, awayClub.secondaryColor, homeClub.primaryColor, homeClub.secondaryColor]);
-
-  const keyTickerEvents = useMemo(
-    () =>
-      [...visibleEvents]
-        .filter((e) => e.kind !== 'possession' || e.minute % 10 === 0)
-        .reverse()
-        .slice(0, 12),
+  // Key broadcast feed events (chronological order for right-side live panel)
+  const feedEvents = useMemo(
+    () => visibleEvents.filter(isFeedEvent),
     [visibleEvents]
   );
 
-  const myEcon =
-    match.economics &&
-    (match.economics.home.clubId === myClubId
-      ? match.economics.home
-      : match.economics.away.clubId === myClubId
-      ? match.economics.away
-      : null);
+  // Smooth autoscroll of side event feed when new key events arrive
+  useEffect(() => {
+    const el = feedScrollRef.current;
+    if (!el) return;
+    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+  }, [feedEvents.length]);
+
+  // Audio cue for non-pause highlights (saves, kickoff, fulltime)
+  useEffect(() => {
+    if (viewPhase !== 'live' || !latestEvent || latestEvent.minute === lastSoundMinuteRef.current) return;
+    lastSoundMinuteRef.current = latestEvent.minute;
+    if (latestEvent.kind === 'shot_saved') sfx.save();
+    else if (latestEvent.kind === 'kickoff' || latestEvent.kind === 'fulltime') sfx.whistle();
+  }, [latestEvent, viewPhase]);
+
+  // Active red card counts by currentMinute (so pitch reflects expulsions live)
+  const { homeRedCards, awayRedCards } = useMemo(() => {
+    let h = 0;
+    let a = 0;
+    for (const ev of visibleEvents) {
+      if (ev.kind === 'red_card') {
+        if (ev.team === 'home') h++;
+        else if (ev.team === 'away') a++;
+      }
+    }
+    return { homeRedCards: h, awayRedCards: a };
+  }, [visibleEvents]);
+
+  // First-half stats for Halftime overlay
+  const halftimeStats = useMemo(
+    () => (visualPause?.type === 'halftime' ? computePartialMatchStats(match.timeline, 45) : null),
+    [match.timeline, visualPause?.type]
+  );
+
+  // Formatted broadcast clock label
+  const clockLabel = useMemo(() => {
+    if (viewPhase === 'preview') return `PREVIA · J${match.round}`;
+    if (viewPhase === 'summary') return `FINAL · J${match.round}`;
+    if (visualPause?.type === 'halftime') return `DESCANSO · 45'`;
+    if (currentMinute <= 45) return `1ª PARTE · ${currentMinute}'`;
+    if (currentMinute <= 90) return `2ª PARTE · ${currentMinute}'`;
+    return `2ª PARTE · 90+${currentMinute - 90}'`;
+  }, [currentMinute, match.round, viewPhase, visualPause?.type]);
+
+  const displayedHomeScore =
+    viewPhase === 'summary' ? match.homeScore : latestEvent?.homeScore ?? 0;
+  const displayedAwayScore =
+    viewPhase === 'summary' ? match.awayScore : latestEvent?.awayScore ?? 0;
+
+  // Resolve scorer info for Goal Celebration Overlay
+  const goalOverlayData = useMemo(() => {
+    if (visualPause?.type !== 'goal') return null;
+    const ev = visualPause.event;
+    const club = ev.team === 'home' ? homeClub : awayClub;
+    const scorer = ev.playerId ? playerLookup.get(ev.playerId) : undefined;
+    return { ev, club, scorer };
+  }, [awayClub, homeClub, playerLookup, visualPause]);
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-[#0B1410]/85 flex items-start sm:items-center justify-center p-2.5 sm:p-6 overflow-y-auto"
+      className="fixed inset-0 z-50 bg-[#070E0B]/88 flex items-center justify-center p-2.5 sm:p-4 overflow-hidden"
       role="dialog"
       aria-modal="true"
-      aria-label="Simulador de Partido en Vivo"
+      aria-label="Match Center · Partido"
     >
-      <div className="w-full max-w-3xl bg-[#101C16] border border-[#2A3F34] rounded-xl overflow-hidden text-white shadow-2xl sm:my-auto">
-        {/* Scoreboard Header */}
-        <div className="px-3 sm:px-5 py-3.5 sm:py-4 bg-[#0B1410] border-b border-[#24372D] grid grid-cols-[1fr_auto_1fr] items-center gap-2 sm:gap-4">
-          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
-            <ClubCrest
-              primaryColor={homeClub.primaryColor}
-              secondaryColor={homeClub.secondaryColor}
-              shortName={homeClub.shortName}
-              size={34}
-            />
-            <div className="min-w-0">
-              <div className="font-display text-base sm:text-xl font-bold leading-tight truncate">
-                {homeClub.clubName}
-              </div>
-              <div className="text-[11px] sm:text-xs text-[#8DA497] truncate">
-                Local · {homeClub.tactics.formation}
-              </div>
-            </div>
-          </div>
-
-          <div className="text-center shrink-0 px-1">
-            <div className="font-mono text-2xl sm:text-3xl font-bold tabular-nums tracking-wider text-white" data-testid="match-score">
-              {latestEvent?.homeScore ?? 0} - {latestEvent?.awayScore ?? 0}
-            </div>
-            <div className="text-[11px] sm:text-xs font-mono text-[#86EFAC] tabular-nums">
-              {isFinishedPlayback ? 'FINAL' : `MIN ${currentMinute}'`} · J{match.round}
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2 sm:gap-3 min-w-0 justify-end">
-            <div className="text-right min-w-0">
-              <div className="font-display text-base sm:text-xl font-bold leading-tight truncate">
-                {awayClub.clubName}
-              </div>
-              <div className="text-[11px] sm:text-xs text-[#8DA497] truncate">
-                Visitante · {awayClub.tactics.formation}
-              </div>
-            </div>
-            <ClubCrest
-              primaryColor={awayClub.primaryColor}
-              secondaryColor={awayClub.secondaryColor}
-              shortName={awayClub.shortName}
-              size={34}
-            />
-          </div>
-        </div>
-
-        {/* Fixed Real-Time Strip & Temporary Test Skip */}
-        <div className="px-3.5 sm:px-4 py-2 bg-[#14231B] border-b border-[#24372D] flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div className="flex items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#1B3025] text-[#86EFAC] font-mono text-[11px] font-semibold">
-              Tiempo real · 9 min (90+4&apos;)
-            </span>
-            {!isFinishedPlayback && (
-              <button
-                type="button"
-                onClick={skipToFullTime}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#1D3026] text-[#FDE047] hover:bg-[#274033] transition-colors cursor-pointer"
-                title="Botón temporal para pruebas"
-              >
-                <FastForward className="w-3.5 h-3.5" />
-                Ir al Final
-              </button>
-            )}
-          </div>
-
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                const next = !muted;
-                setMuted(next);
-                setAudioMuted(next);
-              }}
-              aria-label={muted ? 'Activar audio' : 'Silenciar audio'}
-              className="p-1.5 rounded hover:bg-[#1F3128] text-[#9BB0A4] hover:text-white cursor-pointer"
-            >
-              {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-            </button>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Cerrar partido"
-              className="p-1.5 rounded hover:bg-[#1F3128] text-[#9BB0A4] hover:text-white cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-
-        {/* 2D Pitch Canvas */}
-        <div className="bg-[#16572E]">
-          <canvas
-            ref={canvasRef}
-            width={PITCH_W}
-            height={PITCH_H}
-            data-testid="match-pitch-canvas"
-            className="w-full h-auto block"
-          />
-        </div>
-
-        {/* Live Ticker & Full-Time Economic Settlement (Fixed heights to prevent mobile layout shift) */}
-        <div className="p-3.5 sm:p-4 bg-[#0E1914] space-y-3">
-          {/* Active Latest Commentary Line: strictly fixed height so pitch never jumps */}
-          <div className="h-[64px] px-3.5 py-2 bg-[#16261E] rounded-lg border border-[#24372D] flex items-center gap-3 overflow-hidden shrink-0">
-            <span className="font-mono text-xs font-bold text-[#86EFAC] w-8 shrink-0 tabular-nums">
-              {latestEvent?.minute ?? 0}&apos;
-            </span>
-            <p className="text-xs sm:text-sm text-white flex-1 leading-snug line-clamp-2">
-              {latestEvent?.text ?? 'Preparando saque inicial...'}
-            </p>
-          </div>
-
-          {/* Full-Time Economics & Settle Button */}
-          {isFinishedPlayback && (
-            <div className="p-4 bg-[#14231B] border border-[#2A4236] rounded-lg">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <h4 className="font-display text-xl font-bold text-white">
-                    Partido Finalizado · Jornada {match.round}
-                  </h4>
-                  <p className="text-xs text-[#9BB0A4]">
-                    {settledClicked
-                      ? 'Jornada liquidada: puntos, taquilla, patrocinadores y salarios aplicados.'
-                      : 'Procesa el cierre de jornada para acreditar taquilla, patrocinadores y descontar salarios.'}
-                  </p>
+          <div className="w-full max-w-5xl max-h-[90vh] bg-[#0F1B15] border border-[#283E33] rounded-2xl overflow-hidden text-white shadow-2xl flex flex-col">
+            {/* Broadcast Scoreboard Header (Always pinned) */}
+            <div className="shrink-0 px-3.5 sm:px-6 py-3.5 sm:py-4 bg-gradient-to-r from-[#0B1410] via-[#112119] to-[#0B1410] border-b border-[#24392E] grid grid-cols-[1fr_auto_1fr] items-center gap-2 sm:gap-5">
+              {/* Home Team */}
+              <div className="flex items-center gap-2.5 sm:gap-3.5 min-w-0">
+                <ClubCrest
+                  primaryColor={homeClub.primaryColor}
+                  secondaryColor={homeClub.secondaryColor}
+                  shortName={homeClub.shortName}
+                  size={40}
+                />
+                <div className="min-w-0">
+                  <div className="font-display text-base sm:text-2xl font-bold leading-tight truncate text-white">
+                    {homeClub.clubName}
+                  </div>
+                  <div className="text-[11px] sm:text-xs text-[#8DA497] truncate">
+                    Local · {homeClub.tactics.formation}
+                    {homeRedCards > 0 && viewPhase === 'live' && (
+                      <span className="ml-1.5 text-[#FCA5A5] font-mono">🟥×{homeRedCards}</span>
+                    )}
+                  </div>
                 </div>
-                {!settledClicked ? (
+              </div>
+
+              {/* Center Score & Broadcast Clock */}
+              <div className="text-center shrink-0 px-2">
+                <div
+                  className="font-mono text-2xl sm:text-4xl font-bold tabular-nums tracking-wider text-white leading-none"
+                  data-testid="match-score"
+                >
+                  {viewPhase === 'preview' ? 'VS' : `${displayedHomeScore} - ${displayedAwayScore}`}
+                </div>
+                <div className="mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#162920] border border-[#294336] text-[10px] sm:text-xs font-mono font-semibold text-[#86EFAC] tabular-nums">
+                  {viewPhase === 'live' && !visualPause && (
+                    <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E] animate-pulse" />
+                  )}
+                  {clockLabel}
+                </div>
+              </div>
+
+              {/* Away Team */}
+              <div className="flex items-center gap-2.5 sm:gap-3.5 min-w-0 justify-end">
+                <div className="text-right min-w-0">
+                  <div className="font-display text-base sm:text-2xl font-bold leading-tight truncate text-white">
+                    {awayClub.clubName}
+                  </div>
+                  <div className="text-[11px] sm:text-xs text-[#8DA497] truncate">
+                    {awayRedCards > 0 && viewPhase === 'live' && (
+                      <span className="mr-1.5 text-[#FCA5A5] font-mono">🟥×{awayRedCards}</span>
+                    )}
+                    Visitante · {awayClub.tactics.formation}
+                  </div>
+                </div>
+                <ClubCrest
+                  primaryColor={awayClub.primaryColor}
+                  secondaryColor={awayClub.secondaryColor}
+                  shortName={awayClub.shortName}
+                  size={40}
+                />
+              </div>
+            </div>
+
+              {/* Sub-Toolbar (Always pinned) */}
+              <div className="shrink-0 px-3.5 sm:px-5 py-2 bg-[#13221A] border-b border-[#24392E] flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2">
+                  {viewPhase === 'live' && (
+                    <>
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#1B3025] text-[#86EFAC] font-mono text-[11px] font-semibold">
+                        <Radio className="w-3.5 h-3.5" />
+                        Tiempo real · 9 min (90+4&apos;)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={skipToFullTime}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#1F3429] hover:bg-[#2A4537] border border-[#325142] text-[#FDE047] font-semibold transition-colors cursor-pointer"
+                        title="Saltar directamente al resumen final (botón temporal de pruebas)"
+                      >
+                        <FastForward className="w-3.5 h-3.5" />
+                        Ir al Final
+                      </button>
+                    </>
+                  )}
+                  {viewPhase === 'preview' && (
+                    <span className="text-[#9BB0A4] font-medium">
+                      Match Center · Previa de la Jornada {match.round}
+                    </span>
+                  )}
+                  {viewPhase === 'summary' && (
+                    <span className="text-[#86EFAC] font-medium">
+                      Match Center · Acta Final, Estadísticas y MVP
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1.5">
                   <button
                     type="button"
                     onClick={() => {
-                      setSettledClicked(true);
-                      onSettleRound();
+                      const next = !muted;
+                      setMuted(next);
+                      setAudioMuted(next);
                     }}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#15803D] hover:bg-[#16A34A] text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer"
+                    aria-label={muted ? 'Activar audio' : 'Silenciar audio'}
+                    className="p-1.5 rounded-lg hover:bg-[#1F3128] text-[#9BB0A4] hover:text-white cursor-pointer"
                   >
-                    <Play className="w-4 h-4" />
-                    Liquidar Jornada {match.round}
+                    {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
                   </button>
-                ) : (
                   <button
                     type="button"
                     onClick={onClose}
-                    className="px-4 py-2.5 bg-[#1F3128] hover:bg-[#2A4236] text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer"
+                    aria-label="Cerrar Match Center"
+                    className="p-1.5 rounded-lg hover:bg-[#1F3128] text-[#9BB0A4] hover:text-white cursor-pointer"
                   >
-                    Volver al Dashboard
+                    <X className="w-4 h-4" />
                   </button>
-                )}
+                </div>
               </div>
 
-              {myEcon && (
-                <div className="mt-3 pt-3 border-t border-[#24372D] grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs font-mono tabular-nums">
-                  <div>
-                    <div className="text-[#8DA497]">Taquilla ({myEcon.attendance.toLocaleString()} esp.)</div>
-                    <div className="text-[#86EFAC] font-bold">+{formatMoney(myEcon.gateReceipts)}</div>
-                  </div>
-                  <div>
-                    <div className="text-[#8DA497]">Patrocinadores</div>
-                    <div className="text-[#86EFAC] font-bold">+{formatMoney(myEcon.sponsorIncome)}</div>
-                  </div>
-                  <div>
-                    <div className="text-[#8DA497]">Salarios Jornada</div>
-                    <div className="text-[#FCA5A5] font-bold">-{formatMoney(myEcon.salaryExpense)}</div>
-                  </div>
-                  <div>
-                    <div className="text-[#8DA497]">Balance Neto</div>
-                    <div className={`font-bold ${myEcon.netBalance >= 0 ? 'text-[#FDE047]' : 'text-[#FCA5A5]'}`}>
-                      {myEcon.netBalance >= 0 ? '+' : ''}
-                      {formatMoney(myEcon.netBalance)}
+              {/* PHASE 1: PRE-MATCH PREVIEW */}
+              {viewPhase === 'preview' && (
+                <MatchPreviewView
+                  match={match}
+                  homeClub={homeClub}
+                  awayClub={awayClub}
+                  homePlayers={homePlayers}
+                  awayPlayers={awayPlayers}
+                  homeRank={homeRank}
+                  awayRank={awayRank}
+                  currentRound={currentRound}
+                  myClubId={myClubId}
+                  isDemo={isDemo}
+                  isAdmin={isAdmin}
+                  nowMs={nowMs}
+                  onAdjustLineup={onAdjustLineup}
+                  onStartMatch={onStartMatch}
+                />
+              )}
+
+              {/* PHASE 2: LIVE 2-COLUMN BROADCAST SIMULATION (Single internal modal scrollbar) */}
+              {viewPhase === 'live' && (
+                  <div className="flex-1 min-h-0 overflow-y-auto match-scrollbar bg-[#0D1812]">
+                    <div className="p-3.5 sm:p-4 grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+                      {/* Left (~66% / 8 cols): 2D Tactical Pitch + Dramatic Goal / Halftime Overlays + Fixed Commentary Bar */}
+                      <div className="lg:col-span-8 flex flex-col gap-3">
+                        <div className="relative rounded-xl overflow-hidden border border-[#274033] bg-[#16572E] shadow-lg">
+                          <MatchPitchCanvas
+                            homeClub={homeClub}
+                            awayClub={awayClub}
+                            latestEvent={latestEvent}
+                            homeRedCards={homeRedCards}
+                            awayRedCards={awayRedCards}
+                            isPaused={visualPause !== null}
+                          />
+
+                          {/* DRAMATIC GOAL CELEBRATION OVERLAY (~5s) */}
+                          {goalOverlayData && (
+                            <div
+                              className="absolute inset-0 z-20 flex flex-col items-center justify-center p-4 text-center backdrop-blur-[2px]"
+                              style={{
+                                background: `radial-gradient(circle at center, ${goalOverlayData.club.primaryColor}E6 0%, rgba(7, 15, 11, 0.94) 85%)`,
+                              }}
+                            >
+                              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-black/45 border border-white/25 text-xs font-mono text-[#FDE047] tracking-widest uppercase">
+                                {goalOverlayData.ev.isPenalty ? '🎯 ¡GOL DE PENALTI!' : '⚽ ¡GOL EN EL ESTADIO!'} ·{' '}
+                                {goalOverlayData.ev.minute}&apos;
+                              </div>
+
+                              <div className="mt-2 font-display text-5xl sm:text-6xl font-extrabold tracking-wider text-[#FDE047] drop-shadow-md animate-bounce">
+                                ¡GOOOL!
+                              </div>
+
+                              <div className="mt-3 flex items-center gap-3.5 px-4 py-2.5 rounded-xl bg-black/45 border border-white/20">
+                                <ClubCrest
+                                  primaryColor={goalOverlayData.club.primaryColor}
+                                  secondaryColor={goalOverlayData.club.secondaryColor}
+                                  shortName={goalOverlayData.club.shortName}
+                                  size={38}
+                                />
+                                {goalOverlayData.scorer && (
+                                  <PlayerAvatar
+                                    seed={goalOverlayData.scorer.avatarSeed}
+                                    tier={getTierFromOvr(goalOverlayData.scorer.ovr)}
+                                    primaryColor={goalOverlayData.club.primaryColor}
+                                    secondaryColor={goalOverlayData.club.secondaryColor}
+                                    size={44}
+                                  />
+                                )}
+                                <div className="text-left">
+                                  <div className="font-display text-xl sm:text-2xl font-bold text-white leading-tight">
+                                    {goalOverlayData.ev.playerName}
+                                  </div>
+                                  <div className="text-xs text-[#E2ECE6]">
+                                    {goalOverlayData.club.clubName}
+                                    {goalOverlayData.ev.assistPlayerName
+                                      ? ` · Asist. ${goalOverlayData.ev.assistPlayerName}`
+                                      : ''}
+                                  </div>
+                                </div>
+                              </div>
+
+                              <div className="mt-3 font-mono text-2xl sm:text-3xl font-bold text-white tabular-nums">
+                                {homeClub.shortName} {goalOverlayData.ev.homeScore} - {goalOverlayData.ev.awayScore}{' '}
+                                {awayClub.shortName}
+                              </div>
+                            </div>
+                          )}
+
+                          {/* DRAMATIC HALFTIME OVERLAY (~4.5s) */}
+                          {visualPause?.type === 'halftime' && (
+                            <div className="absolute inset-0 z-20 bg-[#08120D]/90 backdrop-blur-[2px] flex flex-col items-center justify-center p-5 text-center">
+                              <span className="px-3 py-1 rounded-full bg-[#15803D]/30 border border-[#86EFAC]/40 text-xs font-mono text-[#86EFAC] tracking-widest">
+                                FIN DE LA 1ª PARTE · 45&apos;
+                              </span>
+                              <h3 className="mt-2 font-display text-4xl sm:text-5xl font-extrabold tracking-wide text-white">
+                                DESCANSO
+                              </h3>
+                              <div className="mt-3 flex items-center gap-4">
+                                <ClubCrest
+                                  primaryColor={homeClub.primaryColor}
+                                  secondaryColor={homeClub.secondaryColor}
+                                  shortName={homeClub.shortName}
+                                  size={36}
+                                />
+                                <span className="font-mono text-3xl sm:text-4xl font-bold text-[#FDE047] tabular-nums">
+                                  {visualPause.homeScore} - {visualPause.awayScore}
+                                </span>
+                                <ClubCrest
+                                  primaryColor={awayClub.primaryColor}
+                                  secondaryColor={awayClub.secondaryColor}
+                                  shortName={awayClub.shortName}
+                                  size={36}
+                                />
+                              </div>
+
+                              {halftimeStats && (
+                                <div className="mt-4 w-full max-w-sm grid grid-cols-3 gap-2 text-xs font-mono bg-[#12221A] border border-[#24392E] rounded-lg p-3">
+                                  <div className="text-left font-bold text-white">
+                                    {halftimeStats.homeStats.possessionPct}%
+                                  </div>
+                                  <div className="text-[#8DA497] font-sans">Posesión</div>
+                                  <div className="text-right font-bold text-white">
+                                    {halftimeStats.awayStats.possessionPct}%
+                                  </div>
+                                  <div className="text-left font-bold text-white">
+                                    {halftimeStats.homeStats.shots} ({halftimeStats.homeStats.shotsOnTarget})
+                                  </div>
+                                  <div className="text-[#8DA497] font-sans">Tiros (Puerta)</div>
+                                  <div className="text-right font-bold text-white">
+                                    {halftimeStats.awayStats.shots} ({halftimeStats.awayStats.shotsOnTarget})
+                                  </div>
+                                </div>
+                              )}
+                              <p className="mt-3 text-[11px] text-[#8DA497]">
+                                Reanudando la segunda parte en unos segundos...
+                              </p>
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Fixed-Height Live Commentary Bar (prevents mobile layout shift) */}
+                        <div className="h-[64px] px-3.5 py-2 bg-[#14231B] rounded-xl border border-[#24392E] flex items-center gap-3 overflow-hidden shrink-0">
+                          <span className="font-mono text-xs font-bold text-[#86EFAC] w-9 shrink-0 tabular-nums">
+                            {latestEvent?.minute ?? 0}&apos;
+                          </span>
+                          <p className="text-xs sm:text-sm text-white flex-1 leading-snug line-clamp-2">
+                            {latestEvent?.text ?? 'Preparando saque inicial...'}
+                          </p>
+                        </div>
+                      </div>
+
+                      {/* Right (~34% / 4 cols): Live Key Events Feed */}
+                      <aside className="lg:col-span-4 bg-[#122019] border border-[#24392E] rounded-xl flex flex-col overflow-hidden h-[240px] lg:h-[468px]">
+                        <div className="px-3.5 py-2.5 bg-[#0E1A14] border-b border-[#24392E] flex items-center justify-between shrink-0">
+                          <h3 className="font-display text-lg font-bold text-white tracking-wide">
+                            Eventos del Partido
+                          </h3>
+                          <span className="font-mono text-[11px] text-[#8DA497]">
+                            {feedEvents.length} eventos
+                          </span>
+                        </div>
+
+                        <div
+                          ref={feedScrollRef}
+                          className="flex-1 overflow-y-auto match-scrollbar p-3 space-y-2"
+                        >
+                          {feedEvents.length === 0 ? (
+                            <div className="text-xs text-[#7D9688] text-center py-6">
+                              Esperando acciones destacadas...
+                            </div>
+                          ) : (
+                            feedEvents.map((ev, idx) => {
+                              const badge = getEventBadge(ev.kind);
+                              const teamClub =
+                                ev.team === 'home' ? homeClub : ev.team === 'away' ? awayClub : null;
+                              return (
+                                <div
+                                  key={`${ev.minute}_${ev.kind}_${idx}`}
+                                  className="p-2.5 rounded-lg bg-[#17281F] border border-[#24392E] space-y-1"
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <div className="flex items-center gap-1.5 min-w-0">
+                                      <span className="font-mono text-[11px] font-bold text-[#86EFAC] tabular-nums">
+                                        {ev.minute}&apos;
+                                      </span>
+                                      <span
+                                        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-bold ${badge.accent}`}
+                                      >
+                                        <span>{badge.icon}</span>
+                                        {badge.label}
+                                      </span>
+                                    </div>
+                                    {teamClub && (
+                                      <span className="inline-flex items-center gap-1 text-[10px] font-mono text-[#C4D4CA] shrink-0">
+                                        <span
+                                          className="w-2.5 h-2.5 rounded-full border border-white/50"
+                                          style={{ backgroundColor: teamClub.primaryColor }}
+                                        />
+                                        {teamClub.shortName}
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  {ev.playerName && (
+                                    <div className="text-xs font-semibold text-white">
+                                      {ev.playerName}
+                                      {ev.assistPlayerName && (
+                                        <span className="text-[11px] font-normal text-[#9BB0A4]">
+                                          {' '}
+                                          (asist. {ev.assistPlayerName})
+                                        </span>
+                                      )}
+                                    </div>
+                                  )}
+                                  <p className="text-[11px] text-[#B5C7BD] leading-snug">{ev.text}</p>
+                                </div>
+                              );
+                            })
+                          )}
+                        </div>
+                      </aside>
                     </div>
                   </div>
-                </div>
-              )}
-            </div>
-          )}
+        )}
 
-          {/* Scrollable Event Log: fixed height so incoming events never resize the modal */}
-          <div className="h-36 overflow-y-auto space-y-1.5 pr-1">
-            {keyTickerEvents.map((ev, i) => (
-              <div
-                key={`${ev.minute}_${ev.kind}_${i}`}
-                className="flex items-start gap-2.5 text-xs text-[#B8C9BF]"
-              >
-                <span className="font-mono text-[#7C9588] w-7 shrink-0 tabular-nums">
-                  {ev.minute}&apos;
-                </span>
-                <span className={ev.kind === 'goal' ? 'text-[#FDE047] font-semibold' : ''}>
-                  {ev.text}
-                </span>
-              </div>
-            ))}
+                  {/* PHASE 3: POST-MATCH SUMMARY, STATS, RATINGS & MVP (Single internal modal scrollbar) */}
+                  {viewPhase === 'summary' && (
+          <div className="flex-1 min-h-0 overflow-y-auto match-scrollbar bg-[#0E1914]">
+            <MatchSummaryView
+              match={match}
+              homeClub={homeClub}
+              awayClub={awayClub}
+              homePlayers={homePlayers}
+              awayPlayers={awayPlayers}
+              myClubId={myClubId}
+              settledClicked={settledClicked}
+              onSettleRound={() => {
+                setSettledClicked(true);
+                onSettleRound();
+              }}
+              onClose={onClose}
+            />
           </div>
-        </div>
-      </div>
+                  )}
+                </div>
     </div>
-  );
+            );
 };

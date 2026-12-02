@@ -540,7 +540,7 @@ export function calculateTopScorers(
   for (const m of matches) {
     if (m.season !== season || m.status !== 'finished') continue;
     for (const ev of m.timeline) {
-      if (ev.kind !== 'goal' || ev.team === 'neutral') continue;
+      if ((ev.kind !== 'goal' && ev.kind !== 'penalty_goal') || ev.team === 'neutral') continue;
       const clubId = ev.team === 'home' ? m.homeClubId : m.awayClubId;
       const club = clubMap.get(clubId);
       if (!club) continue;

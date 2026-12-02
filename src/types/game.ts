@@ -109,7 +109,12 @@ export type MatchEventKind =
   | 'shot_missed'
   | 'shot_saved'
   | 'goal'
+  | 'penalty_goal'
+  | 'penalty_missed'
   | 'yellow_card'
+  | 'red_card'
+  | 'foul'
+  | 'injury'
   | 'halftime'
   | 'fulltime';
 
@@ -121,10 +126,52 @@ export interface MatchEvent {
   ballY: number;    // 0.1 to 0.9
   playerId?: string;
   playerName?: string;
+  assistPlayerId?: string;
+  assistPlayerName?: string;
+  keeperId?: string;
   keeperName?: string;
+  isPenalty?: boolean;
+  isSecondYellow?: boolean;
   text: string;
   homeScore: number;
   awayScore: number;
+}
+
+export interface MatchTeamStats {
+  possessionPct: number;
+  shots: number;
+  shotsOnTarget: number;
+  fouls: number;
+  yellowCards: number;
+  redCards: number;
+  penaltiesWon: number;
+  penaltiesScored: number;
+  saves: number;
+}
+
+export interface MatchPlayerRating {
+  playerId: string;
+  clubId: string;
+  name: string;
+  position: Position;
+  avatarSeed: string;
+  ovr: number;
+  tier: PlayerTier;
+  goals: number;
+  assists: number;
+  saves: number;
+  yellowCards: number;
+  redCard: boolean;
+  injured: boolean;
+  penaltyMissed: boolean;
+  rating: number; // 3.0..10.0 rounded to 1 decimal
+}
+
+export interface MatchAnalytics {
+  homeStats: MatchTeamStats;
+  awayStats: MatchTeamStats;
+  playerRatings: MatchPlayerRating[];
+  mvpPlayerId: string;
 }
 
 export interface MatchEconomicsBreakdown {
@@ -148,6 +195,7 @@ export interface MatchRecord {
   homeScore: number;
   awayScore: number;
   timeline: MatchEvent[];
+  analytics?: MatchAnalytics;
   economics?: {
     home: MatchEconomicsBreakdown;
     away: MatchEconomicsBreakdown;

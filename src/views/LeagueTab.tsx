@@ -4,7 +4,7 @@ import {
   Calendar,
   ChevronLeft,
   ChevronRight,
-  Clock,
+  Eye,
   FastForward,
   Flame,
   ListOrdered,
@@ -380,8 +380,6 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
                 const isMine = home.id === myClub.id || away.id === myClub.id;
                 const isCurrentRound = m.round === league.currentRound;
                 const timeReached = nowMs >= m.scheduledAt;
-                const canPlayNow =
-                  isCurrentRound && m.status === 'scheduled' && (isDemo || timeReached);
                 const canAdminForce =
                   !isDemo && isAdmin && isCurrentRound && m.status === 'scheduled' && !timeReached;
 
@@ -435,52 +433,46 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
                       </div>
                     </div>
 
-                    <div className="flex items-center justify-end gap-2 sm:w-36 shrink-0">
+                    <div className="flex items-center justify-end gap-2 sm:w-40 shrink-0">
                       {m.status === 'finished' && (
                         <button
                           type="button"
                           onClick={() => onOpenMatch(m)}
-                          className="px-2.5 py-1 rounded-md text-xs font-semibold bg-[#EEF2ED] hover:bg-[#DCE3DC] text-[#14201A] cursor-pointer"
+                          className="px-2.5 py-1 rounded-md text-xs font-semibold bg-[#EEF2ED] hover:bg-[#DCE3DC] text-[#14201A] cursor-pointer whitespace-nowrap"
                         >
-                          Ver acta
+                          Ver Resumen
                         </button>
                       )}
                       {m.status === 'live' && (
                         <button
                           type="button"
                           onClick={() => onOpenMatch(m)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold bg-[#15803D] hover:bg-[#166534] text-white cursor-pointer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold bg-[#15803D] hover:bg-[#166534] text-white cursor-pointer whitespace-nowrap"
                         >
                           <Play className="w-3 h-3" />
                           En vivo
                         </button>
                       )}
-                      {canPlayNow && (
+                      {m.status === 'scheduled' && (
                         <button
                           type="button"
                           onClick={() => onOpenMatch(m)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold bg-[#15803D] hover:bg-[#166534] text-white cursor-pointer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold bg-[#F3F5F2] hover:bg-[#E2E8E0] text-[#14201A] border border-[#DCE3DC] cursor-pointer whitespace-nowrap"
                         >
-                          <Play className="w-3 h-3" />
-                          Disputar
+                          <Eye className="w-3 h-3" />
+                          Ver Previa
                         </button>
                       )}
                       {canAdminForce && isMine && (
                         <button
                           type="button"
                           onClick={() => onOpenMatch(m, true)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold bg-[#FEF3C7] text-[#854D0E] border border-[#F5C84B] hover:bg-[#FDE68A] cursor-pointer"
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-semibold bg-[#FEF3C7] text-[#854D0E] border border-[#F5C84B] hover:bg-[#FDE68A] cursor-pointer"
                           title="Botón temporal de Admin para pruebas"
                         >
                           <FastForward className="w-3 h-3" />
                           Test
                         </button>
-                      )}
-                      {m.status === 'scheduled' && !canPlayNow && !(canAdminForce && isMine) && (
-                        <span className="inline-flex items-center gap-1 text-[11px] font-mono text-[#64756C]">
-                          <Clock className="w-3 h-3" />
-                          Prog.
-                        </span>
                       )}
                     </div>
                   </div>

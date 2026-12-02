@@ -305,17 +305,30 @@ export default function App() {
     return res.message;
   };
 
-  // Match launch handler: respects scheduled time in real leagues unless Admin uses temporary Test button
+  // Opens the Match Center modal in the appropriate phase (Previa if scheduled, Live if live, Resumen if finished).
+  // Only starts the round immediately when explicitly requested (forceStart=true from Admin Test button).
   const handleOpenMatch = (match: MatchRecord, forceStart = false) => {
-    if (match.status === 'scheduled') {
-      const canStart =
+    if (forceStart && match.status === 'scheduled') {
+      const canForce =
         Boolean(user?.isDemo) ||
         Date.now() >= match.scheduledAt ||
-        (forceStart && activeLeague?.adminId === user?.uid);
-      if (!canStart) return;
-      mutateActiveLeague((lg) => startCurrentRoundMatches(lg, Date.now()));
+        activeLeague?.adminId === user?.uid;
+      if (canForce) {
+        mutateActiveLeague((lg) => startCurrentRoundMatches(lg, Date.now()));
+      }
     }
     setActiveMatchId(match.id);
+  };
+
+  // Explicit match start triggered from inside the Previa modal
+  const handleStartActiveMatch = (forceStart = false) => {
+    if (!activeMatchObj || activeMatchObj.status !== 'scheduled') return;
+    const canStart =
+      Boolean(user?.isDemo) ||
+      Date.now() >= activeMatchObj.scheduledAt ||
+      (forceStart && activeLeague?.adminId === user?.uid);
+    if (!canStart) return;
+    mutateActiveLeague((lg) => startCurrentRoundMatches(lg, Date.now()));
   };
 
   // Header derived metrics
@@ -352,13 +365,15 @@ export default function App() {
   const countdownLabel = useMemo(() => {
     if (!nextMatchForBar) return 'Sin partido';
     if (nextMatchForBar.status === 'live') return 'En juego';
+    if (nextMatchForBar.status === 'finished') return 'Finalizado';
     const diff = Math.max(0, nextMatchForBar.scheduledAt - nowMs);
+    if (diff === 0) return 'Próximo · Listo';
     const totalSec = Math.floor(diff / 1000);
     const hrs = Math.floor(totalSec / 3600);
     const m = Math.floor((totalSec % 3600) / 60);
     const s = totalSec % 60;
-    if (hrs > 0) return `${hrs}h ${String(m).padStart(2, '0')}m`;
-    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+    if (hrs > 0) return `Próximo · ${hrs}h ${String(m).padStart(2, '0')}m`;
+    return `Próximo · ${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
   }, [nextMatchForBar, nowMs]);
 
   const activeMatchObj = useMemo(
@@ -679,13 +694,26 @@ export default function App() {
         />
       )}
 
-      {/* Live 2D Match Simulator Modal */}
+      {/* Match Center Modal (Previa -> Live 2D Broadcast -> Post-Match Summary & MVP) */}
       {activeMatchObj && homeClubForModal && awayClubForModal && (
         <MatchSimulatorModal
           match={activeMatchObj}
           homeClub={homeClubForModal}
           awayClub={awayClubForModal}
+          homePlayers={activeLeague.players.filter((p) => p.ownerClubId === homeClubForModal.id)}
+          awayPlayers={activeLeague.players.filter((p) => p.ownerClubId === awayClubForModal.id)}
+          homeRank={standings.findIndex((c) => c.id === homeClubForModal.id) + 1}
+          awayRank={standings.findIndex((c) => c.id === awayClubForModal.id) + 1}
+          currentRound={activeLeague.currentRound}
           myClubId={myClub.id}
+          isDemo={user.isDemo}
+          isAdmin={activeLeague.adminId === user.uid}
+          nowMs={nowMs}
+          onStartMatch={handleStartActiveMatch}
+          onAdjustLineup={() => {
+            setActiveMatchId(null);
+            setActiveTab('squad');
+          }}
           onSettleRound={() => mutateActiveLeague((lg) => completeCurrentRound(lg))}
           onClose={() => setActiveMatchId(null)}
         />

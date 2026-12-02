@@ -1,8 +1,11 @@
 import type {
   Club,
+  MatchAnalytics,
   MatchEconomicsBreakdown,
   MatchEvent,
+  MatchPlayerRating,
   MatchRecord,
+  MatchTeamStats,
   Mentality,
   Player,
 } from '../types/game';
@@ -11,6 +14,7 @@ import {
   calculateFanHappinessDelta,
   calculateProratedSalaryExpense,
   calculateProratedSponsorIncome,
+  getTierFromOvr,
 } from './calculations';
 import { createSeededRng } from './generators';
 
@@ -22,7 +26,10 @@ interface TeamRatings {
   mid: number;
   def: number;
   gk: number;
+  starters: Player[];
+  outfield: Player[];
   attackers: Player[];
+  defenders: Player[];
   keeper: Player | null;
 }
 
@@ -32,10 +39,21 @@ function getMentalityMods(mentality: Mentality): { atk: number; def: number } {
   return { atk: 1.0, def: 1.0 };
 }
 
+export function getClubStartingXI(club: Club, clubPlayers: Player[]): Player[] {
+  const byId = new Map(clubPlayers.map((p) => [p.id, p]));
+  const ordered = club.tactics.starterIds
+    .map((id) => byId.get(id))
+    .filter((p): p is Player => Boolean(p));
+  if (ordered.length >= 11) return ordered.slice(0, 11);
+  const used = new Set(ordered.map((p) => p.id));
+  const fill = clubPlayers
+    .filter((p) => !used.has(p.id))
+    .sort((a, b) => b.ovr - a.ovr);
+  return [...ordered, ...fill].slice(0, 11);
+}
+
 export function computeTeamRatings(club: Club, clubPlayers: Player[], isHome: boolean): TeamRatings {
-  const starterSet = new Set(club.tactics.starterIds);
-  const starters = clubPlayers.filter((p) => starterSet.has(p.id));
-  const active = starters.length >= 7 ? starters : clubPlayers.slice(0, 11);
+  const active = getClubStartingXI(club, clubPlayers);
 
   const staminaFactor = (p: Player) => 0.72 + (Math.max(10, p.stamina) / 100) * 0.28;
   const homeBonus = isHome ? 1.02 + (club.fanHappiness / 100) * 0.05 : 1.0;
@@ -59,18 +77,250 @@ export function computeTeamRatings(club: Club, clubPlayers: Player[], isHome: bo
   const gk = avg(gks.length ? gks : active, (p) => p.stats.gk, baseOvr * 0.85) * homeBonus;
 
   const attackers = [...dels, ...meds];
+  const defenders = [...defs, ...meds];
+  const outfield = active.filter((p) => p.position !== 'POR');
+
   return {
     atk,
     mid,
     def,
     gk,
+    starters: active,
+    outfield: outfield.length ? outfield : active,
     attackers: attackers.length ? attackers : active,
+    defenders: defenders.length ? defenders : active,
     keeper: gks[0] ?? active[0] ?? null,
   };
 }
 
 /**
- * Deterministic match simulator: same inputs always produce identical timeline & final score.
+ * Computes live or partial team statistics from a match timeline up to a given minute.
+ */
+export function computePartialMatchStats(
+  timeline: MatchEvent[],
+  upToMinute = TOTAL_MATCH_MINUTES
+): { homeStats: MatchTeamStats; awayStats: MatchTeamStats } {
+  const mkEmpty = (): MatchTeamStats => ({
+    possessionPct: 50,
+    shots: 0,
+    shotsOnTarget: 0,
+    fouls: 0,
+    yellowCards: 0,
+    redCards: 0,
+    penaltiesWon: 0,
+    penaltiesScored: 0,
+    saves: 0,
+  });
+
+  const home = mkEmpty();
+  const away = mkEmpty();
+  let homeTicks = 0;
+  let awayTicks = 0;
+
+  for (const ev of timeline) {
+    if (ev.minute > upToMinute) continue;
+    if (ev.team === 'home') homeTicks++;
+    else if (ev.team === 'away') awayTicks++;
+
+    const side = ev.team === 'home' ? home : ev.team === 'away' ? away : null;
+    const opp = ev.team === 'home' ? away : ev.team === 'away' ? home : null;
+    if (!side || !opp) continue;
+
+    switch (ev.kind) {
+      case 'goal':
+        side.shots += 1;
+        side.shotsOnTarget += 1;
+        break;
+      case 'penalty_goal':
+        side.shots += 1;
+        side.shotsOnTarget += 1;
+        side.penaltiesWon += 1;
+        side.penaltiesScored += 1;
+        break;
+      case 'penalty_missed':
+        side.shots += 1;
+        side.penaltiesWon += 1;
+        if (ev.keeperName) {
+          side.shotsOnTarget += 1;
+          opp.saves += 1;
+        }
+        break;
+      case 'shot_saved':
+        side.shots += 1;
+        side.shotsOnTarget += 1;
+        opp.saves += 1;
+        break;
+      case 'shot_missed':
+        side.shots += 1;
+        break;
+      case 'yellow_card':
+        side.yellowCards += 1;
+        side.fouls += 1;
+        break;
+      case 'red_card':
+        side.redCards += 1;
+        if (ev.isSecondYellow) side.yellowCards += 1;
+        side.fouls += 1;
+        break;
+      case 'foul':
+        side.fouls += 1;
+        break;
+      default:
+        break;
+    }
+  }
+
+  const totalTicks = homeTicks + awayTicks;
+  if (totalTicks > 0) {
+    home.possessionPct = Math.max(25, Math.min(75, Math.round((homeTicks / totalTicks) * 100)));
+    away.possessionPct = 100 - home.possessionPct;
+  }
+
+  return { homeStats: home, awayStats: away };
+}
+
+/**
+ * Deterministically computes full post-match analytics (team stats, 11-player 0.0-10.0 ratings per side, MVP).
+ * Works both during match generation and as a pure fallback for previously saved matches.
+ */
+export function computeMatchAnalytics(
+  match: MatchRecord,
+  homeClub: Club,
+  awayClub: Club,
+  homePlayers: Player[],
+  awayPlayers: Player[]
+): MatchAnalytics {
+  const { homeStats, awayStats } = computePartialMatchStats(match.timeline, TOTAL_MATCH_MINUTES);
+  const homeXI = getClubStartingXI(homeClub, homePlayers);
+  const awayXI = getClubStartingXI(awayClub, awayPlayers);
+
+  const ratingRng = createSeededRng(`ratings_${match.id}_s${match.season}_r${match.round}`);
+
+  const buildClubRatings = (
+    club: Club,
+    xi: Player[],
+    side: 'home' | 'away',
+    goalsFor: number,
+    goalsAgainst: number
+  ): MatchPlayerRating[] => {
+    const won = goalsFor > goalsAgainst;
+    const lost = goalsFor < goalsAgainst;
+    const cleanSheet = goalsAgainst === 0;
+
+    return xi.map((p) => {
+      let goals = 0;
+      let penaltyGoals = 0;
+      let assists = 0;
+      let saves = 0;
+      let yellowCards = 0;
+      let redCard = false;
+      let injured = false;
+      let penaltyMissed = false;
+
+      for (const ev of match.timeline) {
+        if (ev.team === side) {
+          if (ev.kind === 'goal' && ev.playerId === p.id) goals += 1;
+          if (ev.kind === 'penalty_goal' && ev.playerId === p.id) {
+            goals += 1;
+            penaltyGoals += 1;
+          }
+          if (ev.kind === 'goal' && ev.assistPlayerId === p.id) assists += 1;
+          if (ev.kind === 'penalty_missed' && ev.playerId === p.id) penaltyMissed = true;
+          if (ev.kind === 'yellow_card' && ev.playerId === p.id) yellowCards += 1;
+          if (ev.kind === 'red_card' && ev.playerId === p.id) {
+            redCard = true;
+            if (ev.isSecondYellow) yellowCards += 1;
+          }
+          if (ev.kind === 'injury' && ev.playerId === p.id) injured = true;
+        } else if (ev.team !== 'neutral') {
+          // Saves credited to opposing goalkeeper
+          if (
+            (ev.kind === 'shot_saved' || (ev.kind === 'penalty_missed' && ev.keeperId)) &&
+            (ev.keeperId === p.id || (p.position === 'POR' && ev.keeperName === p.name))
+          ) {
+            saves += 1;
+          }
+        }
+      }
+
+      // Base rating around 6.0 with small realistic OVR + match-flow jitter
+      const jitter = (ratingRng() - 0.42) * 0.7;
+      const ovrInfluence = ((p.ovr - 55) / 100) * 0.5;
+      let score = 6.0 + jitter + ovrInfluence;
+
+      if (won) score += 0.55;
+      else if (lost) score -= 0.35;
+      else score += 0.1;
+
+      const openPlayGoals = goals - penaltyGoals;
+      score += openPlayGoals * 1.15 + penaltyGoals * 0.85;
+      score += assists * 0.7;
+      score += Math.min(2.4, saves * 0.38);
+
+      if (p.position === 'POR' || p.position === 'DEF') {
+        if (cleanSheet) score += 0.65;
+        else score -= Math.min(1.6, goalsAgainst * 0.32);
+      }
+
+      score -= yellowCards * 0.35;
+      if (redCard) score -= 1.45;
+      if (penaltyMissed) score -= 0.85;
+      if (injured) score -= 0.15;
+
+      const clamped = Math.max(3.0, Math.min(10.0, score));
+      const rounded = Math.round(clamped * 10) / 10;
+
+      return {
+        playerId: p.id,
+        clubId: club.id,
+        name: p.name,
+        position: p.position,
+        avatarSeed: p.avatarSeed,
+        ovr: p.ovr,
+        tier: getTierFromOvr(p.ovr),
+        goals,
+        assists,
+        saves,
+        yellowCards,
+        redCard,
+        injured,
+        penaltyMissed,
+        rating: rounded,
+      };
+    });
+  };
+
+  const homeRatings = buildClubRatings(homeClub, homeXI, 'home', match.homeScore, match.awayScore);
+  const awayRatings = buildClubRatings(awayClub, awayXI, 'away', match.awayScore, match.homeScore);
+  const allRatings = [...homeRatings, ...awayRatings];
+
+  const winnerClubId =
+    match.homeScore > match.awayScore
+      ? homeClub.id
+      : match.awayScore > match.homeScore
+      ? awayClub.id
+      : null;
+
+  const sortedForMvp = [...allRatings].sort((a, b) => {
+    if (b.rating !== a.rating) return b.rating - a.rating;
+    const aWin = a.clubId === winnerClubId ? 1 : 0;
+    const bWin = b.clubId === winnerClubId ? 1 : 0;
+    if (bWin !== aWin) return bWin - aWin;
+    if (b.goals !== a.goals) return b.goals - a.goals;
+    if (b.assists !== a.assists) return b.assists - a.assists;
+    return b.ovr - a.ovr;
+  });
+
+  return {
+    homeStats,
+    awayStats,
+    playerRatings: allRatings,
+    mvpPlayerId: sortedForMvp[0]?.playerId ?? '',
+  };
+}
+
+/**
+ * Deterministic match simulator: same inputs always produce identical timeline, score & analytics.
  */
 export function simulateDeterministicMatch(
   match: MatchRecord,
@@ -89,6 +339,17 @@ export function simulateDeterministicMatch(
   let homeScore = 0;
   let awayScore = 0;
   let ballZone = 0;
+
+  const yellowSet = new Set<string>();
+  const redSet = new Set<string>();
+  const injuredSet = new Set<string>();
+
+  const pickActive = (list: Player[], fallback: Player[]): Player | undefined => {
+    const avail = list.filter((p) => !redSet.has(p.id) && !injuredSet.has(p.id));
+    const pool = avail.length > 0 ? avail : fallback.filter((p) => !redSet.has(p.id));
+    if (pool.length === 0) return fallback[0];
+    return pool[Math.floor(rng() * pool.length)];
+  };
 
   timeline.push({
     minute: 0,
@@ -117,8 +378,17 @@ export function simulateDeterministicMatch(
       });
     }
 
-    const homeHasBall = rng() < homeMidShare * 0.92 + 0.04;
+    // Red-card numerical disadvantage slightly affects possession share
+    const homeReds = homeR.starters.filter((p) => redSet.has(p.id)).length;
+    const awayReds = awayR.starters.filter((p) => redSet.has(p.id)).length;
+    const adjMidShare = Math.max(
+      0.22,
+      Math.min(0.78, homeMidShare + (awayReds - homeReds) * 0.07)
+    );
+
+    const homeHasBall = rng() < adjMidShare * 0.92 + 0.04;
     const attackingTeam: 'home' | 'away' = homeHasBall ? 'home' : 'away';
+    const defendingTeam: 'home' | 'away' = homeHasBall ? 'away' : 'home';
     const atkR = homeHasBall ? homeR : awayR;
     const defR = homeHasBall ? awayR : homeR;
     const atkClub = homeHasBall ? homeClub : awayClub;
@@ -129,24 +399,78 @@ export function simulateDeterministicMatch(
     ballZone = Math.max(-0.92, Math.min(0.92, ballZone * 0.45 + zoneShift));
     const ballY = 0.18 + rng() * 0.64;
 
-    // Chance generation (~12% per minute -> ~10-12 key moments per match)
-    const chanceProb = 0.085 + Math.max(-0.03, Math.min(0.05, (atkR.atk - defR.def) / 380));
+    const chanceProb = 0.088 + Math.max(-0.03, Math.min(0.05, (atkR.atk - defR.def) / 360));
     const roll = rng();
 
-    if (roll < chanceProb) {
-      const shooter = atkR.attackers[Math.floor(rng() * atkR.attackers.length)];
+    if (roll < 0.0022) {
+      // Rare Penalty kick (~18-20% of matches)
+      const taker = pickActive(atkR.attackers, atkR.starters);
+      const keeper = defR.keeper;
+      const takerName = taker?.name ?? atkClub.shortName;
+      const keeperName = keeper?.name ?? `Portero ${defClub.shortName}`;
+      const convProb = Math.max(0.64, Math.min(0.88, 0.76 + ((taker?.stats.atk ?? 60) - (keeper?.stats.gk ?? 58)) / 220));
+
+      if (rng() < convProb) {
+        if (homeHasBall) homeScore++;
+        else awayScore++;
+        timeline.push({
+          minute,
+          kind: 'penalty_goal',
+          team: attackingTeam,
+          ballZone: dir * 0.95,
+          ballY: 0.46 + rng() * 0.08,
+          playerId: taker?.id,
+          playerName: takerName,
+          keeperId: keeper?.id,
+          keeperName,
+          isPenalty: true,
+          text: `¡PENALTI Y GOL! ${takerName} engaña a ${keeperName} desde los once metros (${homeScore}-${awayScore}).`,
+          homeScore,
+          awayScore,
+        });
+        ballZone = 0;
+      } else {
+        const saved = rng() < 0.68;
+        timeline.push({
+          minute,
+          kind: 'penalty_missed',
+          team: attackingTeam,
+          ballZone: dir * 0.9,
+          ballY: 0.4 + rng() * 0.2,
+          playerId: taker?.id,
+          playerName: takerName,
+          keeperId: saved ? keeper?.id : undefined,
+          keeperName: saved ? keeperName : undefined,
+          isPenalty: true,
+          text: saved
+            ? `¡PENALTI PARADO! ${keeperName} adivina las intenciones de ${takerName} y evita el gol.`
+            : `¡PENALTI FALLADO! ${takerName} estrella su lanzamiento contra la madera.`,
+          homeScore,
+          awayScore,
+        });
+      }
+    } else if (roll < chanceProb) {
+      const shooter = pickActive(atkR.attackers, atkR.starters);
       const keeper = defR.keeper;
       const shooterName = shooter?.name ?? atkClub.shortName;
       const keeperName = keeper?.name ?? `Portero ${defClub.shortName}`;
 
       const shotQuality = (atkR.atk + (shooter?.stats.atk ?? 55)) / 2;
-      const defenseWall = (defR.def * 0.45 + defR.gk * 0.55);
-      const goalProb = Math.max(0.14, Math.min(0.46, 0.26 + (shotQuality - defenseWall) / 140));
+      const defenseWall = defR.def * 0.45 + defR.gk * 0.55;
+      const goalProb = Math.max(0.14, Math.min(0.45, 0.25 + (shotQuality - defenseWall) / 145));
       const outcomeRoll = rng();
 
       if (outcomeRoll < goalProb) {
         if (homeHasBall) homeScore++;
         else awayScore++;
+
+        // Pick realistic assistant (~72% of open-play goals)
+        const assistCandidates = atkR.outfield.filter((p) => p.id !== shooter?.id && !redSet.has(p.id));
+        const assister =
+          assistCandidates.length > 0 && rng() < 0.72
+            ? assistCandidates[Math.floor(rng() * assistCandidates.length)]
+            : undefined;
+
         timeline.push({
           minute,
           kind: 'goal',
@@ -155,8 +479,13 @@ export function simulateDeterministicMatch(
           ballY: 0.42 + rng() * 0.16,
           playerId: shooter?.id,
           playerName: shooterName,
+          assistPlayerId: assister?.id,
+          assistPlayerName: assister?.name,
+          keeperId: keeper?.id,
           keeperName,
-          text: `¡GOL de ${atkClub.clubName}! ${shooterName} define con precisión imparable (${homeScore}-${awayScore}).`,
+          text: assister
+            ? `¡GOL de ${atkClub.clubName}! ${shooterName} define tras gran asistencia de ${assister.name} (${homeScore}-${awayScore}).`
+            : `¡GOL de ${atkClub.clubName}! ${shooterName} define con precisión imparable (${homeScore}-${awayScore}).`,
           homeScore,
           awayScore,
         });
@@ -170,6 +499,7 @@ export function simulateDeterministicMatch(
           ballY: 0.38 + rng() * 0.24,
           playerId: shooter?.id,
           playerName: shooterName,
+          keeperId: keeper?.id,
           keeperName,
           text: `¡Paradón de ${keeperName}! Desvía el remate peligroso de ${shooterName}.`,
           homeScore,
@@ -189,23 +519,79 @@ export function simulateDeterministicMatch(
           awayScore,
         });
       }
-    } else if (roll < chanceProb + 0.022) {
-      const defenderList = defR.attackers;
-      const offender = defenderList[Math.floor(rng() * defenderList.length)];
+    } else if (roll < chanceProb + 0.024) {
+      // Disciplinary card (yellow, second yellow -> red, or rare straight red)
+      const offender = pickActive(defR.defenders, defR.outfield);
+      const offenderName = offender?.name ?? defClub.shortName;
+      const straightRed = rng() < 0.05 && redSet.size < 2;
+
+      if (offender && (straightRed || yellowSet.has(offender.id)) && redSet.size < 3) {
+        const isSecond = yellowSet.has(offender.id);
+        redSet.add(offender.id);
+        timeline.push({
+          minute,
+          kind: 'red_card',
+          team: defendingTeam,
+          ballZone,
+          ballY,
+          playerId: offender.id,
+          playerName: offenderName,
+          isSecondYellow: isSecond,
+          text: isSecond
+            ? `¡Segunda amarilla y ROJA para ${offenderName} (${defClub.shortName})! Su equipo queda con uno menos.`
+            : `¡TARJETA ROJA directa para ${offenderName} (${defClub.shortName}) por entrada muy dura!`,
+          homeScore,
+          awayScore,
+        });
+      } else {
+        if (offender) yellowSet.add(offender.id);
+        timeline.push({
+          minute,
+          kind: 'yellow_card',
+          team: defendingTeam,
+          ballZone,
+          ballY,
+          playerId: offender?.id,
+          playerName: offenderName,
+          text: `Tarjeta amarilla para ${offenderName} (${defClub.shortName}) por cortar la contra.`,
+          homeScore,
+          awayScore,
+        });
+      }
+    } else if (roll < chanceProb + 0.0255 && injuredSet.size < 1 && minute > 15 && minute < 85) {
+      // Occasional injury (~10-12% of matches)
+      const hurt = pickActive(atkR.outfield, atkR.starters);
+      if (hurt) {
+        injuredSet.add(hurt.id);
+        timeline.push({
+          minute,
+          kind: 'injury',
+          team: attackingTeam,
+          ballZone,
+          ballY,
+          playerId: hurt.id,
+          playerName: hurt.name,
+          text: `Lesión muscular de ${hurt.name} (${atkClub.shortName}). Recibe asistencia en la banda.`,
+          homeScore,
+          awayScore,
+        });
+      }
+    } else if (roll < chanceProb + 0.115) {
+      // Tactical foul (tracks team foul stats cleanly)
+      const offender = pickActive(defR.defenders, defR.outfield);
       timeline.push({
         minute,
-        kind: 'yellow_card',
-        team: attackingTeam === 'home' ? 'away' : 'home',
+        kind: 'foul',
+        team: defendingTeam,
         ballZone,
         ballY,
         playerId: offender?.id,
         playerName: offender?.name ?? defClub.shortName,
-        text: `Tarjeta amarilla para ${offender?.name ?? defClub.shortName} por cortar la contra.`,
+        text: `Falta táctica de ${offender?.name ?? defClub.shortName} en la medular.`,
         homeScore,
         awayScore,
       });
     } else {
-      // Quiet possession frame for smooth 2D zone movement
       timeline.push({
         minute,
         kind: 'possession',
@@ -230,12 +616,25 @@ export function simulateDeterministicMatch(
     awayScore,
   });
 
-  return {
+  const baseRecord: MatchRecord = {
     ...match,
     status: 'live',
     homeScore,
     awayScore,
     timeline,
+  };
+
+  const analytics = computeMatchAnalytics(
+    baseRecord,
+    homeClub,
+    awayClub,
+    homePlayers,
+    awayPlayers
+  );
+
+  return {
+    ...baseRecord,
+    analytics,
   };
 }
 
@@ -276,7 +675,7 @@ export function applyMatchSettlement(
   const homeOutcome: 'win' | 'draw' | 'loss' =
     match.homeScore > match.awayScore ? 'win' : match.homeScore === match.awayScore ? 'draw' : 'loss';
   const awayOutcome: 'win' | 'draw' | 'loss' =
-    match.awayScore > match.homeScore ? 'win' : match.homeScore === match.awayScore ? 'draw' : 'loss';
+    match.awayScore > match.homeScore ? 'win' : match.awayScore === match.homeScore ? 'draw' : 'loss';
 
   const homePlayers = players.filter((p) => p.ownerClubId === home.id);
   const awayPlayers = players.filter((p) => p.ownerClubId === away.id);
@@ -352,10 +751,14 @@ export function applyMatchSettlement(
     };
   });
 
+  const analytics =
+    match.analytics ?? computeMatchAnalytics(match, home, away, homePlayers, awayPlayers);
+
   return {
     updatedMatch: {
       ...match,
       status: 'finished',
+      analytics,
       economics: { home: homeEcon, away: awayEcon },
     },
     updatedClubs,
