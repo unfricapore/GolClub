@@ -30,10 +30,6 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
   onClose,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const [speed, setSpeed] = useState<1 | 10 | 30>(10);
-  const [playbackStartMs, setPlaybackStartMs] = useState<number>(() =>
-    match.status === 'finished' ? Date.now() - 400_000 : match.scheduledAt
-  );
   const [currentMinute, setCurrentMinute] = useState<number>(() =>
     match.status === 'finished'
       ? TOTAL_MATCH_MINUTES
@@ -43,31 +39,24 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
   const [settledClicked, setSettledClicked] = useState(match.status === 'finished');
   const lastSoundMinuteRef = useRef(-1);
 
-  const handleSpeedChange = (nextSpeed: 1 | 10 | 30) => {
-    // Re-anchor playbackStartMs so changing speed continues smoothly from currentMinute
-    const progress = currentMinute / TOTAL_MATCH_MINUTES;
-    const elapsedAtNewSpeed = (progress * 300_000) / nextSpeed;
-    setPlaybackStartMs(Date.now() - elapsedAtNewSpeed);
-    setSpeed(nextSpeed);
-  };
-
+  // Temporary testing helper (to be removed once v1 is stable)
   const skipToFullTime = () => {
     setCurrentMinute(TOTAL_MATCH_MINUTES);
     sfx.whistle();
   };
 
-  // Sync timer tick
+  // Fixed real-time sync tick: 9 real minutes = 94 match minutes (~10 match min / real min)
   useEffect(() => {
     if (match.status === 'finished') {
       setCurrentMinute(TOTAL_MATCH_MINUTES);
       return;
     }
     const timer = window.setInterval(() => {
-      const m = getSynchronizedMatchMinute(playbackStartMs, Date.now(), speed);
+      const m = getSynchronizedMatchMinute(match.scheduledAt, Date.now(), 1);
       setCurrentMinute((prev) => Math.max(prev, m));
-    }, 150);
+    }, 250);
     return () => window.clearInterval(timer);
-  }, [match.status, playbackStartMs, speed]);
+  }, [match.scheduledAt, match.status]);
 
   // Visible events up to currentMinute
   const visibleEvents = useMemo(() => {
@@ -257,77 +246,70 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-[#0B1410]/85 flex items-center justify-center p-3 sm:p-6 overflow-y-auto"
+      className="fixed inset-0 z-50 bg-[#0B1410]/85 flex items-start sm:items-center justify-center p-2.5 sm:p-6 overflow-y-auto"
       role="dialog"
       aria-modal="true"
       aria-label="Simulador de Partido en Vivo"
     >
-      <div className="w-full max-w-3xl bg-[#101C16] border border-[#2A3F34] rounded-xl overflow-hidden text-white shadow-2xl my-auto">
+      <div className="w-full max-w-3xl bg-[#101C16] border border-[#2A3F34] rounded-xl overflow-hidden text-white shadow-2xl sm:my-auto">
         {/* Scoreboard Header */}
-        <div className="px-5 py-4 bg-[#0B1410] border-b border-[#24372D] flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
+        <div className="px-3 sm:px-5 py-3.5 sm:py-4 bg-[#0B1410] border-b border-[#24372D] grid grid-cols-[1fr_auto_1fr] items-center gap-2 sm:gap-4">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
             <ClubCrest
               primaryColor={homeClub.primaryColor}
               secondaryColor={homeClub.secondaryColor}
               shortName={homeClub.shortName}
-              size={38}
+              size={34}
             />
-            <div className="truncate">
-              <div className="font-display text-xl font-bold leading-tight truncate">
+            <div className="min-w-0">
+              <div className="font-display text-base sm:text-xl font-bold leading-tight truncate">
                 {homeClub.clubName}
               </div>
-              <div className="text-xs text-[#8DA497]">Local · {homeClub.tactics.formation}</div>
+              <div className="text-[11px] sm:text-xs text-[#8DA497] truncate">
+                Local · {homeClub.tactics.formation}
+              </div>
             </div>
           </div>
 
-          <div className="text-center shrink-0">
-            <div className="font-mono text-3xl font-bold tabular-nums tracking-wider text-white" data-testid="match-score">
+          <div className="text-center shrink-0 px-1">
+            <div className="font-mono text-2xl sm:text-3xl font-bold tabular-nums tracking-wider text-white" data-testid="match-score">
               {latestEvent?.homeScore ?? 0} - {latestEvent?.awayScore ?? 0}
             </div>
-            <div className="text-xs font-mono text-[#86EFAC] tabular-nums">
+            <div className="text-[11px] sm:text-xs font-mono text-[#86EFAC] tabular-nums">
               {isFinishedPlayback ? 'FINAL' : `MIN ${currentMinute}'`} · J{match.round}
             </div>
           </div>
 
-          <div className="flex items-center gap-3 min-w-0 justify-end">
-            <div className="text-right truncate">
-              <div className="font-display text-xl font-bold leading-tight truncate">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0 justify-end">
+            <div className="text-right min-w-0">
+              <div className="font-display text-base sm:text-xl font-bold leading-tight truncate">
                 {awayClub.clubName}
               </div>
-              <div className="text-xs text-[#8DA497]">Visitante · {awayClub.tactics.formation}</div>
+              <div className="text-[11px] sm:text-xs text-[#8DA497] truncate">
+                Visitante · {awayClub.tactics.formation}
+              </div>
             </div>
             <ClubCrest
               primaryColor={awayClub.primaryColor}
               secondaryColor={awayClub.secondaryColor}
               shortName={awayClub.shortName}
-              size={38}
+              size={34}
             />
           </div>
         </div>
 
-        {/* Speed & Audio Controls Strip */}
-        <div className="px-4 py-2 bg-[#14231B] border-b border-[#24372D] flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div className="flex items-center gap-1.5">
-            <span className="text-[#9BB0A4] mr-1">Ritmo:</span>
-            {([1, 10, 30] as const).map((sp) => (
-              <button
-                key={sp}
-                type="button"
-                onClick={() => handleSpeedChange(sp)}
-                className={`px-2.5 py-1 rounded font-mono transition-colors cursor-pointer ${
-                  speed === sp
-                    ? 'bg-[#15803D] text-white font-semibold'
-                    : 'bg-[#1D3026] text-[#B8C9BF] hover:text-white'
-                }`}
-              >
-                {sp === 1 ? '1x (5 min)' : `${sp}x`}
-              </button>
-            ))}
+        {/* Fixed Real-Time Strip & Temporary Test Skip */}
+        <div className="px-3.5 sm:px-4 py-2 bg-[#14231B] border-b border-[#24372D] flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#1B3025] text-[#86EFAC] font-mono text-[11px] font-semibold">
+              Tiempo real · 9 min (90+4&apos;)
+            </span>
             {!isFinishedPlayback && (
               <button
                 type="button"
                 onClick={skipToFullTime}
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#1D3026] text-[#FDE047] hover:bg-[#274033] transition-colors cursor-pointer"
+                title="Botón temporal para pruebas"
               >
                 <FastForward className="w-3.5 h-3.5" />
                 Ir al Final
@@ -370,14 +352,16 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
           />
         </div>
 
-        {/* Live Ticker & Full-Time Economic Settlement */}
-        <div className="p-4 bg-[#0E1914] space-y-3">
-          {/* Active Latest Commentary Line */}
-          <div className="px-3.5 py-2.5 bg-[#16261E] rounded-lg border border-[#24372D] flex items-center justify-between gap-3">
-            <span className="font-mono text-xs text-[#86EFAC] shrink-0">
+        {/* Live Ticker & Full-Time Economic Settlement (Fixed heights to prevent mobile layout shift) */}
+        <div className="p-3.5 sm:p-4 bg-[#0E1914] space-y-3">
+          {/* Active Latest Commentary Line: strictly fixed height so pitch never jumps */}
+          <div className="h-[64px] px-3.5 py-2 bg-[#16261E] rounded-lg border border-[#24372D] flex items-center gap-3 overflow-hidden shrink-0">
+            <span className="font-mono text-xs font-bold text-[#86EFAC] w-8 shrink-0 tabular-nums">
               {latestEvent?.minute ?? 0}&apos;
             </span>
-            <p className="text-sm text-white flex-1">{latestEvent?.text ?? 'Preparando saque inicial...'}</p>
+            <p className="text-xs sm:text-sm text-white flex-1 leading-snug line-clamp-2">
+              {latestEvent?.text ?? 'Preparando saque inicial...'}
+            </p>
           </div>
 
           {/* Full-Time Economics & Settle Button */}
@@ -443,8 +427,8 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
             </div>
           )}
 
-          {/* Scrollable Event Log */}
-          <div className="max-h-36 overflow-y-auto space-y-1.5 pr-1">
+          {/* Scrollable Event Log: fixed height so incoming events never resize the modal */}
+          <div className="h-36 overflow-y-auto space-y-1.5 pr-1">
             {keyTickerEvents.map((ev, i) => (
               <div
                 key={`${ev.minute}_${ev.kind}_${i}`}

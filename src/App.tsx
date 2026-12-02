@@ -60,6 +60,7 @@ import {
 } from './services/leagueStore';
 import { AuthLanding } from './views/AuthLanding';
 import { DashboardTab } from './views/DashboardTab';
+import { LeagueTab } from './views/LeagueTab';
 import { StadiumTab } from './views/StadiumTab';
 import { SquadTab } from './views/SquadTab';
 import { TrainingTab } from './views/TrainingTab';
@@ -71,6 +72,7 @@ import { ClubCrest } from './components/ClubCrest';
 
 const TABS: { id: TabId; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { id: 'dashboard', label: 'Inicio', icon: Home },
+  { id: 'league', label: 'Liga', icon: Trophy },
   { id: 'stadium', label: 'Estadio', icon: Building2 },
   { id: 'squad', label: 'Plantilla', icon: Users },
   { id: 'training', label: 'Entreno', icon: Dumbbell },
@@ -240,6 +242,7 @@ export default function App() {
     leagueName: string;
     maxTeams: number;
     matchesPerDay: 1 | 2;
+    matchHours: string[];
     marketSize: number;
     clubName: string;
     primaryColor: string;
@@ -258,6 +261,14 @@ export default function App() {
       return next;
     });
     setActiveLeagueId(created.id);
+  };
+
+  const handleResetDemoLeague = () => {
+    if (!user || !user.isDemo) return;
+    const fresh = createDemoLeagueState(user.uid, user.username);
+    saveDemoLeagues([fresh]);
+    setLeagues([fresh]);
+    setActiveLeagueId(fresh.id);
   };
 
   const handleJoinByCode = async (
@@ -294,9 +305,14 @@ export default function App() {
     return res.message;
   };
 
-  // Match launch handler: ensures round is simulated deterministically & opens 2D live player
-  const handleOpenMatch = (match: MatchRecord) => {
+  // Match launch handler: respects scheduled time in real leagues unless Admin uses temporary Test button
+  const handleOpenMatch = (match: MatchRecord, forceStart = false) => {
     if (match.status === 'scheduled') {
+      const canStart =
+        Boolean(user?.isDemo) ||
+        Date.now() >= match.scheduledAt ||
+        (forceStart && activeLeague?.adminId === user?.uid);
+      if (!canStart) return;
       mutateActiveLeague((lg) => startCurrentRoundMatches(lg, Date.now()));
     }
     setActiveMatchId(match.id);
@@ -386,7 +402,7 @@ export default function App() {
     : undefined;
 
   return (
-    <div className="min-h-screen bg-[#F3F5F2] text-[#14201A] flex flex-col pb-16 md:pb-0">
+    <div className="min-h-screen bg-[#F3F5F2] text-[#14201A] flex flex-col pb-16 md:pb-0 overflow-x-hidden">
       {/* Top Bar (Strict 3-Zone Contract) */}
       <header className="sticky top-0 z-30 bg-white border-b border-[#DCE3DC]">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-8">
@@ -399,10 +415,10 @@ export default function App() {
             GolClub
           </button>
 
-          {/* Zone 2: 5 Clean Single-Line Nav Tabs */}
+          {/* Zone 2: 6 Clean Single-Line Nav Tabs */}
           <nav
             aria-label="Navegación principal"
-            className="hidden md:flex items-center gap-7 h-full"
+            className="hidden md:flex items-center gap-6 h-full"
           >
             {TABS.map((tab) => {
               const active = activeTab === tab.id;
@@ -497,9 +513,22 @@ export default function App() {
           <DashboardTab
             league={activeLeague}
             myClub={myClub}
+            isDemo={user.isDemo}
+            isAdmin={activeLeague.adminId === user.uid}
             onNavigate={setActiveTab}
             onOpenMatch={handleOpenMatch}
             onOpenLeagueAdmin={() => setShowLeagueModal(true)}
+          />
+        )}
+
+        {activeTab === 'league' && (
+          <LeagueTab
+            league={activeLeague}
+            myClub={myClub}
+            isDemo={user.isDemo}
+            isAdmin={activeLeague.adminId === user.uid}
+            nowMs={nowMs}
+            onOpenMatch={handleOpenMatch}
           />
         )}
 
@@ -578,7 +607,7 @@ export default function App() {
       {/* Mobile Bottom Navigation Bar (height 56px, well under 15% mobile sticky cap) */}
       <nav
         aria-label="Navegación móvil"
-        className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t border-[#DCE3DC] h-14 grid grid-cols-5"
+        className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t border-[#DCE3DC] h-14 grid grid-cols-6"
       >
         {TABS.map((tab) => {
           const Icon = tab.icon;
@@ -588,12 +617,12 @@ export default function App() {
               key={tab.id}
               type="button"
               onClick={() => setActiveTab(tab.id)}
-              className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold cursor-pointer ${
+              className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold cursor-pointer min-w-0 px-0.5 ${
                 active ? 'text-[#15803D]' : 'text-[#64756C]'
               }`}
             >
-              <Icon className="w-4 h-4" />
-              <span>{tab.label}</span>
+              <Icon className="w-4 h-4 shrink-0" />
+              <span className="truncate max-w-full">{tab.label}</span>
             </button>
           );
         })}
@@ -630,6 +659,7 @@ export default function App() {
                   )
               : undefined
           }
+          onResetDemoLeague={user.isDemo ? handleResetDemoLeague : undefined}
           onClose={() => setShowLeagueModal(false)}
         />
       )}

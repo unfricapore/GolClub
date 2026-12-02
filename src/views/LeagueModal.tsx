@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Check, Copy, Play, Plus, Trash2, UserPlus, X } from 'lucide-react';
+import { Check, Copy, Play, Plus, RotateCcw, Trash2, UserPlus, X } from 'lucide-react';
 import type { LeagueState, UserProfile } from '../types/game';
 import { ClubCrest } from '../components/ClubCrest';
 
@@ -12,6 +12,7 @@ interface LeagueModalProps {
     leagueName: string;
     maxTeams: number;
     matchesPerDay: 1 | 2;
+    matchHours: string[];
     marketSize: number;
     clubName: string;
     primaryColor: string;
@@ -22,6 +23,7 @@ interface LeagueModalProps {
   onRemoveMember: (clubId: string) => void;
   onStartSeason: () => void;
   onSimulateJoinRequestDemo?: () => void;
+  onResetDemoLeague?: () => void;
   onClose: () => void;
 }
 
@@ -45,6 +47,7 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
   onRemoveMember,
   onStartSeason,
   onSimulateJoinRequestDemo,
+  onResetDemoLeague,
   onClose,
 }) => {
   const [mode, setMode] = useState<'manage' | 'create' | 'join'>('manage');
@@ -53,7 +56,9 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
   // Create form state
   const [leagueName, setLeagueName] = useState('');
   const [maxTeams, setMaxTeams] = useState(12);
-  const [matchesPerDay, setMatchesPerDay] = useState<1 | 2>(2);
+  const [matchesPerDay, setMatchesPerDay] = useState<1 | 2>(1);
+  const [matchHour1, setMatchHour1] = useState('20:00');
+  const [matchHour2, setMatchHour2] = useState('13:00');
   const [marketSize, setMarketSize] = useState(20);
   const [clubName, setClubName] = useState('');
   const [kitIdx, setKitIdx] = useState(0);
@@ -81,10 +86,15 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
       return;
     }
     const kit = KIT_PALETTES[kitIdx];
+    const matchHours =
+      matchesPerDay === 2
+        ? [matchHour2 || '13:00', matchHour1 || '20:00'].sort()
+        : [matchHour1 || '20:00'];
     onCreateLeague({
       leagueName: leagueName.trim(),
       maxTeams,
       matchesPerDay,
+      matchHours,
       marketSize,
       clubName: clubName.trim(),
       primaryColor: kit.p,
@@ -133,7 +143,7 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
         </div>
 
         {/* Mode Switcher */}
-        <div className="px-5 pt-4 flex items-center gap-2 border-b border-[#EEF2ED] pb-3">
+        <div className="px-4 sm:px-5 pt-4 flex flex-wrap items-center gap-2 border-b border-[#EEF2ED] pb-3">
           <button
             type="button"
             onClick={() => setMode('manage')}
@@ -203,10 +213,11 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                     {activeLeague.inviteCode}
                   </div>
                   <div className="text-xs text-[#54665D] mt-0.5">
-                    Máx. {activeLeague.maxTeams} clubes · {activeLeague.matchesPerDay} partido(s)/día · Mercado {activeLeague.marketSize} jug.
+                    Máx. {activeLeague.maxTeams} clubes · {activeLeague.matchesPerDay} partido(s)/día (
+                    {activeLeague.matchHours?.join(' y ') || '20:00'}) · Mercado {activeLeague.marketSize} jug.
                   </div>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     onClick={handleCopyCode}
@@ -215,6 +226,20 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                     {copied ? <Check className="w-3.5 h-3.5 text-[#15803D]" /> : <Copy className="w-3.5 h-3.5" />}
                     {copied ? 'Copiado' : 'Copiar Código'}
                   </button>
+                  {onResetDemoLeague && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onResetDemoLeague();
+                        onClose();
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 bg-white border border-[#DCE3DC] hover:border-[#CA8A04] text-xs font-semibold text-[#54665D] hover:text-[#14201A] rounded-lg cursor-pointer"
+                      title="Genera una nueva Liga Demo con plantilla aleatoria"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      Reiniciar Demo
+                    </button>
+                  )}
                   {isAdmin && activeLeague.status !== 'active' && (
                     <button
                       type="button"
@@ -424,6 +449,41 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                         {n} / día
                       </button>
                     ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* Match Hours Configuration */}
+              <div className="p-3.5 bg-[#F8FAF7] border border-[#E1E7E0] rounded-lg space-y-2.5">
+                <div className="text-xs font-semibold text-[#14201A]">
+                  Horario diario de partidos (hora local)
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {matchesPerDay === 2 && (
+                    <div>
+                      <label htmlFor="match-hour-2" className="block text-[11px] font-medium text-[#54665D] mb-1">
+                        Primer partido del día
+                      </label>
+                      <input
+                        id="match-hour-2"
+                        type="time"
+                        value={matchHour2}
+                        onChange={(e) => setMatchHour2(e.target.value)}
+                        className="w-full px-3 py-1.5 text-sm font-mono bg-white border border-[#DCE3DC] rounded-lg text-[#14201A]"
+                      />
+                    </div>
+                  )}
+                  <div>
+                    <label htmlFor="match-hour-1" className="block text-[11px] font-medium text-[#54665D] mb-1">
+                      {matchesPerDay === 2 ? 'Segundo partido del día' : 'Hora del partido diario'}
+                    </label>
+                    <input
+                      id="match-hour-1"
+                      type="time"
+                      value={matchHour1}
+                      onChange={(e) => setMatchHour1(e.target.value)}
+                      className="w-full px-3 py-1.5 text-sm font-mono bg-white border border-[#DCE3DC] rounded-lg text-[#14201A]"
+                    />
                   </div>
                 </div>
               </div>

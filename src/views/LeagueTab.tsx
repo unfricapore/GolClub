@@ -1,0 +1,721 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Award,
+  Calendar,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  FastForward,
+  Flame,
+  ListOrdered,
+  Play,
+  Trophy,
+} from 'lucide-react';
+import type { Club, LeagueState, MatchRecord } from '../types/game';
+import {
+  calculateTopScorers,
+  getTierLabel,
+  sortStandings,
+} from '../engine/calculations';
+import { ClubCrest } from '../components/ClubCrest';
+import { getStatBadgeClass, PlayerAvatar, TIER_STYLES } from '../components/PlayerAvatar';
+
+interface LeagueTabProps {
+  league: LeagueState;
+  myClub: Club;
+  isDemo: boolean;
+  isAdmin: boolean;
+  nowMs: number;
+  onOpenMatch: (match: MatchRecord, forceStart?: boolean) => void;
+}
+
+type LeagueSubTab = 'standings' | 'calendar' | 'scorers' | 'honours';
+
+function formatMatchDate(ts: number): string {
+  const d = new Date(ts);
+  return d.toLocaleString('es-ES', {
+    day: '2-digit',
+    month: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+export const LeagueTab: React.FC<LeagueTabProps> = ({
+  league,
+  myClub,
+  isDemo,
+  isAdmin,
+  nowMs,
+  onOpenMatch,
+}) => {
+  const [subTab, setSubTab] = useState<LeagueSubTab>('standings');
+  const maxRound = Math.max(1, league.totalRounds || 18);
+  const [selectedRound, setSelectedRound] = useState<number>(() =>
+    Math.min(maxRound, Math.max(1, league.currentRound || 1))
+  );
+  const [onlyMyMatches, setOnlyMyMatches] = useState(false);
+
+  const standings = useMemo(() => sortStandings(league.clubs), [league.clubs]);
+  const clubMap = useMemo(() => new Map(league.clubs.map((c) => [c.id, c])), [league.clubs]);
+
+  const seasonMatches = useMemo(
+    () => league.matches.filter((m) => m.season === league.currentSeason),
+    [league.currentSeason, league.matches]
+  );
+
+  const displayedMatches = useMemo(() => {
+    if (onlyMyMatches) {
+      return seasonMatches
+        .filter((m) => m.homeClubId === myClub.id || m.awayClubId === myClub.id)
+        .sort((a, b) => a.round - b.round);
+    }
+    return seasonMatches
+      .filter((m) => m.round === selectedRound)
+      .sort((a, b) => {
+        const aMine = a.homeClubId === myClub.id || a.awayClubId === myClub.id ? 0 : 1;
+        const bMine = b.homeClubId === myClub.id || b.awayClubId === myClub.id ? 0 : 1;
+        return aMine - bMine || a.scheduledAt - b.scheduledAt;
+      });
+  }, [myClub.id, onlyMyMatches, seasonMatches, selectedRound]);
+
+  const topScorers = useMemo(
+    () =>
+      calculateTopScorers(
+        league.matches,
+        league.clubs,
+        league.players,
+        league.currentSeason
+      ),
+    [league.clubs, league.currentSeason, league.matches, league.players]
+  );
+
+  const titleCounts = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        clubName: string;
+        shortName: string;
+        primaryColor: string;
+        secondaryColor: string;
+        managerName: string;
+        titles: number;
+        seasons: number[];
+      }
+    >();
+    for (const ch of league.champions) {
+      const key = ch.clubId || ch.clubName;
+      const existing = map.get(key);
+      if (existing) {
+        existing.titles += 1;
+        existing.seasons.push(ch.season);
+      } else {
+        const liveClub = ch.clubId ? clubMap.get(ch.clubId) : undefined;
+        map.set(key, {
+          clubName: ch.clubName,
+          shortName: ch.shortName ?? liveClub?.shortName ?? ch.clubName.slice(0, 3).toUpperCase(),
+          primaryColor: ch.primaryColor ?? liveClub?.primaryColor ?? '#15803D',
+          secondaryColor: ch.secondaryColor ?? liveClub?.secondaryColor ?? '#FDE047',
+          managerName: ch.managerName,
+          titles: 1,
+          seasons: [ch.season],
+        });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => b.titles - a.titles || a.clubName.localeCompare(b.clubName));
+  }, [clubMap, league.champions]);
+
+  const finishedCount = seasonMatches.filter((m) => m.status === 'finished').length;
+
+  const subTabs: { id: LeagueSubTab; label: string; shortLabel: string; icon: React.ComponentType<{ className?: string }> }[] = [
+    { id: 'standings', label: 'Clasificación', shortLabel: 'Tabla', icon: ListOrdered },
+    { id: 'calendar', label: 'Calendario', shortLabel: 'Jornadas', icon: Calendar },
+    { id: 'scorers', label: 'Goleadores', shortLabel: 'Pichichi', icon: Flame },
+    { id: 'honours', label: 'Palmarés', shortLabel: 'Títulos', icon: Trophy },
+  ];
+
+  return (
+    <div className="space-y-5">
+      {/* Header & Responsive Sub-Navigation */}
+      <section className="bg-white border border-[#DCE3DC] rounded-xl p-4 sm:p-5 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0">
+            <h2 className="font-display text-2xl sm:text-3xl font-bold text-[#14201A] leading-tight">
+              {league.name}
+            </h2>
+            <p className="text-xs sm:text-sm text-[#54665D] mt-0.5">
+              Temporada {league.currentSeason} · Jornada {league.currentRound || 0}/{league.totalRounds || 0} ·{' '}
+              {league.matchesPerDay} partido(s)/día ({league.matchHours?.join(' y ') || '20:00'})
+            </p>
+          </div>
+          <div className="flex items-center gap-2 text-xs font-mono bg-[#F4F7F4] border border-[#E2E8E2] rounded-lg px-3 py-1.5 text-[#33413A] shrink-0">
+            <span>{standings.length} clubes</span>
+            <span className="text-[#9AA8A0]">·</span>
+            <span>{finishedCount}/{seasonMatches.length} jugados</span>
+          </div>
+        </div>
+
+        {/* 4-column grid on mobile so it NEVER overflows */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 p-1 bg-[#F1F4F0] rounded-lg">
+          {subTabs.map((t) => {
+            const Icon = t.icon;
+            const active = subTab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setSubTab(t.id)}
+                className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-white text-[#14201A] shadow-xs'
+                    : 'text-[#54665D] hover:text-[#14201A]'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">{t.label}</span>
+                <span className="sm:hidden">{t.shortLabel}</span>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* SUBTAB 1: FULL STANDINGS */}
+      {subTab === 'standings' && (
+        <section className="bg-white border border-[#DCE3DC] rounded-xl overflow-hidden">
+          <div className="px-4 sm:px-5 py-3.5 border-b border-[#E6EBE5] flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="font-display text-2xl font-bold text-[#14201A]">
+                Clasificación · Temporada {league.currentSeason}
+              </h3>
+              <p className="text-xs text-[#54665D]">
+                Desempate por puntos, diferencia de goles (DG) y goles a favor (GF).
+              </p>
+            </div>
+            <div className="flex items-center gap-3 text-[11px] text-[#54665D]">
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2.5 h-2.5 rounded-full bg-[#CA8A04]" /> Líder
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2.5 h-2.5 rounded-full bg-[#15803D]" /> Podio
+              </span>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-sm">
+              <thead>
+                <tr className="border-b border-[#E6EBE5] bg-[#F8FAF7] text-[11px] font-semibold text-[#64756C]">
+                  <th className="py-2.5 pl-4 pr-2 w-10">#</th>
+                  <th className="py-2.5 px-2">Club</th>
+                  <th className="py-2.5 px-2 text-right">PJ</th>
+                  <th className="py-2.5 px-2 text-right">G</th>
+                  <th className="py-2.5 px-2 text-right">E</th>
+                  <th className="py-2.5 px-2 text-right">P</th>
+                  <th className="py-2.5 px-2 text-right hidden sm:table-cell">GF</th>
+                  <th className="py-2.5 px-2 text-right hidden sm:table-cell">GC</th>
+                  <th className="py-2.5 px-2 text-right">DG</th>
+                  <th className="py-2.5 pl-2 pr-4 text-right">PTS</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#EEF2ED]">
+                {standings.map((club, idx) => {
+                  const rank = idx + 1;
+                  const gd = club.standing.goalsFor - club.standing.goalsAgainst;
+                  const isMine = club.id === myClub.id;
+                  return (
+                    <tr
+                      key={club.id}
+                      className={
+                        isMine
+                          ? 'bg-[#EEF7F0] font-semibold'
+                          : rank === 1
+                          ? 'bg-[#FFFDF2] hover:bg-[#FEF9DC]'
+                          : 'hover:bg-[#FAFBF9]'
+                      }
+                    >
+                      <td className="py-2.5 pl-4 pr-2 font-mono text-xs tabular-nums">
+                        <span
+                          className={`inline-flex items-center justify-center w-6 h-6 rounded-md font-bold ${
+                            rank === 1
+                              ? 'bg-[#FEF3C7] text-[#854D0E] border border-[#F5C84B]'
+                              : rank <= 3
+                              ? 'bg-[#DCFCE7] text-[#166534]'
+                              : 'text-[#54665D]'
+                          }`}
+                        >
+                          {rank}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-2">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <ClubCrest
+                            primaryColor={club.primaryColor}
+                            secondaryColor={club.secondaryColor}
+                            shortName={club.shortName}
+                            size={26}
+                          />
+                          <div className="min-w-0">
+                            <div className="text-[#14201A] truncate max-w-[140px] sm:max-w-none">
+                              {club.clubName}
+                            </div>
+                            <div className="text-[11px] font-normal text-[#64756C] truncate">
+                              {club.isBot ? 'Bot IA' : club.managerName}
+                            </div>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums text-[#4A5A52]">
+                        {club.standing.played}
+                      </td>
+                      <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums text-[#15803D]">
+                        {club.standing.wins}
+                      </td>
+                      <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums text-[#64756C]">
+                        {club.standing.draws}
+                      </td>
+                      <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums text-[#B91C1C]">
+                        {club.standing.losses}
+                      </td>
+                      <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums text-[#4A5A52] hidden sm:table-cell">
+                        {club.standing.goalsFor}
+                      </td>
+                      <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums text-[#4A5A52] hidden sm:table-cell">
+                        {club.standing.goalsAgainst}
+                      </td>
+                      <td
+                        className={`py-2.5 px-2 text-right font-mono text-xs tabular-nums ${
+                          gd > 0 ? 'text-[#15803D]' : gd < 0 ? 'text-[#B91C1C]' : 'text-[#64756C]'
+                        }`}
+                      >
+                        {gd > 0 ? `+${gd}` : gd}
+                      </td>
+                      <td className="py-2.5 pl-2 pr-4 text-right font-mono text-sm font-bold tabular-nums text-[#14201A]">
+                        {club.standing.points}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {/* SUBTAB 2: CALENDAR & RESULTS */}
+      {subTab === 'calendar' && (
+        <section className="bg-white border border-[#DCE3DC] rounded-xl overflow-hidden">
+          <div className="px-4 sm:px-5 py-4 border-b border-[#E6EBE5] flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              {!onlyMyMatches && (
+                <>
+                  <button
+                    type="button"
+                    disabled={selectedRound <= 1}
+                    onClick={() => setSelectedRound((r) => Math.max(1, r - 1))}
+                    aria-label="Jornada anterior"
+                    className="p-1.5 rounded-lg border border-[#DCE3DC] bg-[#F8FAF7] text-[#14201A] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <select
+                    aria-label="Seleccionar jornada"
+                    value={selectedRound}
+                    onChange={(e) => setSelectedRound(Number(e.target.value))}
+                    className="px-3 py-1.5 text-sm font-semibold bg-[#F8FAF7] border border-[#DCE3DC] rounded-lg text-[#14201A] cursor-pointer"
+                  >
+                    {Array.from({ length: maxRound }, (_, i) => i + 1).map((r) => (
+                      <option key={r} value={r}>
+                        Jornada {r}
+                        {r === league.currentRound ? ' (Actual)' : ''}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={selectedRound >= maxRound}
+                    onClick={() => setSelectedRound((r) => Math.min(maxRound, r + 1))}
+                    aria-label="Jornada siguiente"
+                    className="p-1.5 rounded-lg border border-[#DCE3DC] bg-[#F8FAF7] text-[#14201A] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </>
+              )}
+              {onlyMyMatches && (
+                <h3 className="font-display text-2xl font-bold text-[#14201A]">
+                  Calendario de {myClub.clubName}
+                </h3>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setOnlyMyMatches((v) => !v)}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                onlyMyMatches
+                  ? 'bg-[#15803D] text-white border-[#15803D]'
+                  : 'bg-[#F8FAF7] text-[#14201A] border-[#DCE3DC] hover:border-[#15803D]'
+              }`}
+            >
+              {onlyMyMatches ? 'Ver por jornadas' : 'Solo mis partidos'}
+            </button>
+          </div>
+
+          {displayedMatches.length === 0 ? (
+            <div className="p-8 text-center text-sm text-[#64756C]">
+              Todavía no hay calendario generado para esta temporada.
+            </div>
+          ) : (
+            <div className="divide-y divide-[#EEF2ED]">
+              {displayedMatches.map((m) => {
+                const home = clubMap.get(m.homeClubId);
+                const away = clubMap.get(m.awayClubId);
+                if (!home || !away) return null;
+                const isMine = home.id === myClub.id || away.id === myClub.id;
+                const isCurrentRound = m.round === league.currentRound;
+                const timeReached = nowMs >= m.scheduledAt;
+                const canPlayNow =
+                  isCurrentRound && m.status === 'scheduled' && (isDemo || timeReached);
+                const canAdminForce =
+                  !isDemo && isAdmin && isCurrentRound && m.status === 'scheduled' && !timeReached;
+
+                return (
+                  <div
+                    key={m.id}
+                    className={`px-4 sm:px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                      isMine ? 'bg-[#F4FAF5]' : ''
+                    }`}
+                  >
+                    <div className="flex items-center justify-between sm:justify-start gap-2 text-[11px] font-mono text-[#64756C] sm:w-32 shrink-0">
+                      <span className="font-bold text-[#14201A]">J{m.round}</span>
+                      <span>{formatMatchDate(m.scheduledAt)}</span>
+                    </div>
+
+                    <div className="flex-1 grid grid-cols-[1fr_auto_1fr] items-center gap-2 sm:gap-3 min-w-0">
+                      <div className="flex items-center justify-end gap-2 min-w-0">
+                        <span
+                          className={`text-xs sm:text-sm truncate text-right ${
+                            home.id === myClub.id ? 'font-bold text-[#15803D]' : 'font-medium text-[#14201A]'
+                          }`}
+                        >
+                          {home.clubName}
+                        </span>
+                        <ClubCrest
+                          primaryColor={home.primaryColor}
+                          secondaryColor={home.secondaryColor}
+                          shortName={home.shortName}
+                          size={24}
+                        />
+                      </div>
+
+                      <div className="px-2.5 py-1 rounded-md bg-[#F1F4F0] font-mono text-xs sm:text-sm font-bold text-[#14201A] tabular-nums text-center min-w-[58px]">
+                        {m.status === 'scheduled' ? 'vs' : `${m.homeScore} - ${m.awayScore}`}
+                      </div>
+
+                      <div className="flex items-center gap-2 min-w-0">
+                        <ClubCrest
+                          primaryColor={away.primaryColor}
+                          secondaryColor={away.secondaryColor}
+                          shortName={away.shortName}
+                          size={24}
+                        />
+                        <span
+                          className={`text-xs sm:text-sm truncate ${
+                            away.id === myClub.id ? 'font-bold text-[#15803D]' : 'font-medium text-[#14201A]'
+                          }`}
+                        >
+                          {away.clubName}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-end gap-2 sm:w-36 shrink-0">
+                      {m.status === 'finished' && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenMatch(m)}
+                          className="px-2.5 py-1 rounded-md text-xs font-semibold bg-[#EEF2ED] hover:bg-[#DCE3DC] text-[#14201A] cursor-pointer"
+                        >
+                          Ver acta
+                        </button>
+                      )}
+                      {m.status === 'live' && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenMatch(m)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold bg-[#15803D] hover:bg-[#166534] text-white cursor-pointer"
+                        >
+                          <Play className="w-3 h-3" />
+                          En vivo
+                        </button>
+                      )}
+                      {canPlayNow && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenMatch(m)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold bg-[#15803D] hover:bg-[#166534] text-white cursor-pointer"
+                        >
+                          <Play className="w-3 h-3" />
+                          Disputar
+                        </button>
+                      )}
+                      {canAdminForce && isMine && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenMatch(m, true)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold bg-[#FEF3C7] text-[#854D0E] border border-[#F5C84B] hover:bg-[#FDE68A] cursor-pointer"
+                          title="Botón temporal de Admin para pruebas"
+                        >
+                          <FastForward className="w-3 h-3" />
+                          Test
+                        </button>
+                      )}
+                      {m.status === 'scheduled' && !canPlayNow && !(canAdminForce && isMine) && (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-mono text-[#64756C]">
+                          <Clock className="w-3 h-3" />
+                          Prog.
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* SUBTAB 3: TOP SCORERS */}
+      {subTab === 'scorers' && (
+        <section className="bg-white border border-[#DCE3DC] rounded-xl overflow-hidden">
+          <div className="px-4 sm:px-5 py-4 border-b border-[#E6EBE5]">
+            <h3 className="font-display text-2xl font-bold text-[#14201A]">
+              Máximos Goleadores · Temporada {league.currentSeason}
+            </h3>
+            <p className="text-xs text-[#54665D]">
+              Tabla de Pichichi contabilizando todos los partidos liquidados de la temporada actual.
+            </p>
+          </div>
+
+          {topScorers.length === 0 ? (
+            <div className="p-8 text-center text-sm text-[#64756C]">
+              Aún no se han registrado goles en jornadas finalizadas esta temporada. ¡Disputa y liquida la Jornada 1 para inaugurar el Pichichi!
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-sm">
+                <thead>
+                  <tr className="border-b border-[#E6EBE5] bg-[#F8FAF7] text-[11px] font-semibold text-[#64756C]">
+                    <th className="py-2.5 pl-4 pr-2 w-10">#</th>
+                    <th className="py-2.5 px-2">Futbolista</th>
+                    <th className="py-2.5 px-2">Club</th>
+                    <th className="py-2.5 px-2 text-right">OVR</th>
+                    <th className="py-2.5 px-2 text-right hidden sm:table-cell">Partidos c/ gol</th>
+                    <th className="py-2.5 pl-2 pr-4 text-right">Goles</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#EEF2ED]">
+                  {topScorers.slice(0, 25).map((sc, idx) => {
+                    const rank = idx + 1;
+                    const tierTheme = TIER_STYLES[sc.tier];
+                    return (
+                      <tr key={sc.key} className={`${tierTheme.rowBg} transition-colors`}>
+                        <td className="py-2.5 pl-4 pr-2 font-mono text-xs tabular-nums">
+                          <span
+                            className={`inline-flex items-center justify-center w-6 h-6 rounded-md font-bold ${
+                              rank === 1
+                                ? 'bg-[#FEF3C7] text-[#854D0E] border border-[#F5C84B]'
+                                : rank === 2
+                                ? 'bg-[#E6ECF2] text-[#334155] border border-[#CBD5E1]'
+                                : rank === 3
+                                ? 'bg-[#FDE6CE] text-[#9A3412] border border-[#E3C6AB]'
+                                : 'text-[#54665D]'
+                            }`}
+                          >
+                            {rank}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-2">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <PlayerAvatar
+                              seed={sc.avatarSeed}
+                              tier={sc.tier}
+                              primaryColor={sc.primaryColor}
+                              secondaryColor={sc.secondaryColor}
+                              size={36}
+                            />
+                            <div className="min-w-0">
+                              <div className="font-semibold text-[#14201A] truncate">
+                                {sc.playerName}
+                              </div>
+                              <div className="text-[11px] text-[#54665D]">
+                                <span className="font-mono font-bold text-[#14201A]">{sc.position}</span>
+                                {' · '}
+                                <span className={`font-semibold ${tierTheme.badgeText}`}>
+                                  {getTierLabel(sc.tier)}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <ClubCrest
+                              primaryColor={sc.primaryColor}
+                              secondaryColor={sc.secondaryColor}
+                              shortName={sc.clubShortName}
+                              size={22}
+                            />
+                            <span className="text-xs font-medium text-[#14201A] truncate max-w-[110px] sm:max-w-none">
+                              {sc.clubName}
+                            </span>
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums">
+                          <span className={`inline-block px-2 py-0.5 rounded ${getStatBadgeClass(sc.ovr)}`}>
+                            {sc.ovr}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums text-[#54665D] hidden sm:table-cell">
+                          {sc.matchesScoredIn}
+                        </td>
+                        <td className="py-2.5 pl-2 pr-4 text-right font-mono text-base font-bold tabular-nums text-[#15803D]">
+                          {sc.goals}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* SUBTAB 4: HISTORICAL HONOURS / PALMARES */}
+      {subTab === 'honours' && (
+        <div className="space-y-5">
+          {league.champions.length === 0 ? (
+            <section className="bg-white border border-[#DCE3DC] rounded-xl p-6 text-center space-y-2">
+              <Trophy className="w-9 h-9 text-[#CA8A04] mx-auto" />
+              <h3 className="font-display text-2xl font-bold text-[#14201A]">
+                Palmarés Histórico sin inaugurar
+              </h3>
+              <p className="text-sm text-[#54665D] max-w-md mx-auto">
+                Todavía se está disputando la Temporada {league.currentSeason}. Al completar las{' '}
+                {league.totalRounds || 18} jornadas, el campeón y el máximo goleador quedarán grabados aquí para siempre.
+              </p>
+              {standings[0] && (
+                <div className="pt-3 inline-flex items-center gap-2.5 px-4 py-2 bg-[#FFFDF2] border border-[#E7CB68] rounded-lg text-xs">
+                  <ClubCrest
+                    primaryColor={standings[0].primaryColor}
+                    secondaryColor={standings[0].secondaryColor}
+                    shortName={standings[0].shortName}
+                    size={22}
+                  />
+                  <span className="text-[#4A5A52]">
+                    Líder provisional:{' '}
+                    <strong className="text-[#14201A]">{standings[0].clubName}</strong> (
+                    {standings[0].standing.points} pts)
+                  </span>
+                </div>
+              )}
+            </section>
+          ) : (
+            <>
+              {/* Trophy Cabinet Summary */}
+              <section className="bg-white border border-[#DCE3DC] rounded-xl p-5">
+                <h3 className="font-display text-2xl font-bold text-[#14201A] mb-3">
+                  Ranking de Títulos de Liga
+                </h3>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {titleCounts.map((item, idx) => (
+                    <div
+                      key={item.clubName}
+                      className={`p-3.5 rounded-xl border flex items-center justify-between gap-3 ${
+                        idx === 0
+                          ? 'bg-gradient-to-br from-[#FFFEF7] via-[#FEF9DC] to-[#FDF0B8] border-[#E7CB68]'
+                          : 'bg-[#FAFBF9] border-[#E1E7E0]'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <ClubCrest
+                          primaryColor={item.primaryColor}
+                          secondaryColor={item.secondaryColor}
+                          shortName={item.shortName}
+                          size={32}
+                        />
+                        <div className="min-w-0">
+                          <div className="font-semibold text-sm text-[#14201A] truncate">
+                            {item.clubName}
+                          </div>
+                          <div className="text-[11px] text-[#54665D] truncate">
+                            {item.managerName} · Temp. {item.seasons.map((s) => `T${s}`).join(', ')}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#FEF3C7] text-[#854D0E] border border-[#F5C84B] font-mono text-sm font-bold shrink-0">
+                        <Trophy className="w-3.5 h-3.5" />
+                        {item.titles}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </section>
+
+              {/* Season-by-Season Champions List */}
+              <section className="bg-white border border-[#DCE3DC] rounded-xl overflow-hidden">
+                <div className="px-5 py-4 border-b border-[#E6EBE5]">
+                  <h3 className="font-display text-2xl font-bold text-[#14201A]">
+                    Historial de Temporadas
+                  </h3>
+                </div>
+                <div className="divide-y divide-[#EEF2ED]">
+                  {league.champions.map((ch) => {
+                    const liveClub = ch.clubId ? clubMap.get(ch.clubId) : undefined;
+                    return (
+                      <div
+                        key={ch.season}
+                        className="px-4 sm:px-5 py-3.5 flex flex-wrap items-center justify-between gap-3"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <span className="px-2.5 py-1 rounded-lg bg-[#14201A] text-[#FDE047] font-mono text-xs font-bold shrink-0">
+                            T{ch.season}
+                          </span>
+                          <ClubCrest
+                            primaryColor={ch.primaryColor ?? liveClub?.primaryColor ?? '#15803D'}
+                            secondaryColor={ch.secondaryColor ?? liveClub?.secondaryColor ?? '#FDE047'}
+                            shortName={ch.shortName ?? liveClub?.shortName ?? ch.clubName.slice(0, 3).toUpperCase()}
+                            size={30}
+                          />
+                          <div className="min-w-0">
+                            <div className="font-semibold text-sm text-[#14201A] truncate">
+                              {ch.clubName}
+                            </div>
+                            <div className="text-xs text-[#54665D]">
+                              Mánager: {ch.managerName} · <strong className="font-mono">{ch.points} pts</strong>
+                            </div>
+                          </div>
+                        </div>
+                        {ch.topScorerName && (
+                          <div className="inline-flex items-center gap-1.5 text-xs bg-[#F8FAF7] border border-[#E2E8E2] rounded-lg px-2.5 py-1 text-[#33413A]">
+                            <Award className="w-3.5 h-3.5 text-[#CA8A04]" />
+                            <span>
+                              Pichichi: <strong>{ch.topScorerName}</strong> ({ch.topScorerGoals ?? 0} goles)
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
+

@@ -1,8 +1,26 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Pause, Play, RotateCcw, Volume2, VolumeX, X } from 'lucide-react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  Pause,
+  Play,
+  RotateCcw,
+  Target,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
 import type { MinigameType } from '../types/game';
 import { MINIGAME_META } from '../engine/calculations';
 import { isAudioMuted, setAudioMuted, sfx } from '../components/AudioFx';
+import {
+  drawGoalFrame,
+  drawGoalkeeperSprite,
+  drawKeeperGloves,
+  drawRunnerPlayer,
+  drawSoccerBall,
+  drawTopDownPlayer,
+} from './arcadeSprites';
 
 interface MinigameCanvasModalProps {
   type: MinigameType;
@@ -26,9 +44,19 @@ interface Particle {
   size: number;
 }
 
+interface KeeperShot {
+  id: number;
+  zone: number; // 0..5
+  timer: number;
+  maxTimer: number;
+  spinOffset: number;
+}
+
 const CANVAS_W = 640;
 const CANVAS_H = 400;
-const GAME_DURATION = 32; // seconds
+const ATTACK_DURATION = 35; // Only Ataque uses a countdown timer
+const RIVAL_HAIR_COLORS = ['#18181B', '#451A03', '#78350F', '#CA8A04', '#334155'];
+const RIVAL_SKIN_COLORS = ['#FDE2C8', '#F2C6A0', '#D99B6C', '#B67749', '#84502D'];
 
 export const MinigameCanvasModal: React.FC<MinigameCanvasModalProps> = ({
   type,
@@ -40,15 +68,17 @@ export const MinigameCanvasModal: React.FC<MinigameCanvasModalProps> = ({
   onClose,
 }) => {
   const meta = MINIGAME_META[type];
+  const isTimedMode = type === 'ataque';
+
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const onCompleteRef = useRef(onComplete);
   onCompleteRef.current = onComplete;
 
   const [phase, setPhase] = useState<'ready' | 'playing' | 'paused' | 'finished'>('ready');
   const [hudScore, setHudScore] = useState(0);
-  const [hudTime, setHudTime] = useState(GAME_DURATION);
-  const [hudLives, setHudLives] = useState(3);
+  const [hudTime, setHudTime] = useState(ATTACK_DURATION);
   const [hudStreak, setHudStreak] = useState(0);
+  const [failReason, setFailReason] = useState<string | null>(null);
   const [muted, setMuted] = useState(isAudioMuted());
   const [runId, setRunId] = useState(0);
 
@@ -61,38 +91,69 @@ export const MinigameCanvasModal: React.FC<MinigameCanvasModalProps> = ({
     setAudioMuted(next);
   };
 
-  // Shared mutable simulation ref so 60fps loop never triggers React re-renders per frame
+  // Shared mutable 60fps simulation ref
   const simRef = useRef<{
     score: number;
     timeLeft: number;
-    lives: number;
     streak: number;
     elapsed: number;
+    scrollY: number;
+    ballSpin: number;
     shake: number;
     hitstop: number;
+    pendingGameOver: boolean;
+    pendingGameOverTimer: number;
+    pendingFailReason: string;
     feedbackText: string;
     feedbackColor: string;
     feedbackTimer: number;
     particles: Particle[];
-    // Game-specific state:
     // 1. Regate
     playerLane: number;
     playerX: number;
-    invuln: number;
-    defenders: { lane: number; y: number; speed: number; passed: boolean }[];
+    defenders: {
+      lane: number;
+      y: number;
+      speed: number;
+      passed: boolean;
+      skin: string;
+      hair: string;
+      phaseOffset: number;
+    }[];
     spawnTimer: number;
     // 2. Ataque
     keeperX: number;
     keeperDir: number;
-    targetCorner: number; // 0..3
+    keeperDive: number;
+    keeperDiveTimer: number;
+    netRipple: number;
+    targetCorner: number;
     targetX: number;
     targetY: number;
-    barPos: number; // 0..1
+    barPos: number;
     barDir: number;
-    shotAnim: { active: boolean; t: number; sx: number; sy: number; tx: number; ty: number; goal: boolean };
+    shotAnim: {
+      active: boolean;
+      t: number;
+      sx: number;
+      sy: number;
+      tx: number;
+      ty: number;
+      goal: boolean;
+    };
+    kickerKickTimer: number;
     // 3. Defensa
-    attackers: { lane: number; y: number; speed: number; resolved: boolean }[];
+    attackers: {
+      lane: number;
+      y: number;
+      speed: number;
+      resolved: boolean;
+      skin: string;
+      hair: string;
+      phaseOffset: number;
+    }[];
     laneFlash: [number, number, number];
+    laneSlide: [number, number, number];
     // 4. Pases
     passNodes: {
       id: number;
@@ -102,30 +163,36 @@ export const MinigameCanvasModal: React.FC<MinigameCanvasModalProps> = ({
       radius: number;
       timer: number;
       maxTimer: number;
+      phaseOffset: number;
     }[];
     ballX: number;
     ballY: number;
     passTrail: { active: boolean; sx: number; sy: number; tx: number; ty: number; t: number };
     nextNodeId: number;
-    // 5. Portería
-    shotZone: number; // 0..5 or -1
-    shotTelegraphTimer: number;
-    shotTelegraphMax: number;
+    // 5. Portería (multi-ball accelerating)
+    activeShots: KeeperShot[];
+    nextShotId: number;
     shotCooldown: number;
+    savesCount: number;
     diveZone: number;
     diveTimer: number;
+    diveSuccess: boolean;
   }>({
     score: 0,
-    timeLeft: GAME_DURATION,
-    lives: 3,
+    timeLeft: ATTACK_DURATION,
     streak: 0,
     elapsed: 0,
+    scrollY: 0,
+    ballSpin: 0,
     shake: 0,
     hitstop: 0,
+    pendingGameOver: false,
+    pendingGameOverTimer: 0,
+    pendingFailReason: '',
     feedbackText: '',
     feedbackColor: '#FFFFFF',
     feedbackTimer: 0,
-    particles: Array.from({ length: 48 }, () => ({
+    particles: Array.from({ length: 64 }, () => ({
       active: false,
       x: 0,
       y: 0,
@@ -138,45 +205,58 @@ export const MinigameCanvasModal: React.FC<MinigameCanvasModalProps> = ({
     })),
     playerLane: 1,
     playerX: CANVAS_W / 2,
-    invuln: 0,
     defenders: [],
-    spawnTimer: 1.1,
+    spawnTimer: 0.95,
     keeperX: CANVAS_W / 2,
     keeperDir: 1,
+    keeperDive: 0,
+    keeperDiveTimer: 0,
+    netRipple: 0,
     targetCorner: 0,
     targetX: 195,
     targetY: 112,
     barPos: 0.2,
     barDir: 1,
-    shotAnim: { active: false, t: 0, sx: CANVAS_W / 2, sy: 330, tx: 195, ty: 112, goal: false },
+    shotAnim: {
+      active: false,
+      t: 0,
+      sx: CANVAS_W / 2,
+      sy: 330,
+      tx: 195,
+      ty: 112,
+      goal: false,
+    },
+    kickerKickTimer: 0,
     attackers: [],
     laneFlash: [0, 0, 0],
+    laneSlide: [0, 0, 0],
     passNodes: [],
     ballX: CANVAS_W / 2,
     ballY: CANVAS_H / 2,
     passTrail: { active: false, sx: 0, sy: 0, tx: 0, ty: 0, t: 0 },
     nextNodeId: 1,
-    shotZone: -1,
-    shotTelegraphTimer: 0,
-    shotTelegraphMax: 1.4,
-    shotCooldown: 0.9,
+    activeShots: [],
+    nextShotId: 1,
+    shotCooldown: 0.65,
+    savesCount: 0,
     diveZone: -1,
     diveTimer: 0,
+    diveSuccess: true,
   });
 
-  const spawnBurst = useCallback((x: number, y: number, color: string, count = 14) => {
+  const spawnBurst = useCallback((x: number, y: number, color: string, count = 16) => {
     const pool = simRef.current.particles;
     let spawned = 0;
     for (let i = 0; i < pool.length && spawned < count; i++) {
       if (!pool[i].active) {
         const angle = (Math.PI * 2 * spawned) / count + Math.random() * 0.4;
-        const speed = 70 + Math.random() * 140;
+        const speed = 75 + Math.random() * 145;
         pool[i].active = true;
         pool[i].x = x;
         pool[i].y = y;
         pool[i].vx = Math.cos(angle) * speed;
         pool[i].vy = Math.sin(angle) * speed;
-        pool[i].life = 0.35 + Math.random() * 0.25;
+        pool[i].life = 0.32 + Math.random() * 0.25;
         pool[i].maxLife = pool[i].life;
         pool[i].color = color;
         pool[i].size = 3 + Math.random() * 4;
@@ -188,7 +268,7 @@ export const MinigameCanvasModal: React.FC<MinigameCanvasModalProps> = ({
   const showFeedback = useCallback((text: string, color: string) => {
     simRef.current.feedbackText = text;
     simRef.current.feedbackColor = color;
-    simRef.current.feedbackTimer = 0.75;
+    simRef.current.feedbackTimer = 0.85;
   }, []);
 
   const placeNewAttackTarget = useCallback(() => {
@@ -204,34 +284,72 @@ export const MinigameCanvasModal: React.FC<MinigameCanvasModalProps> = ({
     simRef.current.targetY = corners[idx].y;
   }, []);
 
+  const finishRun = useCallback((reason?: string) => {
+    if (phaseRef.current === 'finished') return;
+    phaseRef.current = 'finished';
+    setPhase('finished');
+    setHudScore(simRef.current.score);
+    if (reason) setFailReason(reason);
+    sfx.whistle();
+    onCompleteRef.current(simRef.current.score);
+  }, []);
+
+  /**
+   * Triggers sudden-death loss on first mistake (brief impact delay so the player sees why they lost).
+   */
+  const triggerSuddenDeath = useCallback(
+    (reason: string, fxX: number, fxY: number) => {
+      const s = simRef.current;
+      if (s.pendingGameOver) return;
+      s.pendingGameOver = true;
+      s.pendingGameOverTimer = 0.36;
+      s.pendingFailReason = reason;
+      s.streak = 0;
+      s.shake = 0.34;
+      s.hitstop = 0.06;
+      spawnBurst(fxX, fxY, '#FCA5A5', 22);
+      showFeedback(reason, '#FCA5A5');
+      sfx.miss();
+    },
+    [showFeedback, spawnBurst]
+  );
+
   const resetSim = useCallback(() => {
     const s = simRef.current;
     s.score = 0;
-    s.timeLeft = GAME_DURATION;
-    s.lives = 3;
+    s.timeLeft = ATTACK_DURATION;
     s.streak = 0;
     s.elapsed = 0;
+    s.scrollY = 0;
+    s.ballSpin = 0;
     s.shake = 0;
     s.hitstop = 0;
+    s.pendingGameOver = false;
+    s.pendingGameOverTimer = 0;
+    s.pendingFailReason = '';
     s.feedbackText = '';
     s.feedbackTimer = 0;
     s.particles.forEach((p) => (p.active = false));
 
     s.playerLane = 1;
     s.playerX = CANVAS_W / 2;
-    s.invuln = 0;
     s.defenders = [];
-    s.spawnTimer = 1.05;
+    s.spawnTimer = 0.9;
 
     s.keeperX = CANVAS_W / 2;
     s.keeperDir = 1;
+    s.keeperDive = 0;
+    s.keeperDiveTimer = 0;
+    s.netRipple = 0;
     s.barPos = 0.15;
     s.barDir = 1;
     s.shotAnim.active = false;
+    s.kickerKickTimer = 0;
     placeNewAttackTarget();
 
     s.attackers = [];
     s.laneFlash = [0, 0, 0];
+    s.laneSlide = [0, 0, 0];
 
     s.passNodes = [];
     s.ballX = CANVAS_W / 2;
@@ -239,17 +357,18 @@ export const MinigameCanvasModal: React.FC<MinigameCanvasModalProps> = ({
     s.passTrail.active = false;
     s.nextNodeId = 1;
 
-    s.shotZone = -1;
-    s.shotTelegraphTimer = 0;
-    s.shotTelegraphMax = 1.45;
-    s.shotCooldown = 0.85;
+    s.activeShots = [];
+    s.nextShotId = 1;
+    s.shotCooldown = 0.55;
+    s.savesCount = 0;
     s.diveZone = -1;
     s.diveTimer = 0;
+    s.diveSuccess = true;
 
     setHudScore(0);
-    setHudTime(GAME_DURATION);
-    setHudLives(3);
+    setHudTime(ATTACK_DURATION);
     setHudStreak(0);
+    setFailReason(null);
   }, [placeNewAttackTarget]);
 
   const startRun = useCallback(() => {
@@ -259,53 +378,50 @@ export const MinigameCanvasModal: React.FC<MinigameCanvasModalProps> = ({
     setRunId((r) => r + 1);
   }, [resetSim]);
 
-  const finishRun = useCallback(() => {
-    if (phaseRef.current === 'finished') return;
-    phaseRef.current = 'finished';
-    setPhase('finished');
-    setHudScore(simRef.current.score);
-    sfx.whistle();
-    onCompleteRef.current(simRef.current.score);
-  }, []);
-
-  // Unified action handlers for all 5 games
-  const handleLaneAction = useCallback(
-    (laneIdx: number) => {
+  // Step-by-step movement for Regate (-1 left, +1 right ONLY — never direct lane jump)
+  const stepRegateLane = useCallback(
+    (delta: -1 | 1) => {
       const s = simRef.current;
-      if (phaseRef.current !== 'playing') return;
-
-      if (type === 'regate') {
-        s.playerLane = Math.max(0, Math.min(2, laneIdx));
+      if (phaseRef.current !== 'playing' || type !== 'regate' || s.pendingGameOver) return;
+      const nextLane = Math.max(0, Math.min(2, s.playerLane + delta));
+      if (nextLane !== s.playerLane) {
+        s.playerLane = nextLane;
         sfx.uiClick();
-      } else if (type === 'defensa') {
-        s.laneFlash[laneIdx] = 0.22;
-        const zoneTop = 250;
-        const zoneBottom = 335;
-        const target = s.attackers.find(
-          (a) => !a.resolved && a.lane === laneIdx && a.y >= zoneTop - 16 && a.y <= zoneBottom + 16
-        );
-        const laneCenters = [107, 320, 533];
-        const laneX = laneCenters[laneIdx];
-        if (target) {
-          target.resolved = true;
-          s.streak += 1;
-          const pts = 45 + Math.min(5, s.streak) * 15;
-          s.score += pts;
-          s.hitstop = 0.04;
-          spawnBurst(laneX, target.y, '#86EFAC', 16);
-          showFeedback(`¡ROBO LIMPIO! +${pts}`, '#86EFAC');
-          sfx.score();
-        } else {
-          s.streak = 0;
-          s.lives = Math.max(0, s.lives - 1);
-          s.shake = 0.25;
-          spawnBurst(laneX, 290, '#FCA5A5', 12);
-          showFeedback('FALTA / A DESTIEMPO', '#FCA5A5');
-          sfx.miss();
-        }
       }
     },
-    [showFeedback, spawnBurst, type]
+    [type]
+  );
+
+  // Defense tackle action per lane
+  const handleDefenseLane = useCallback(
+    (laneIdx: number) => {
+      const s = simRef.current;
+      if (phaseRef.current !== 'playing' || type !== 'defensa' || s.pendingGameOver) return;
+
+      s.laneFlash[laneIdx] = 0.24;
+      s.laneSlide[laneIdx] = 0.28;
+      const zoneTop = 248;
+      const zoneBottom = 338;
+      const target = s.attackers.find(
+        (a) => !a.resolved && a.lane === laneIdx && a.y >= zoneTop - 18 && a.y <= zoneBottom + 18
+      );
+      const laneCenters = [107, 320, 533];
+      const laneX = laneCenters[laneIdx];
+
+      if (target) {
+        target.resolved = true;
+        s.streak += 1;
+        const pts = 45 + Math.min(5, s.streak) * 15;
+        s.score += pts;
+        s.hitstop = 0.04;
+        spawnBurst(laneX, target.y, '#86EFAC', 18);
+        showFeedback(`¡ROBO LIMPIO! +${pts}`, '#86EFAC');
+        sfx.score();
+      } else {
+        triggerSuddenDeath('ENTRADA A DESTIEMPO', laneX, 290);
+      }
+    },
+    [showFeedback, spawnBurst, triggerSuddenDeath, type]
   );
 
   const handleAttackShoot = useCallback(() => {
@@ -323,13 +439,17 @@ export const MinigameCanvasModal: React.FC<MinigameCanvasModalProps> = ({
       isGoal = true;
     }
 
+    s.kickerKickTimer = 0.25;
+    s.keeperDive = s.targetX < s.keeperX ? -1 : 1;
+    s.keeperDiveTimer = 0.35;
+
     s.shotAnim = {
       active: true,
       t: 0,
       sx: CANVAS_W / 2,
-      sy: 332,
+      sy: 325,
       tx: isGoal ? s.targetX : keeperBlocks ? s.keeperX : s.targetX + (s.targetX < 320 ? -55 : 55),
-      ty: isGoal ? s.targetY : keeperBlocks ? 195 : 70,
+      ty: isGoal ? s.targetY : keeperBlocks ? 195 : 68,
       goal: isGoal,
     };
 
@@ -340,8 +460,9 @@ export const MinigameCanvasModal: React.FC<MinigameCanvasModalProps> = ({
       const mult = Math.min(5, s.streak);
       const pts = 60 * mult;
       s.score += pts;
+      s.netRipple = 0.7;
       s.hitstop = 0.045;
-      spawnBurst(s.targetX, s.targetY, '#FDE047', 22);
+      spawnBurst(s.targetX, s.targetY, '#FDE047', 24);
       showFeedback(`¡GOLAZO! x${mult} (+${pts})`, '#FDE047');
       sfx.goalFanfare();
     } else {
@@ -355,37 +476,48 @@ export const MinigameCanvasModal: React.FC<MinigameCanvasModalProps> = ({
   const handleKeeperZone = useCallback(
     (zoneIdx: number) => {
       const s = simRef.current;
-      if (phaseRef.current !== 'playing' || type !== 'porteria') return;
-      s.diveZone = zoneIdx;
-      s.diveTimer = 0.28;
+      if (phaseRef.current !== 'playing' || type !== 'porteria' || s.pendingGameOver) return;
 
       const col = zoneIdx % 3;
       const row = Math.floor(zoneIdx / 3);
       const zx = 170 + col * 150;
       const zy = 135 + row * 110;
 
-      if (s.shotZone === zoneIdx) {
+      // Find an active shot in this zone (prefer the most urgent one)
+      let hitIndex = -1;
+      let lowestTimer = Infinity;
+      for (let i = 0; i < s.activeShots.length; i++) {
+        const sh = s.activeShots[i];
+        if (sh.zone === zoneIdx && sh.timer < lowestTimer) {
+          lowestTimer = sh.timer;
+          hitIndex = i;
+        }
+      }
+
+      s.diveZone = zoneIdx;
+      s.diveTimer = 0.28;
+
+      if (hitIndex >= 0) {
+        s.activeShots.splice(hitIndex, 1);
+        s.savesCount += 1;
         s.streak += 1;
+        s.diveSuccess = true;
         const pts = 55 + Math.min(5, s.streak) * 15;
         s.score += pts;
-        s.shotZone = -1;
-        s.shotCooldown = Math.max(0.32, 0.72 - s.elapsed * 0.012);
-        s.hitstop = 0.04;
+        s.hitstop = 0.035;
         spawnBurst(zx, zy, '#86EFAC', 18);
         showFeedback(`¡PARADÓN! +${pts}`, '#86EFAC');
         sfx.save();
-      } else if (s.shotZone !== -1) {
-        s.streak = 0;
-        s.lives = Math.max(0, s.lives - 1);
-        s.shotZone = -1;
-        s.shotCooldown = 0.65;
-        s.shake = 0.25;
-        spawnBurst(zx, zy, '#FCA5A5', 14);
-        showFeedback('ZONA EQUIVOCADA', '#FCA5A5');
-        sfx.miss();
+        // If no balls left on screen, keep pace snappy
+        if (s.activeShots.length === 0) {
+          s.shotCooldown = Math.min(s.shotCooldown, Math.max(0.18, 0.55 - s.savesCount * 0.015));
+        }
+      } else {
+        s.diveSuccess = false;
+        triggerSuddenDeath('¡TE TIRASTE SIN BALÓN!', zx, zy);
       }
     },
-    [showFeedback, spawnBurst, type]
+    [showFeedback, spawnBurst, triggerSuddenDeath, type]
   );
 
   const handleCanvasPointerDown = useCallback(
@@ -394,16 +526,22 @@ export const MinigameCanvasModal: React.FC<MinigameCanvasModalProps> = ({
         startRun();
         return;
       }
-      if (phaseRef.current !== 'playing') return;
+      if (phaseRef.current !== 'playing' || simRef.current.pendingGameOver) return;
       const canvas = canvasRef.current;
       if (!canvas) return;
       const rect = canvas.getBoundingClientRect();
       const x = ((e.clientX - rect.left) / rect.width) * CANVAS_W;
       const y = ((e.clientY - rect.top) / rect.height) * CANVAS_H;
 
-      if (type === 'regate' || type === 'defensa') {
+      // IMPORTANT: Regate intentionally does NOT jump to a clicked lane!
+      // Users use the explicit Left / Right arrow buttons or keyboard arrows so they move 1 lane at a time.
+      if (type === 'regate') {
+        return;
+      }
+
+      if (type === 'defensa') {
         const lane = x < CANVAS_W / 3 ? 0 : x < (CANVAS_W * 2) / 3 ? 1 : 2;
-        handleLaneAction(lane);
+        handleDefenseLane(lane);
       } else if (type === 'ataque') {
         handleAttackShoot();
       } else if (type === 'pases') {
@@ -411,7 +549,7 @@ export const MinigameCanvasModal: React.FC<MinigameCanvasModalProps> = ({
         for (let i = s.passNodes.length - 1; i >= 0; i--) {
           const n = s.passNodes[i];
           const dist = Math.hypot(x - n.x, y - n.y);
-          if (dist <= n.radius + 14) {
+          if (dist <= n.radius + 16) {
             if (!n.isEnemy) {
               s.streak += 1;
               const mult = Math.min(5, s.streak);
@@ -420,23 +558,18 @@ export const MinigameCanvasModal: React.FC<MinigameCanvasModalProps> = ({
               s.passTrail = { active: true, sx: s.ballX, sy: s.ballY, tx: n.x, ty: n.y, t: 0 };
               s.ballX = n.x;
               s.ballY = n.y;
-              spawnBurst(n.x, n.y, '#86EFAC', 14);
+              spawnBurst(n.x, n.y, '#86EFAC', 16);
               showFeedback(`¡TIKI-TAKA! x${mult} (+${pts})`, '#86EFAC');
               sfx.score();
+              s.passNodes.splice(i, 1);
             } else {
-              s.streak = 0;
-              s.lives = Math.max(0, s.lives - 1);
-              s.shake = 0.25;
-              spawnBurst(n.x, n.y, '#FCA5A5', 14);
-              showFeedback('¡INTERCEPTADO POR RIVAL!', '#FCA5A5');
-              sfx.miss();
+              s.passNodes.splice(i, 1);
+              triggerSuddenDeath('¡INTERCEPTADO POR RIVAL!', n.x, n.y);
             }
-            s.passNodes.splice(i, 1);
             return;
           }
         }
       } else if (type === 'porteria') {
-        // 6 goal zones: x in [95..545], y in [80..300]
         if (x >= 80 && x <= 560 && y >= 70 && y <= 315) {
           const col = Math.min(2, Math.max(0, Math.floor((x - 95) / 150)));
           const row = y < 190 ? 0 : 1;
@@ -444,7 +577,16 @@ export const MinigameCanvasModal: React.FC<MinigameCanvasModalProps> = ({
         }
       }
     },
-    [handleAttackShoot, handleKeeperZone, handleLaneAction, showFeedback, spawnBurst, startRun, type]
+    [
+      handleAttackShoot,
+      handleDefenseLane,
+      handleKeeperZone,
+      showFeedback,
+      spawnBurst,
+      startRun,
+      triggerSuddenDeath,
+      type,
+    ]
   );
 
   // Keyboard listeners
@@ -460,15 +602,15 @@ export const MinigameCanvasModal: React.FC<MinigameCanvasModalProps> = ({
         startRun();
         return;
       }
-      if (phaseRef.current !== 'playing') return;
+      if (phaseRef.current !== 'playing' || simRef.current.pendingGameOver) return;
 
       if (type === 'regate') {
         if (e.key === 'ArrowLeft' || e.key.toLowerCase() === 'a') {
           e.preventDefault();
-          handleLaneAction(simRef.current.playerLane - 1);
+          stepRegateLane(-1);
         } else if (e.key === 'ArrowRight' || e.key.toLowerCase() === 'd') {
           e.preventDefault();
-          handleLaneAction(simRef.current.playerLane + 1);
+          stepRegateLane(1);
         }
       } else if (type === 'ataque') {
         if (e.key === ' ' || e.key === 'Enter') {
@@ -476,9 +618,9 @@ export const MinigameCanvasModal: React.FC<MinigameCanvasModalProps> = ({
           handleAttackShoot();
         }
       } else if (type === 'defensa') {
-        if (e.key === '1' || e.key === 'ArrowLeft') handleLaneAction(0);
-        else if (e.key === '2' || e.key === 'ArrowDown') handleLaneAction(1);
-        else if (e.key === '3' || e.key === 'ArrowRight') handleLaneAction(2);
+        if (e.key === '1' || e.key === 'ArrowLeft') handleDefenseLane(0);
+        else if (e.key === '2' || e.key === 'ArrowDown') handleDefenseLane(1);
+        else if (e.key === '3' || e.key === 'ArrowRight') handleDefenseLane(2);
       } else if (type === 'porteria') {
         const idx = ['1', '2', '3', '4', '5', '6'].indexOf(e.key);
         if (idx >= 0) handleKeeperZone(idx);
@@ -487,9 +629,9 @@ export const MinigameCanvasModal: React.FC<MinigameCanvasModalProps> = ({
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleAttackShoot, handleKeeperZone, handleLaneAction, startRun, type]);
+  }, [handleAttackShoot, handleDefenseLane, handleKeeperZone, startRun, stepRegateLane, type]);
 
-  // Main 60 FPS Simulation & Canvas Render Loop
+  // Main 60 FPS Simulation & 16-bit Canvas Render Loop
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -500,7 +642,6 @@ export const MinigameCanvasModal: React.FC<MinigameCanvasModalProps> = ({
     let lastTs = performance.now();
     let prevHudScore = -1;
     let prevHudTime = -1;
-    let prevHudLives = -1;
     let prevHudStreak = -1;
 
     const tick = (now: number) => {
@@ -509,76 +650,94 @@ export const MinigameCanvasModal: React.FC<MinigameCanvasModalProps> = ({
       const dt = Math.min(rawDt, 0.05);
       const s = simRef.current;
 
-      // Update simulation when playing
       if (phaseRef.current === 'playing') {
         if (s.shake > 0) s.shake = Math.max(0, s.shake - dt * 1.6);
         if (s.feedbackTimer > 0) s.feedbackTimer = Math.max(0, s.feedbackTimer - dt);
 
-        if (s.hitstop > 0) {
+        // Update particles even during hitstop/game-over delay
+        for (const p of s.particles) {
+          if (!p.active) continue;
+          p.x += p.vx * dt;
+          p.y += p.vy * dt;
+          p.life -= dt;
+          if (p.life <= 0) p.active = false;
+        }
+
+        if (s.pendingGameOver) {
+          s.pendingGameOverTimer -= dt;
+          if (s.pendingGameOverTimer <= 0) {
+            finishRun(s.pendingFailReason);
+          }
+        } else if (s.hitstop > 0) {
           s.hitstop = Math.max(0, s.hitstop - dt);
         } else {
           s.elapsed += dt;
-          s.timeLeft = Math.max(0, s.timeLeft - dt);
-
-          // Update particles
-          for (const p of s.particles) {
-            if (!p.active) continue;
-            p.x += p.vx * dt;
-            p.y += p.vy * dt;
-            p.life -= dt;
-            if (p.life <= 0) p.active = false;
+          s.ballSpin += dt * 9;
+          if (isTimedMode) {
+            s.timeLeft = Math.max(0, s.timeLeft - dt);
           }
 
-          // Game-specific physics
           if (type === 'regate') {
             const laneCenters = [107, 320, 533];
             const targetX = laneCenters[s.playerLane];
-            s.playerX += (targetX - s.playerX) * Math.min(1, dt * 16);
-            if (s.invuln > 0) s.invuln = Math.max(0, s.invuln - dt);
+            s.playerX += (targetX - s.playerX) * Math.min(1, dt * 15);
+            const scrollSpeed = 175 + s.elapsed * 7.5;
+            s.scrollY = (s.scrollY + scrollSpeed * dt) % 72;
 
             s.spawnTimer -= dt;
             if (s.spawnTimer <= 0) {
               const lane = Math.floor(Math.random() * 3);
-              const baseSpeed = 165 + s.elapsed * 7.5;
-              s.defenders.push({ lane, y: -24, speed: baseSpeed, passed: false });
-              // Occasionally spawn a second defender in another lane after 10s
-              if (s.elapsed > 10 && Math.random() < 0.38) {
+              const baseSpeed = 165 + Math.min(260, s.elapsed * 8.2);
+              const mkDef = (ln: number) => ({
+                lane: ln,
+                y: -36,
+                speed: baseSpeed,
+                passed: false,
+                skin: RIVAL_SKIN_COLORS[Math.floor(Math.random() * RIVAL_SKIN_COLORS.length)],
+                hair: RIVAL_HAIR_COLORS[Math.floor(Math.random() * RIVAL_HAIR_COLORS.length)],
+                phaseOffset: Math.random() * Math.PI * 2,
+              });
+              s.defenders.push(mkDef(lane));
+              // Increasing chance of two-lane wall (always leaves 1 open lane)
+              const doubleChance = Math.min(0.62, 0.22 + s.elapsed * 0.014);
+              if (s.elapsed > 5 && Math.random() < doubleChance) {
                 const lane2 = (lane + 1 + Math.floor(Math.random() * 2)) % 3;
-                s.defenders.push({ lane: lane2, y: -24, speed: baseSpeed, passed: false });
+                s.defenders.push(mkDef(lane2));
               }
-              s.spawnTimer = Math.max(0.45, 1.05 - s.elapsed * 0.019);
+              s.spawnTimer = Math.max(0.42, 1.02 - s.elapsed * 0.017);
             }
 
             for (const d of s.defenders) {
               d.y += d.speed * dt;
               const dx = Math.abs(laneCenters[d.lane] - s.playerX);
-              if (!d.passed && d.y > 305 && d.y < 355 && dx < 38 && s.invuln <= 0) {
+              if (!d.passed && d.y > 300 && d.y < 352 && dx < 36) {
                 d.passed = true;
-                s.lives = Math.max(0, s.lives - 1);
-                s.streak = 0;
-                s.invuln = 1.0;
-                s.shake = 0.28;
-                s.hitstop = 0.05;
-                spawnBurst(s.playerX, 325, '#FCA5A5', 18);
-                showFeedback('¡ENTRADA RIVAL!', '#FCA5A5');
-                sfx.miss();
+                triggerSuddenDeath('¡ENTRADA RIVAL!', s.playerX, 322);
+                break;
               } else if (!d.passed && d.y >= 360) {
                 d.passed = true;
                 s.streak += 1;
-                const pts = 25 + Math.min(4, Math.floor(s.streak / 3)) * 10;
+                const pts = 25 + Math.min(5, Math.floor(s.streak / 3)) * 10;
                 s.score += pts;
                 sfx.score();
               }
             }
-            s.defenders = s.defenders.filter((d) => d.y < CANVAS_H + 40);
+            s.defenders = s.defenders.filter((d) => d.y < CANVAS_H + 55);
           } else if (type === 'ataque') {
+            if (s.netRipple > 0) s.netRipple = Math.max(0, s.netRipple - dt * 1.4);
+            if (s.kickerKickTimer > 0) s.kickerKickTimer = Math.max(0, s.kickerKickTimer - dt);
+            if (s.keeperDiveTimer > 0) {
+              s.keeperDiveTimer = Math.max(0, s.keeperDiveTimer - dt);
+              if (s.keeperDiveTimer <= 0) s.keeperDive = 0;
+            }
+
             const keeperSpeed = 135 + s.elapsed * 4.5;
             s.keeperX += s.keeperDir * keeperSpeed * dt;
-            if (s.keeperX > 450) {
-              s.keeperX = 450;
+            if (s.keeperX > 445) {
+              s.keeperX = 445;
               s.keeperDir = -1;
-            } else if (s.keeperX < 190) {
-              s.keeperX = 190;
+            } else if (s.keeperX < 195) {
+              s.keeperX = 195;
               s.keeperDir = 1;
             }
 
@@ -605,29 +764,37 @@ export const MinigameCanvasModal: React.FC<MinigameCanvasModalProps> = ({
               Math.max(0, s.laneFlash[1] - dt),
               Math.max(0, s.laneFlash[2] - dt),
             ];
+            s.laneSlide = [
+              Math.max(0, s.laneSlide[0] - dt),
+              Math.max(0, s.laneSlide[1] - dt),
+              Math.max(0, s.laneSlide[2] - dt),
+            ];
+
             s.spawnTimer -= dt;
             if (s.spawnTimer <= 0) {
               const lane = Math.floor(Math.random() * 3);
               s.attackers.push({
                 lane,
-                y: -20,
-                speed: 125 + s.elapsed * 5.2,
+                y: -30,
+                speed: 125 + Math.min(230, s.elapsed * 5.8),
                 resolved: false,
+                skin: RIVAL_SKIN_COLORS[Math.floor(Math.random() * RIVAL_SKIN_COLORS.length)],
+                hair: RIVAL_HAIR_COLORS[Math.floor(Math.random() * RIVAL_HAIR_COLORS.length)],
+                phaseOffset: Math.random() * Math.PI * 2,
               });
-              s.spawnTimer = Math.max(0.58, 1.35 - s.elapsed * 0.022);
+              s.spawnTimer = Math.max(0.46, 1.32 - s.elapsed * 0.022);
             }
+
+            const laneCenters = [107, 320, 533];
             for (const a of s.attackers) {
               a.y += a.speed * dt;
               if (!a.resolved && a.y > 352) {
                 a.resolved = true;
-                s.streak = 0;
-                s.lives = Math.max(0, s.lives - 1);
-                s.shake = 0.22;
-                showFeedback('¡TE REGATEARON!', '#FCA5A5');
-                sfx.miss();
+                triggerSuddenDeath('¡TE REGATEARON!', laneCenters[a.lane], 345);
+                break;
               }
             }
-            s.attackers = s.attackers.filter((a) => !a.resolved && a.y < CANVAS_H + 30);
+            s.attackers = s.attackers.filter((a) => !a.resolved && a.y < CANVAS_H + 40);
           } else if (type === 'pases') {
             if (s.passTrail.active) {
               s.passTrail.t += dt * 4.5;
@@ -635,58 +802,94 @@ export const MinigameCanvasModal: React.FC<MinigameCanvasModalProps> = ({
             }
             s.spawnTimer -= dt;
             if (s.spawnTimer <= 0 && s.passNodes.length < 5) {
-              const isEnemy = s.passNodes.some((n) => !n.isEnemy) && Math.random() < 0.26;
-              const x = 90 + Math.random() * (CANVAS_W - 180);
-              const y = 75 + Math.random() * (CANVAS_H - 150);
-              const maxT = Math.max(1.35, 2.5 - s.elapsed * 0.032);
+              const isEnemy = s.passNodes.some((n) => !n.isEnemy) && Math.random() < 0.28;
+              // Try to keep some separation between nodes
+              let nx = 95 + Math.random() * (CANVAS_W - 190);
+              let ny = 75 + Math.random() * (CANVAS_H - 150);
+              for (let tries = 0; tries < 6; tries++) {
+                const tooClose = s.passNodes.some((o) => Math.hypot(o.x - nx, o.y - ny) < 76);
+                if (!tooClose) break;
+                nx = 95 + Math.random() * (CANVAS_W - 190);
+                ny = 75 + Math.random() * (CANVAS_H - 150);
+              }
+              const maxT = Math.max(1.05, 2.45 - s.elapsed * 0.036);
               s.passNodes.push({
                 id: s.nextNodeId++,
-                x,
-                y,
+                x: nx,
+                y: ny,
                 isEnemy,
-                radius: 24,
+                radius: 26,
                 timer: maxT,
                 maxTimer: maxT,
+                phaseOffset: Math.random() * Math.PI * 2,
               });
-              s.spawnTimer = Math.max(0.42, 0.95 - s.elapsed * 0.015);
+              s.spawnTimer = Math.max(0.36, 0.92 - s.elapsed * 0.015);
             }
+
             for (let i = s.passNodes.length - 1; i >= 0; i--) {
               const n = s.passNodes[i];
               n.timer -= dt;
               if (n.timer <= 0) {
-                if (!n.isEnemy) {
-                  s.streak = 0;
-                }
                 s.passNodes.splice(i, 1);
+                if (!n.isEnemy) {
+                  triggerSuddenDeath('¡PASE PERDIDO!', n.x, n.y);
+                  break;
+                }
               }
             }
           } else if (type === 'porteria') {
             if (s.diveTimer > 0) s.diveTimer = Math.max(0, s.diveTimer - dt);
-            if (s.shotZone === -1) {
-              s.shotCooldown -= dt;
-              if (s.shotCooldown <= 0) {
-                s.shotZone = Math.floor(Math.random() * 6);
-                s.shotTelegraphMax = Math.max(0.62, 1.48 - s.elapsed * 0.026);
-                s.shotTelegraphTimer = s.shotTelegraphMax;
+
+            // Progressive difficulty: shorter circles & up to 2-3 simultaneous balls
+            const maxConcurrent =
+              s.savesCount >= 14 || s.elapsed >= 24
+                ? 3
+                : s.savesCount >= 5 || s.elapsed >= 9
+                ? 2
+                : 1;
+
+            s.shotCooldown -= dt;
+            if (s.shotCooldown <= 0 && s.activeShots.length < maxConcurrent) {
+              const usedZones = new Set(s.activeShots.map((sh) => sh.zone));
+              const freeZones = [0, 1, 2, 3, 4, 5].filter((z) => !usedZones.has(z));
+              if (freeZones.length > 0) {
+                const chosen = freeZones[Math.floor(Math.random() * freeZones.length)];
+                // Circle shrinks faster and faster as saves & time grow
+                const circleDuration = Math.max(
+                  0.52,
+                  1.42 - s.savesCount * 0.038 - s.elapsed * 0.012
+                );
+                s.activeShots.push({
+                  id: s.nextShotId++,
+                  zone: chosen,
+                  timer: circleDuration,
+                  maxTimer: circleDuration,
+                  spinOffset: Math.random() * Math.PI * 2,
+                });
                 sfx.kick();
               }
-            } else {
-              s.shotTelegraphTimer -= dt;
-              if (s.shotTelegraphTimer <= 0) {
-                s.shotZone = -1;
-                s.streak = 0;
-                s.lives = Math.max(0, s.lives - 1);
-                s.shotCooldown = 0.6;
-                s.shake = 0.28;
-                showFeedback('¡GOL EN CONTRA!', '#FCA5A5');
-                sfx.miss();
+              // Cooldown between spawning new balls also accelerates
+              s.shotCooldown = Math.max(0.28, 0.88 - s.savesCount * 0.025 - s.elapsed * 0.008);
+            }
+
+            for (let i = s.activeShots.length - 1; i >= 0; i--) {
+              const sh = s.activeShots[i];
+              sh.timer -= dt;
+              if (sh.timer <= 0) {
+                const col = sh.zone % 3;
+                const row = Math.floor(sh.zone / 3);
+                const cx = 95 + col * 150 + 75;
+                const cy = 80 + row * 110 + 55;
+                s.activeShots.splice(i, 1);
+                triggerSuddenDeath('¡GOL EN CONTRA!', cx, cy);
+                break;
               }
             }
           }
 
-          // Check end conditions
-          if (s.timeLeft <= 0 || (type !== 'ataque' && s.lives <= 0)) {
-            finishRun();
+          // Check timed end condition (only Ataque)
+          if (isTimedMode && s.timeLeft <= 0) {
+            finishRun('Tiempo agotado');
           }
 
           // Throttled integer HUD updates
@@ -695,13 +898,9 @@ export const MinigameCanvasModal: React.FC<MinigameCanvasModalProps> = ({
             prevHudScore = s.score;
             setHudScore(s.score);
           }
-          if (intTime !== prevHudTime) {
+          if (isTimedMode && intTime !== prevHudTime) {
             prevHudTime = intTime;
             setHudTime(intTime);
-          }
-          if (s.lives !== prevHudLives) {
-            prevHudLives = s.lives;
-            setHudLives(s.lives);
           }
           if (s.streak !== prevHudStreak) {
             prevHudStreak = s.streak;
@@ -710,25 +909,38 @@ export const MinigameCanvasModal: React.FC<MinigameCanvasModalProps> = ({
         }
       }
 
-      // === RENDER 2D CANVAS ===
+      // === RENDER 16-BIT 2D CANVAS ===
       ctx.save();
       if (s.shake > 0) {
         const mag = s.shake * 14;
         ctx.translate((Math.random() * 2 - 1) * mag, (Math.random() * 2 - 1) * mag);
       }
 
-      // Grass stripes base
+      // Scrolling mowed grass stripes (Regate scrolls for speed feel, others static)
       const stripeH = 36;
-      for (let y = 0; y < CANVAS_H; y += stripeH) {
-        ctx.fillStyle = (Math.floor(y / stripeH) % 2 === 0) ? '#1B6E3A' : '#176233';
-        ctx.fillRect(0, y, CANVAS_W, stripeH);
+      const offsetY = type === 'regate' ? s.scrollY : 0;
+      for (let y = -stripeH * 2; y < CANVAS_H + stripeH; y += stripeH) {
+        const drawY = y + offsetY;
+        const stripeIdx = Math.floor((y + stripeH * 2) / stripeH);
+        ctx.fillStyle = stripeIdx % 2 === 0 ? '#1B6E3A' : '#166132';
+        ctx.fillRect(0, drawY, CANVAS_W, stripeH + 1);
       }
 
       if (type === 'regate') {
-        // 3 vertical lanes
-        ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+        // Pitch outer sidelines & animated dashed lane dividers
+        ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(14, 0);
+        ctx.lineTo(14, CANVAS_H);
+        ctx.moveTo(CANVAS_W - 14, 0);
+        ctx.lineTo(CANVAS_W - 14, CANVAS_H);
+        ctx.stroke();
+
+        ctx.strokeStyle = 'rgba(255,255,255,0.32)';
         ctx.lineWidth = 2;
-        ctx.setLineDash([10, 10]);
+        ctx.setLineDash([14, 14]);
+        ctx.lineDashOffset = -s.scrollY;
         ctx.beginPath();
         ctx.moveTo(CANVAS_W / 3, 0);
         ctx.lineTo(CANVAS_W / 3, CANVAS_H);
@@ -737,91 +949,116 @@ export const MinigameCanvasModal: React.FC<MinigameCanvasModalProps> = ({
         ctx.stroke();
         ctx.setLineDash([]);
 
-        // Defenders
+        // Highlight active lane subtly
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.06)';
+        ctx.fillRect(s.playerLane * (CANVAS_W / 3), 0, CANVAS_W / 3, CANVAS_H);
+
+        // Opposing defenders running towards player
         const laneCenters = [107, 320, 533];
         for (const d of s.defenders) {
           const x = laneCenters[d.lane];
-          ctx.fillStyle = '#B91C1C';
-          ctx.fillRect(x - 16, d.y - 16, 32, 32);
-          ctx.fillStyle = '#FEE2E2';
-          ctx.fillRect(x - 10, d.y - 10, 20, 8);
-          ctx.fillStyle = '#14201A';
-          ctx.fillRect(x - 16, d.y + 12, 32, 5);
+          const nearPlayer = d.y > 270 && d.y < 345 && Math.abs(x - s.playerX) < 55;
+          drawRunnerPlayer(ctx, {
+            x,
+            y: d.y,
+            primaryColor: '#DC2626',
+            secondaryColor: '#FFFFFF',
+            shortsColor: '#111827',
+            skinColor: d.skin,
+            hairColor: d.hair,
+            facing: 'down',
+            animPhase: s.elapsed * 13 + d.phaseOffset,
+            scale: 1.05,
+            sliding: nearPlayer,
+          });
         }
 
-        // Player & ball
-        if (s.invuln <= 0 || Math.floor(s.invuln * 16) % 2 === 0) {
-          ctx.fillStyle = clubPrimaryColor;
-          ctx.fillRect(s.playerX - 18, 312, 36, 34);
-          ctx.fillStyle = clubSecondaryColor;
-          ctx.fillRect(s.playerX - 6, 312, 12, 34);
-          ctx.fillStyle = '#FDE2C8';
-          ctx.fillRect(s.playerX - 10, 298, 20, 14);
-          // Soccer ball dribbling ahead
-          ctx.fillStyle = '#FFFFFF';
-          ctx.beginPath();
-          ctx.arc(s.playerX, 286, 8, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.strokeStyle = '#14201A';
-          ctx.lineWidth = 2;
-          ctx.stroke();
-        }
+        // Dribbling soccer ball slightly ahead of player's feet
+        const dribbleOffset = Math.sin(s.elapsed * 14) * 5;
+        drawSoccerBall(ctx, s.playerX + dribbleOffset, 286, 8.5, s.ballSpin);
+
+        // Player sprite running upfield with club kit
+        drawRunnerPlayer(ctx, {
+          x: s.playerX,
+          y: 328,
+          primaryColor: clubPrimaryColor,
+          secondaryColor: clubSecondaryColor,
+          shortsColor: '#0F172A',
+          facing: 'up',
+          animPhase: s.elapsed * 15,
+          scale: 1.12,
+          jerseyNumber: '10',
+        });
       } else if (type === 'ataque') {
-        // Sky strip + stadium wall
-        ctx.fillStyle = '#0F291E';
+        // Stadium stands & sky backdrop
+        ctx.fillStyle = '#0D2419';
         ctx.fillRect(0, 0, CANVAS_W, 82);
-        // Goal frame
-        ctx.fillStyle = 'rgba(255,255,255,0.12)';
-        ctx.fillRect(140, 74, 360, 176);
-        // Goal net grid
-        ctx.strokeStyle = 'rgba(255,255,255,0.25)';
-        ctx.lineWidth = 1;
-        for (let gx = 160; gx < 500; gx += 20) {
-          ctx.beginPath();
-          ctx.moveTo(gx, 74);
-          ctx.lineTo(gx, 250);
-          ctx.stroke();
+        // Crowd pixel dots
+        for (let cx = 12; cx < CANVAS_W; cx += 16) {
+          ctx.fillStyle = (cx / 16) % 3 === 0 ? clubPrimaryColor : (cx / 16) % 2 === 0 ? '#E2E8F0' : '#FDE047';
+          ctx.fillRect(cx, 16 + ((cx * 7) % 28), 6, 6);
         }
-        for (let gy = 94; gy < 250; gy += 20) {
-          ctx.beginPath();
-          ctx.moveTo(140, gy);
-          ctx.lineTo(500, gy);
-          ctx.stroke();
-        }
-        ctx.strokeStyle = '#FFFFFF';
-        ctx.lineWidth = 6;
-        ctx.strokeRect(140, 74, 360, 176);
+        // Advertising boards
+        ctx.fillStyle = '#14532D';
+        ctx.fillRect(0, 62, CANVAS_W, 20);
+        ctx.fillStyle = '#FDE047';
+        ctx.font = '700 10px "JetBrains Mono", monospace';
+        ctx.fillText('GOLCLUB ARENA   ·   ENTRENAMIENTO DE DEFINICIÓN   ·   GOLCLUB ARENA', 36, 76);
 
-        // Target bullseye
+        // Penalty box grass lines
+        ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(75, 250, 490, 125);
+        // Penalty spot
+        ctx.fillStyle = '#FFFFFF';
+        ctx.beginPath();
+        ctx.arc(CANVAS_W / 2, 322, 4, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Goal frame with ripple
+        drawGoalFrame(ctx, 140, 74, 360, 176, s.netRipple);
+
+        // Target bullseye with pulse
+        const pulse = Math.sin(s.elapsed * 8) * 2.5;
+        ctx.fillStyle = 'rgba(250, 204, 21, 0.32)';
+        ctx.beginPath();
+        ctx.arc(s.targetX, s.targetY, 28 + pulse, 0, Math.PI * 2);
+        ctx.fill();
         ctx.fillStyle = '#FACC15';
         ctx.beginPath();
-        ctx.arc(s.targetX, s.targetY, 24, 0, Math.PI * 2);
+        ctx.arc(s.targetX, s.targetY, 21, 0, Math.PI * 2);
         ctx.fill();
         ctx.fillStyle = '#DC2626';
         ctx.beginPath();
-        ctx.arc(s.targetX, s.targetY, 13, 0, Math.PI * 2);
+        ctx.arc(s.targetX, s.targetY, 12, 0, Math.PI * 2);
         ctx.fill();
         ctx.fillStyle = '#FFFFFF';
         ctx.beginPath();
         ctx.arc(s.targetX, s.targetY, 5, 0, Math.PI * 2);
         ctx.fill();
 
-        // Moving Goalkeeper
-        ctx.fillStyle = '#0284C7';
-        ctx.fillRect(s.keeperX - 24, 152, 48, 86);
-        ctx.fillStyle = '#FDE2C8';
-        ctx.fillRect(s.keeperX - 11, 134, 22, 18);
-        ctx.fillStyle = '#FDE047';
-        ctx.fillRect(s.keeperX - 34, 162, 12, 18);
-        ctx.fillRect(s.keeperX + 22, 162, 12, 18);
+        // Articulated Goalkeeper
+        drawGoalkeeperSprite(ctx, s.keeperX, 206, s.keeperDive, s.elapsed * 8);
+
+        // Striker standing just behind penalty spot
+        drawRunnerPlayer(ctx, {
+          x: CANVAS_W / 2 - 34,
+          y: 318 - (s.kickerKickTimer > 0 ? 6 : 0),
+          primaryColor: clubPrimaryColor,
+          secondaryColor: clubSecondaryColor,
+          facing: 'up',
+          animPhase: s.kickerKickTimer > 0 ? 1.4 : s.elapsed * 4,
+          scale: 0.95,
+          jerseyNumber: '9',
+        });
 
         // Precision Power Bar
         const barX = 120;
-        const barY = 348;
+        const barY = 354;
         const barW = 400;
         const barH = 22;
-        ctx.fillStyle = '#14201A';
-        ctx.fillRect(barX - 3, barY - 3, barW + 6, barH + 6);
+        ctx.fillStyle = '#0B1410';
+        ctx.fillRect(barX - 4, barY - 4, barW + 8, barH + 8);
         ctx.fillStyle = '#DC2626';
         ctx.fillRect(barX, barY, barW, barH);
         ctx.fillStyle = '#EAB308';
@@ -833,44 +1070,53 @@ export const MinigameCanvasModal: React.FC<MinigameCanvasModalProps> = ({
         const mx = barX + s.barPos * barW;
         ctx.fillStyle = '#FFFFFF';
         ctx.fillRect(mx - 4, barY - 6, 8, barH + 12);
+        ctx.strokeStyle = '#14201A';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(mx - 4, barY - 6, 8, barH + 12);
 
-        // Ball (resting or flying)
+        // Ball (resting or flying with trail)
         let bx = CANVAS_W / 2;
-        let by = 308;
-        let bRad = 12;
+        let by = 320;
+        let bRad = 11.5;
         if (s.shotAnim.active) {
           const t = s.shotAnim.t;
           bx = s.shotAnim.sx + (s.shotAnim.tx - s.shotAnim.sx) * t;
-          by = s.shotAnim.sy + (s.shotAnim.ty - s.shotAnim.sy) * t - Math.sin(t * Math.PI) * 38;
-          bRad = 12 - t * 4;
+          by = s.shotAnim.sy + (s.shotAnim.ty - s.shotAnim.sy) * t - Math.sin(t * Math.PI) * 44;
+          bRad = 11.5 - t * 4;
+          // Shot vapor trail
+          ctx.strokeStyle = s.shotAnim.goal ? 'rgba(253, 224, 71, 0.7)' : 'rgba(255,255,255,0.45)';
+          ctx.lineWidth = 4;
+          ctx.beginPath();
+          ctx.moveTo(s.shotAnim.sx, s.shotAnim.sy);
+          ctx.quadraticCurveTo(
+            (s.shotAnim.sx + bx) / 2,
+            (s.shotAnim.sy + by) / 2 - 22,
+            bx,
+            by
+          );
+          ctx.stroke();
         }
-        ctx.fillStyle = '#FFFFFF';
-        ctx.beginPath();
-        ctx.arc(bx, by, bRad, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = '#14201A';
-        ctx.lineWidth = 2;
-        ctx.stroke();
+        drawSoccerBall(ctx, bx, by, bRad, s.ballSpin * 1.4, !s.shotAnim.active);
       } else if (type === 'defensa') {
-        // 3 lanes + Tackle Zone band
-        ctx.fillStyle = 'rgba(253, 224, 71, 0.24)';
-        ctx.fillRect(0, 250, CANVAS_W, 85);
+        // Tackle Zone Band
+        ctx.fillStyle = 'rgba(253, 224, 71, 0.2)';
+        ctx.fillRect(0, 248, CANVAS_W, 90);
         ctx.strokeStyle = '#FDE047';
         ctx.lineWidth = 3;
         ctx.beginPath();
-        ctx.moveTo(0, 250);
-        ctx.lineTo(CANVAS_W, 250);
-        ctx.moveTo(0, 335);
-        ctx.lineTo(CANVAS_W, 335);
+        ctx.moveTo(0, 248);
+        ctx.lineTo(CANVAS_W, 248);
+        ctx.moveTo(0, 338);
+        ctx.lineTo(CANVAS_W, 338);
         ctx.stroke();
 
         ctx.fillStyle = '#FEF9C3';
-        ctx.font = '700 13px "JetBrains Mono", monospace';
-        ctx.fillText('ZONA DE ENTRADA (PULSA 1 · 2 · 3 O CLIC)', 14, 242);
+        ctx.font = '700 12px "JetBrains Mono", monospace';
+        ctx.fillText('ZONA DE ENTRADA (CORTA AL RIVAL AQUÍ)', 14, 240);
 
-        ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+        ctx.strokeStyle = 'rgba(255,255,255,0.24)';
         ctx.lineWidth = 2;
-        ctx.setLineDash([8, 8]);
+        ctx.setLineDash([10, 10]);
         ctx.beginPath();
         ctx.moveTo(CANVAS_W / 3, 0);
         ctx.lineTo(CANVAS_W / 3, CANVAS_H);
@@ -883,132 +1129,192 @@ export const MinigameCanvasModal: React.FC<MinigameCanvasModalProps> = ({
         for (let i = 0; i < 3; i++) {
           if (s.laneFlash[i] > 0) {
             ctx.fillStyle = 'rgba(255,255,255,0.22)';
-            ctx.fillRect(i * (CANVAS_W / 3), 250, CANVAS_W / 3, 85);
+            ctx.fillRect(i * (CANVAS_W / 3), 248, CANVAS_W / 3, 90);
           }
-          // Defender waiting in zone
-          ctx.fillStyle = clubPrimaryColor;
-          ctx.fillRect(laneCenters[i] - 18, 282, 36, 32);
-          ctx.fillStyle = '#FFFFFF';
-          ctx.font = '700 14px "JetBrains Mono", monospace';
-          ctx.fillText(`${i + 1}`, laneCenters[i] - 4, 303);
+          // Club defender waiting or sliding in lane
+          drawRunnerPlayer(ctx, {
+            x: laneCenters[i],
+            y: 306,
+            primaryColor: clubPrimaryColor,
+            secondaryColor: clubSecondaryColor,
+            facing: 'up',
+            animPhase: s.elapsed * 4 + i,
+            scale: 1.0,
+            sliding: s.laneSlide[i] > 0,
+            jerseyNumber: `${i + 2}`,
+          });
+          // Key hint pill
+          ctx.fillStyle = 'rgba(11, 20, 16, 0.8)';
+          ctx.fillRect(laneCenters[i] - 13, 344, 26, 18);
+          ctx.fillStyle = '#FDE047';
+          ctx.font = '700 12px "JetBrains Mono", monospace';
+          ctx.textAlign = 'center';
+          ctx.fillText(`${i + 1}`, laneCenters[i], 357);
+          ctx.textAlign = 'left';
         }
 
-        // Incoming opposing attackers
+        // Incoming opposing attackers dribbling ball towards defense
         for (const a of s.attackers) {
           const x = laneCenters[a.lane];
-          ctx.fillStyle = '#DC2626';
-          ctx.fillRect(x - 16, a.y - 16, 32, 32);
-          ctx.fillStyle = '#FFFFFF';
-          ctx.beginPath();
-          ctx.arc(x, a.y + 20, 7, 0, Math.PI * 2);
-          ctx.fill();
+          drawRunnerPlayer(ctx, {
+            x,
+            y: a.y - 6,
+            primaryColor: '#DC2626',
+            secondaryColor: '#FEF08A',
+            shortsColor: '#1E293B',
+            skinColor: a.skin,
+            hairColor: a.hair,
+            facing: 'down',
+            animPhase: s.elapsed * 13 + a.phaseOffset,
+            scale: 1.04,
+          });
+          drawSoccerBall(ctx, x + Math.sin(s.elapsed * 11 + a.phaseOffset) * 4, a.y + 22, 7.5, s.ballSpin);
         }
       } else if (type === 'pases') {
-        // Top-down pitch lines
-        ctx.strokeStyle = 'rgba(255,255,255,0.38)';
-        ctx.lineWidth = 2;
-        ctx.strokeRect(20, 20, CANVAS_W - 40, CANVAS_H - 40);
+        // Crisp top-down midfield markings
+        ctx.strokeStyle = 'rgba(255,255,255,0.42)';
+        ctx.lineWidth = 2.5;
+        ctx.strokeRect(18, 18, CANVAS_W - 36, CANVAS_H - 36);
         ctx.beginPath();
-        ctx.arc(CANVAS_W / 2, CANVAS_H / 2, 54, 0, Math.PI * 2);
+        ctx.arc(CANVAS_W / 2, CANVAS_H / 2, 58, 0, Math.PI * 2);
         ctx.stroke();
         ctx.beginPath();
-        ctx.moveTo(CANVAS_W / 2, 20);
-        ctx.lineTo(CANVAS_W / 2, CANVAS_H - 20);
+        ctx.moveTo(CANVAS_W / 2, 18);
+        ctx.lineTo(CANVAS_W / 2, CANVAS_H - 18);
         ctx.stroke();
+        ctx.fillStyle = 'rgba(255,255,255,0.6)';
+        ctx.beginPath();
+        ctx.arc(CANVAS_W / 2, CANVAS_H / 2, 4, 0, Math.PI * 2);
+        ctx.fill();
 
         // Pass trail
         if (s.passTrail.active) {
           ctx.strokeStyle = '#FEF08A';
-          ctx.lineWidth = 3;
+          ctx.lineWidth = 4;
+          ctx.setLineDash([8, 6]);
           ctx.beginPath();
           ctx.moveTo(s.passTrail.sx, s.passTrail.sy);
           ctx.lineTo(s.passTrail.tx, s.passTrail.ty);
           ctx.stroke();
+          ctx.setLineDash([]);
         }
 
-        // Teammate & Enemy nodes
+        // Teammate & Enemy footballer tokens with countdown ring
         for (const n of s.passNodes) {
           const ratio = Math.max(0, n.timer / n.maxTimer);
-          // Timing ring
-          ctx.strokeStyle = n.isEnemy ? '#FCA5A5' : '#FEF08A';
-          ctx.lineWidth = 4;
-          ctx.beginPath();
-          ctx.arc(n.x, n.y, n.radius + 8, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * ratio);
-          ctx.stroke();
+          const ringColor = n.isEnemy
+            ? '#FCA5A5'
+            : ratio < 0.35
+            ? '#EF4444'
+            : ratio < 0.65
+            ? '#FACC15'
+            : '#86EFAC';
 
-          ctx.fillStyle = n.isEnemy ? '#DC2626' : clubPrimaryColor;
+          // Outer subtle backdrop halo
+          ctx.fillStyle = n.isEnemy ? 'rgba(220, 38, 38, 0.16)' : 'rgba(134, 239, 172, 0.14)';
           ctx.beginPath();
-          ctx.arc(n.x, n.y, n.radius, 0, Math.PI * 2);
+          ctx.arc(n.x, n.y, n.radius + 9, 0, Math.PI * 2);
           ctx.fill();
-          ctx.strokeStyle = '#FFFFFF';
-          ctx.lineWidth = 2;
+
+          // Shrinking arc ring
+          ctx.strokeStyle = ringColor;
+          ctx.lineWidth = 4.5;
+          ctx.beginPath();
+          ctx.arc(n.x, n.y, n.radius + 9, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * ratio);
           ctx.stroke();
 
-          ctx.fillStyle = '#FFFFFF';
-          ctx.font = '700 12px "JetBrains Mono", monospace';
-          ctx.textAlign = 'center';
-          ctx.fillText(n.isEnemy ? 'X' : 'PAS', n.x, n.y + 4);
-          ctx.textAlign = 'left';
+          drawTopDownPlayer(
+            ctx,
+            n.x,
+            n.y,
+            clubPrimaryColor,
+            clubSecondaryColor,
+            n.isEnemy,
+            s.elapsed * 9 + n.phaseOffset
+          );
         }
 
-        // Ball
-        ctx.fillStyle = '#FFFFFF';
-        ctx.beginPath();
-        ctx.arc(s.ballX, s.ballY, 8, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = '#14201A';
-        ctx.lineWidth = 2;
-        ctx.stroke();
+        // Ball with spin
+        drawSoccerBall(ctx, s.ballX, s.ballY, 9, s.ballSpin);
       } else if (type === 'porteria') {
-        // 6-zone goal grid
-        ctx.fillStyle = '#0F291E';
+        // Stadium stands strip
+        ctx.fillStyle = '#0D2419';
         ctx.fillRect(0, 0, CANVAS_W, 80);
-        ctx.fillStyle = 'rgba(255,255,255,0.1)';
-        ctx.fillRect(95, 80, 450, 220);
-        ctx.strokeStyle = '#FFFFFF';
-        ctx.lineWidth = 6;
-        ctx.strokeRect(95, 80, 450, 220);
+        for (let cx = 14; cx < CANVAS_W; cx += 18) {
+          ctx.fillStyle = (cx / 18) % 2 === 0 ? '#94A3B8' : '#FDE047';
+          ctx.fillRect(cx, 14 + ((cx * 5) % 26), 6, 6);
+        }
+        ctx.fillStyle = '#14532D';
+        ctx.fillRect(0, 58, CANVAS_W, 22);
+
+        // Goal Frame (6 zones)
+        drawGoalFrame(ctx, 95, 80, 450, 220, 0);
 
         for (let z = 0; z < 6; z++) {
           const col = z % 3;
           const row = Math.floor(z / 3);
           const zx = 95 + col * 150;
           const zy = 80 + row * 110;
-          ctx.strokeStyle = 'rgba(255,255,255,0.32)';
-          ctx.lineWidth = 2;
+          const cx = zx + 75;
+          const cy = zy + 55;
+
+          ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+          ctx.lineWidth = 1.5;
           ctx.strokeRect(zx, zy, 150, 110);
 
+          // Dive highlight & flying gloves
           if (s.diveTimer > 0 && s.diveZone === z) {
-            ctx.fillStyle = 'rgba(134, 239, 172, 0.35)';
-            ctx.fillRect(zx + 4, zy + 4, 142, 102);
+            ctx.fillStyle = s.diveSuccess
+              ? 'rgba(134, 239, 172, 0.32)'
+              : 'rgba(252, 165, 165, 0.35)';
+            ctx.fillRect(zx + 3, zy + 3, 144, 104);
+            drawKeeperGloves(ctx, cx, cy, s.diveTimer / 0.28);
           }
 
-          // Telegraph indicator
-          if (s.shotZone === z) {
-            const pct = Math.max(0, s.shotTelegraphTimer / s.shotTelegraphMax);
-            ctx.fillStyle = 'rgba(250, 204, 21, 0.25)';
-            ctx.fillRect(zx + 4, zy + 4, 142, 102);
-            const cx = zx + 75;
-            const cy = zy + 55;
-            // Closing ring + incoming soccer ball
-            ctx.strokeStyle = '#FACC15';
-            ctx.lineWidth = 5;
-            ctx.beginPath();
-            ctx.arc(cx, cy, 16 + pct * 30, 0, Math.PI * 2);
-            ctx.stroke();
-            ctx.fillStyle = '#FFFFFF';
-            ctx.beginPath();
-            ctx.arc(cx, cy, 14 + (1 - pct) * 8, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.strokeStyle = '#14201A';
-            ctx.lineWidth = 2;
-            ctx.stroke();
-          }
-
-          ctx.fillStyle = 'rgba(255,255,255,0.75)';
-          ctx.font = '700 15px "JetBrains Mono", monospace';
-          ctx.fillText(`${z + 1}`, zx + 12, zy + 24);
+          // Zone number
+          ctx.fillStyle = 'rgba(255,255,255,0.6)';
+          ctx.font = '700 13px "JetBrains Mono", monospace';
+          ctx.fillText(`${z + 1}`, zx + 10, zy + 22);
         }
+
+        // Draw all active incoming shots (supports multiple simultaneous balls!)
+        for (const sh of s.activeShots) {
+          const col = sh.zone % 3;
+          const row = Math.floor(sh.zone / 3);
+          const cx = 95 + col * 150 + 75;
+          const cy = 80 + row * 110 + 55;
+          const pct = Math.max(0, sh.timer / sh.maxTimer);
+
+          const ringColor = pct < 0.32 ? '#EF4444' : pct < 0.62 ? '#F97316' : '#FACC15';
+          const bgTint = pct < 0.32 ? 'rgba(239, 68, 68, 0.28)' : 'rgba(250, 204, 21, 0.18)';
+
+          ctx.fillStyle = bgTint;
+          ctx.fillRect(95 + col * 150 + 4, 80 + row * 110 + 4, 142, 102);
+
+          // Closing target ring
+          ctx.strokeStyle = ringColor;
+          ctx.lineWidth = 5;
+          ctx.beginPath();
+          ctx.arc(cx, cy, 16 + pct * 32, 0, Math.PI * 2);
+          ctx.stroke();
+
+          // Growing soccer ball flying towards camera
+          const ballR = 11 + (1 - pct) * 11;
+          drawSoccerBall(ctx, cx, cy, ballR, s.ballSpin * 1.4 + sh.spinOffset, false);
+        }
+
+        // Bottom goalkeeper silhouette perspective cue
+        ctx.fillStyle = 'rgba(11, 20, 16, 0.55)';
+        ctx.fillRect(170, 326, 300, 26);
+        ctx.fillStyle = '#D1FAE5';
+        ctx.font = '700 12px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(
+          `BALONES ACTIVOS: ${s.activeShots.length} · PARADAS: ${s.savesCount}`,
+          CANVAS_W / 2,
+          343
+        );
+        ctx.textAlign = 'left';
       }
 
       // Draw pooled particles
@@ -1022,12 +1328,15 @@ export const MinigameCanvasModal: React.FC<MinigameCanvasModalProps> = ({
 
       // Floating action feedback banner
       if (s.feedbackTimer > 0 && s.feedbackText) {
-        ctx.fillStyle = 'rgba(15, 25, 20, 0.78)';
-        ctx.fillRect(CANVAS_W / 2 - 145, 18, 290, 32);
+        ctx.fillStyle = 'rgba(11, 20, 16, 0.86)';
+        ctx.fillRect(CANVAS_W / 2 - 155, 16, 310, 32);
+        ctx.strokeStyle = s.feedbackColor;
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(CANVAS_W / 2 - 155, 16, 310, 32);
         ctx.fillStyle = s.feedbackColor;
-        ctx.font = '700 14px "JetBrains Mono", monospace';
+        ctx.font = '700 13px "JetBrains Mono", monospace';
         ctx.textAlign = 'center';
-        ctx.fillText(s.feedbackText, CANVAS_W / 2, 39);
+        ctx.fillText(s.feedbackText, CANVAS_W / 2, 37);
         ctx.textAlign = 'left';
       }
 
@@ -1037,52 +1346,68 @@ export const MinigameCanvasModal: React.FC<MinigameCanvasModalProps> = ({
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [clubPrimaryColor, clubSecondaryColor, finishRun, placeNewAttackTarget, runId, showFeedback, spawnBurst, type]);
+  }, [
+    clubPrimaryColor,
+    clubSecondaryColor,
+    finishRun,
+    isTimedMode,
+    placeNewAttackTarget,
+    runId,
+    showFeedback,
+    spawnBurst,
+    triggerSuddenDeath,
+    type,
+  ]);
 
-  const attemptsRemainingAfterThis = Math.max(0, 3 - (attemptsUsed + (phase === 'finished' ? 1 : 0)));
+  const attemptsRemainingAfterThis = Math.max(
+    0,
+    3 - (attemptsUsed + (phase === 'finished' ? 1 : 0))
+  );
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-[#0D1712]/80 flex items-center justify-center p-3 sm:p-6"
+      className="fixed inset-0 z-50 bg-[#0D1712]/85 flex items-center justify-center p-2.5 sm:p-6 overflow-y-auto"
       role="dialog"
       aria-modal="true"
       aria-label={`Minijuego de ${meta.name}`}
     >
-      <div className="w-full max-w-2xl bg-[#101C16] border border-[#2A3F34] rounded-xl overflow-hidden text-white shadow-2xl">
+      <div className="w-full max-w-2xl bg-[#101C16] border border-[#2A3F34] rounded-xl overflow-hidden text-white shadow-2xl my-auto">
         {/* Top Arcade HUD Bar */}
-        <div className="flex items-center justify-between gap-4 px-4 py-3 bg-[#0B1410] border-b border-[#24372D]">
-          <div className="flex items-center gap-3 min-w-0">
-            <span className="font-display text-2xl font-bold tracking-wide text-white whitespace-nowrap">
+        <div className="flex items-center justify-between gap-2 sm:gap-4 px-3.5 sm:px-4 py-3 bg-[#0B1410] border-b border-[#24372D]">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="font-display text-xl sm:text-2xl font-bold tracking-wide text-white whitespace-nowrap">
               {meta.name}
             </span>
             <span className="text-xs text-[#9BB0A4] hidden sm:inline truncate">
-              Posición principal: {meta.mainPositions.join(' / ')}
+              {meta.mainPositions.join(' / ')}
             </span>
           </div>
 
-          <div className="flex items-center gap-4 font-mono tabular-nums text-sm">
+          <div className="flex items-center gap-3 sm:gap-4 font-mono tabular-nums text-xs sm:text-sm">
             <div>
-              <span className="text-[11px] text-[#8DA497] mr-1">PTS</span>
+              <span className="text-[10px] sm:text-[11px] text-[#8DA497] mr-1">PTS</span>
               <span className="font-bold text-[#FDE047]" data-testid="minigame-score">
                 {hudScore}
               </span>
             </div>
-            <div>
-              <span className="text-[11px] text-[#8DA497] mr-1">TIEMPO</span>
-              <span className="font-bold text-white">{hudTime}s</span>
-            </div>
-            {type !== 'ataque' && (
+            {isTimedMode ? (
               <div>
-                <span className="text-[11px] text-[#8DA497] mr-1">VIDAS</span>
-                <span className="font-bold text-[#86EFAC]">{hudLives}/3</span>
+                <span className="text-[10px] sm:text-[11px] text-[#8DA497] mr-1">TIEMPO</span>
+                <span className={`font-bold ${hudTime <= 7 ? 'text-[#FCA5A5]' : 'text-white'}`}>
+                  {hudTime}s
+                </span>
               </div>
+            ) : (
+              <span className="text-[10px] sm:text-[11px] px-2 py-0.5 rounded bg-[#1B2D24] text-[#FCA5A5] font-semibold whitespace-nowrap">
+                1 FALLO = FIN
+              </span>
             )}
             {hudStreak > 1 && (
-              <div className="text-[#FDE047] font-bold">x{Math.min(5, hudStreak)}</div>
+              <div className="text-[#86EFAC] font-bold">x{Math.min(5, hudStreak)}</div>
             )}
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
               onClick={toggleMute}
@@ -1120,26 +1445,28 @@ export const MinigameCanvasModal: React.FC<MinigameCanvasModalProps> = ({
             height={CANVAS_H}
             onPointerDown={handleCanvasPointerDown}
             data-testid="minigame-canvas"
-            className="w-full h-auto block cursor-pointer touch-none select-none"
+            className={`w-full h-auto block touch-none select-none ${
+              type === 'regate' ? 'cursor-default' : 'cursor-pointer'
+            }`}
           />
 
           {/* Ready State Overlay */}
           {phase === 'ready' && (
-            <div className="absolute inset-0 bg-[#0B1410]/85 flex flex-col items-center justify-center p-6 text-center">
-              <h3 className="font-display text-4xl font-bold tracking-wide text-white">
+            <div className="absolute inset-0 bg-[#0B1410]/88 flex flex-col items-center justify-center p-5 text-center">
+              <h3 className="font-display text-3xl sm:text-4xl font-bold tracking-wide text-white">
                 Entrenamiento: {meta.name}
               </h3>
-              <p className="mt-2 max-w-md text-sm text-[#C4D4CA] leading-relaxed">
+              <p className="mt-2 max-w-md text-xs sm:text-sm text-[#C4D4CA] leading-relaxed">
                 {meta.shortDesc}
               </p>
-              <p className="mt-3 text-xs font-mono text-[#86EFAC]">
+              <p className="mt-2.5 text-xs font-mono text-[#86EFAC]">
                 Controles: {meta.controlsHint}
               </p>
-              <div className="mt-6 flex items-center gap-3">
+              <div className="mt-5 flex items-center gap-3">
                 <button
                   type="button"
                   onClick={startRun}
-                  className="inline-flex items-center gap-2 px-6 py-3 bg-[#15803D] hover:bg-[#16A34A] text-white font-semibold rounded-lg transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-2 px-6 py-3 bg-[#15803D] hover:bg-[#16A34A] text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer"
                 >
                   <Play className="w-4 h-4" />
                   Empezar Intento {Math.min(3, attemptsUsed + 1)}/3
@@ -1150,9 +1477,9 @@ export const MinigameCanvasModal: React.FC<MinigameCanvasModalProps> = ({
 
           {/* Paused Overlay */}
           {phase === 'paused' && (
-            <div className="absolute inset-0 bg-[#0B1410]/85 flex flex-col items-center justify-center p-6 text-center">
+            <div className="absolute inset-0 bg-[#0B1410]/88 flex flex-col items-center justify-center p-6 text-center">
               <h3 className="font-display text-3xl font-bold text-white">En Pausa</h3>
-              <div className="mt-5 flex items-center gap-3">
+              <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
                 <button
                   type="button"
                   onClick={() => setPhase('playing')}
@@ -1162,7 +1489,7 @@ export const MinigameCanvasModal: React.FC<MinigameCanvasModalProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={finishRun}
+                  onClick={() => finishRun('Intento finalizado manualmente')}
                   className="px-5 py-2.5 bg-[#1F3128] hover:bg-[#2A4236] text-white text-sm font-semibold rounded-lg cursor-pointer"
                 >
                   Finalizar y Guardar ({hudScore} pts)
@@ -1173,17 +1500,23 @@ export const MinigameCanvasModal: React.FC<MinigameCanvasModalProps> = ({
 
           {/* Finished Summary Overlay */}
           {phase === 'finished' && (
-            <div className="absolute inset-0 bg-[#0B1410]/90 flex flex-col items-center justify-center p-6 text-center">
-              <p className="text-xs font-mono text-[#86EFAC]">SESIÓN COMPLETADA</p>
+            <div className="absolute inset-0 bg-[#0B1410]/92 flex flex-col items-center justify-center p-5 text-center">
+              <p className="text-xs font-mono text-[#FCA5A5]">
+                {failReason ? failReason.toUpperCase() : 'SESIÓN COMPLETADA'}
+              </p>
               <h3 className="mt-1 font-display text-4xl font-bold text-white">
                 {hudScore} puntos
               </h3>
-              <p className="mt-2 text-sm text-[#B8C9BF]">
-                Mejor marca de hoy: <strong className="text-[#FDE047] font-mono">{Math.max(bestToday, hudScore)}</strong>
+              <p className="mt-2 text-xs sm:text-sm text-[#B8C9BF]">
+                Mejor marca de hoy:{' '}
+                <strong className="text-[#FDE047] font-mono">
+                  {Math.max(bestToday, hudScore)}
+                </strong>
                 {' · '}
-                Intentos restantes: <strong className="text-white font-mono">{attemptsRemainingAfterThis}/3</strong>
+                Intentos restantes:{' '}
+                <strong className="text-white font-mono">{attemptsRemainingAfterThis}/3</strong>
               </p>
-              <div className="mt-6 flex items-center gap-3">
+              <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
                 {attemptsRemainingAfterThis > 0 && (
                   <button
                     type="button"
@@ -1206,14 +1539,80 @@ export const MinigameCanvasModal: React.FC<MinigameCanvasModalProps> = ({
           )}
         </div>
 
+        {/* Dedicated Tactile Arcade Controls (prevents direct lane teleport in Regate & boosts mobile playability) */}
+        {type === 'regate' && (
+          <div className="px-4 py-3 bg-[#0E1914] border-t border-[#24372D] grid grid-cols-2 gap-3">
+            <button
+              type="button"
+              disabled={phase !== 'playing'}
+              onPointerDown={(e) => {
+                e.preventDefault();
+                stepRegateLane(-1);
+              }}
+              className="py-3.5 px-4 rounded-xl bg-[#1A2E24] active:bg-[#15803D] hover:bg-[#223B2E] border border-[#2F4A3D] disabled:opacity-40 flex items-center justify-center gap-2 text-base font-bold text-white touch-manipulation select-none cursor-pointer"
+            >
+              <ArrowLeft className="w-6 h-6" />
+              Izquierda
+            </button>
+            <button
+              type="button"
+              disabled={phase !== 'playing'}
+              onPointerDown={(e) => {
+                e.preventDefault();
+                stepRegateLane(1);
+              }}
+              className="py-3.5 px-4 rounded-xl bg-[#1A2E24] active:bg-[#15803D] hover:bg-[#223B2E] border border-[#2F4A3D] disabled:opacity-40 flex items-center justify-center gap-2 text-base font-bold text-white touch-manipulation select-none cursor-pointer"
+            >
+              Derecha
+              <ArrowRight className="w-6 h-6" />
+            </button>
+          </div>
+        )}
+
+        {type === 'defensa' && (
+          <div className="px-4 py-3 bg-[#0E1914] border-t border-[#24372D] grid grid-cols-3 gap-2.5">
+            {['Carril 1', 'Carril 2', 'Carril 3'].map((label, idx) => (
+              <button
+                key={label}
+                type="button"
+                disabled={phase !== 'playing'}
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  handleDefenseLane(idx);
+                }}
+                className="py-3 px-2 rounded-xl bg-[#1A2E24] active:bg-[#15803D] hover:bg-[#223B2E] border border-[#2F4A3D] disabled:opacity-40 text-xs sm:text-sm font-bold text-white touch-manipulation select-none cursor-pointer"
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {type === 'ataque' && (
+          <div className="px-4 py-3 bg-[#0E1914] border-t border-[#24372D]">
+            <button
+              type="button"
+              disabled={phase !== 'playing'}
+              onPointerDown={(e) => {
+                e.preventDefault();
+                handleAttackShoot();
+              }}
+              className="w-full py-3 px-4 rounded-xl bg-[#15803D] active:bg-[#16A34A] hover:bg-[#166534] disabled:opacity-40 flex items-center justify-center gap-2 text-sm sm:text-base font-bold text-white touch-manipulation select-none cursor-pointer"
+            >
+              <Target className="w-5 h-5" />
+              CHUTAR A PUERTA
+            </button>
+          </div>
+        )}
+
         {/* Bottom Controls Strip */}
-        <div className="flex items-center justify-between px-4 py-2.5 bg-[#0B1410] border-t border-[#24372D] text-xs text-[#9BB0A4]">
-          <span>{meta.controlsHint}</span>
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-[#0B1410] border-t border-[#24372D] text-xs text-[#9BB0A4]">
+          <span className="truncate">{meta.controlsHint}</span>
           {phase === 'playing' && (
             <button
               type="button"
-              onClick={finishRun}
-              className="text-[#FDE047] hover:underline font-medium cursor-pointer"
+              onClick={() => finishRun('Intento finalizado manualmente')}
+              className="text-[#FDE047] hover:underline font-medium cursor-pointer shrink-0"
             >
               Terminar intento ahora
             </button>

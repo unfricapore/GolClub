@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowRight, Play, Trophy } from 'lucide-react';
+import { ArrowRight, Clock, FastForward, Play, Trophy } from 'lucide-react';
 import type { Club, LeagueState, MatchRecord, TabId } from '../types/game';
 import {
   calculateProratedSalaryExpense,
@@ -13,8 +13,10 @@ import { ClubCrest } from '../components/ClubCrest';
 interface DashboardTabProps {
   league: LeagueState;
   myClub: Club;
+  isDemo: boolean;
+  isAdmin: boolean;
   onNavigate: (tab: TabId) => void;
-  onOpenMatch: (match: MatchRecord) => void;
+  onOpenMatch: (match: MatchRecord, forceStart?: boolean) => void;
   onOpenLeagueAdmin: () => void;
 }
 
@@ -31,6 +33,8 @@ function formatCountdown(targetMs: number, nowMs: number): string {
 export const DashboardTab: React.FC<DashboardTabProps> = ({
   league,
   myClub,
+  isDemo,
+  isAdmin,
   onNavigate,
   onOpenMatch,
   onOpenLeagueAdmin,
@@ -164,7 +168,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                 <div className="text-center px-1 sm:px-2 shrink-0">
                   <div className="font-display text-2xl sm:text-3xl font-bold text-[#14201A]">VS</div>
                   <div className="text-[10px] sm:text-[11px] font-mono text-[#64756C] whitespace-nowrap">
-                    5 min reales
+                    9 min reales
                   </div>
                 </div>
 
@@ -202,16 +206,44 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
               <ArrowRight className="w-4 h-4" />
             </button>
 
-            {nextMatch && (
-              <button
-                type="button"
-                onClick={() => onOpenMatch(nextMatch)}
-                className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#15803D] hover:bg-[#166534] text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <Play className="w-4 h-4" />
-                {nextMatch.status === 'live' ? 'Ver Partido en Vivo' : 'Disputar Jornada en Vivo'}
-              </button>
-            )}
+            {nextMatch && (() => {
+              const isLive = nextMatch.status === 'live';
+              const timeReached = nowMs >= nextMatch.scheduledAt;
+              const canPlayNow = isLive || isDemo || timeReached;
+              const canAdminForce = !isDemo && isAdmin && !isLive && !timeReached;
+
+              return (
+                <div className="flex flex-wrap items-center gap-2">
+                  {canPlayNow ? (
+                    <button
+                      type="button"
+                      onClick={() => onOpenMatch(nextMatch)}
+                      className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#15803D] hover:bg-[#166534] text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <Play className="w-4 h-4" />
+                      {isLive ? 'Ver Partido en Vivo' : 'Disputar Jornada en Vivo'}
+                    </button>
+                  ) : (
+                    <span className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#F1F4F0] border border-[#DCE3DC] text-[#4A5A52] text-xs font-mono font-semibold rounded-lg whitespace-nowrap">
+                      <Clock className="w-3.5 h-3.5 text-[#15803D]" />
+                      Inicio en {formatCountdown(nextMatch.scheduledAt, nowMs)}
+                    </span>
+                  )}
+
+                  {canAdminForce && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenMatch(nextMatch, true)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#FEF3C7] hover:bg-[#FDE68A] border border-[#F5C84B] text-[#854D0E] text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                      title="Botón temporal solo para el Admin durante pruebas"
+                    >
+                      <FastForward className="w-3.5 h-3.5" />
+                      Adelantar jornada (Test)
+                    </button>
+                  )}
+                </div>
+              );
+            })()}
           </div>
         </section>
 
@@ -292,13 +324,22 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                 Tu posición: {myPosition}º de {standings.length} · Temporada {league.currentSeason}
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => setShowFullTable((v) => !v)}
-              className="text-xs font-semibold text-[#15803D] hover:underline cursor-pointer"
-            >
-              {showFullTable ? 'Ver resumen' : `Ver todos (${standings.length})`}
-            </button>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setShowFullTable((v) => !v)}
+                className="text-xs font-semibold text-[#54665D] hover:text-[#14201A] cursor-pointer"
+              >
+                {showFullTable ? 'Resumen' : `Expandir (${standings.length})`}
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('league')}
+                className="text-xs font-semibold text-[#15803D] hover:underline cursor-pointer"
+              >
+                Ir a Liga →
+              </button>
+            </div>
           </div>
 
           <div className="overflow-x-auto">

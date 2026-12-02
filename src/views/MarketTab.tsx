@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Check, RefreshCw, Send, X } from 'lucide-react';
 import type { Club, LeagueState, Player, PlayerTier, Position } from '../types/game';
 import { formatMoney, getTierLabel } from '../engine/calculations';
-import { PlayerAvatar, TIER_STYLES } from '../components/PlayerAvatar';
+import { getStatBadgeClass, PlayerAvatar, TIER_STYLES } from '../components/PlayerAvatar';
 import { ClubCrest } from '../components/ClubCrest';
 
 interface MarketTabProps {
@@ -113,50 +113,16 @@ export const MarketTab: React.FC<MarketTabProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Header & Sub-Navigation */}
-      <section className="bg-white border border-[#DCE3DC] rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h2 className="font-display text-3xl font-bold text-[#14201A]">Mercado de Fichajes</h2>
-          <p className="text-sm text-[#54665D] mt-0.5">
-            Rotación diaria de {league.marketSize} jugadores · Puja ciega · Ofertas CPU (±5%) y negociación directa sin cláusulas
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="flex items-center gap-1 p-1 bg-[#F1F4F0] rounded-lg">
-            <button
-              type="button"
-              onClick={() => setSubTab('daily')}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                subTab === 'daily'
-                  ? 'bg-white text-[#14201A] shadow-xs'
-                  : 'text-[#54665D] hover:text-[#14201A]'
-              }`}
-            >
-              Mercado Diario ({league.players.filter((p) => p.ownerClubId === null).length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setSubTab('sales')}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                subTab === 'sales'
-                  ? 'bg-white text-[#14201A] shadow-xs'
-                  : 'text-[#54665D] hover:text-[#14201A]'
-              }`}
-            >
-              Ventas y CPU ({myListedPlayers.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setSubTab('rivals')}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                subTab === 'rivals'
-                  ? 'bg-white text-[#14201A] shadow-xs'
-                  : 'text-[#54665D] hover:text-[#14201A]'
-              }`}
-            >
-              Clubes Rivales {incomingOffers.length > 0 ? `(${incomingOffers.length})` : ''}
-            </button>
+      {/* Header & Sub-Navigation (Responsive without horizontal overflow) */}
+      <section className="bg-white border border-[#DCE3DC] rounded-xl p-4 sm:p-5 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0">
+            <h2 className="font-display text-2xl sm:text-3xl font-bold text-[#14201A]">
+              Mercado de Fichajes
+            </h2>
+            <p className="text-xs sm:text-sm text-[#54665D] mt-0.5">
+              Rotación diaria de {league.marketSize} jugadores · Puja ciega · Ofertas CPU (±5%) y negociación directa sin cláusulas
+            </p>
           </div>
 
           <button
@@ -165,10 +131,51 @@ export const MarketTab: React.FC<MarketTabProps> = ({
               onResolveMarket();
               setFeedback('Cierre de mercado ejecutado: pujas resueltas y nuevos jugadores en rotación.');
             }}
-            className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#14201A] hover:bg-[#15803D] text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#14201A] hover:bg-[#15803D] text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             <RefreshCw className="w-3.5 h-3.5" />
             Cerrar Pujas y Rotar
+          </button>
+        </div>
+
+        {/* 3-col grid on mobile, inline flex on sm+ so it NEVER overflows the card */}
+        <div className="grid grid-cols-3 sm:inline-flex items-center gap-1 p-1 bg-[#F1F4F0] rounded-lg w-full sm:w-auto">
+          <button
+            type="button"
+            onClick={() => setSubTab('daily')}
+            className={`px-2 sm:px-3 py-1.5 text-[11px] sm:text-xs font-semibold rounded-md transition-colors cursor-pointer text-center leading-tight ${
+              subTab === 'daily'
+                ? 'bg-white text-[#14201A] shadow-xs'
+                : 'text-[#54665D] hover:text-[#14201A]'
+            }`}
+          >
+            <span className="hidden sm:inline">Mercado Diario</span>
+            <span className="sm:hidden">Diario</span> ({league.players.filter((p) => p.ownerClubId === null).length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubTab('sales')}
+            className={`px-2 sm:px-3 py-1.5 text-[11px] sm:text-xs font-semibold rounded-md transition-colors cursor-pointer text-center leading-tight ${
+              subTab === 'sales'
+                ? 'bg-white text-[#14201A] shadow-xs'
+                : 'text-[#54665D] hover:text-[#14201A]'
+            }`}
+          >
+            <span className="hidden sm:inline">Ventas y CPU</span>
+            <span className="sm:hidden">Ventas</span> ({myListedPlayers.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubTab('rivals')}
+            className={`px-2 sm:px-3 py-1.5 text-[11px] sm:text-xs font-semibold rounded-md transition-colors cursor-pointer text-center leading-tight ${
+              subTab === 'rivals'
+                ? 'bg-white text-[#14201A] shadow-xs'
+                : 'text-[#54665D] hover:text-[#14201A]'
+            }`}
+          >
+            <span className="hidden sm:inline">Clubes Rivales</span>
+            <span className="sm:hidden">Rivales</span>
+            {incomingOffers.length > 0 ? ` (${incomingOffers.length})` : ''}
           </button>
         </div>
       </section>
@@ -224,38 +231,38 @@ export const MarketTab: React.FC<MarketTabProps> = ({
             </div>
           )}
 
-          {/* Filters */}
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-1 p-1 bg-white border border-[#DCE3DC] rounded-lg">
+          {/* Filters (wrapped cleanly for narrow mobile viewports) */}
+          <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-1 p-1 bg-white border border-[#DCE3DC] rounded-lg max-w-full">
               {(['ALL', 'POR', 'DEF', 'MED', 'DEL'] as const).map((pos) => (
                 <button
                   key={pos}
                   type="button"
                   onClick={() => setPosFilter(pos)}
-                  className={`px-3 py-1 text-xs font-semibold rounded-md cursor-pointer ${
+                  className={`flex-1 sm:flex-none px-2.5 sm:px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer whitespace-nowrap ${
                     posFilter === pos
                       ? 'bg-[#14201A] text-white'
                       : 'text-[#54665D] hover:text-[#14201A]'
                   }`}
                 >
-                  {pos === 'ALL' ? 'Todas pos.' : pos}
+                  {pos === 'ALL' ? 'Todas' : pos}
                 </button>
               ))}
             </div>
 
-            <div className="flex items-center gap-1 p-1 bg-white border border-[#DCE3DC] rounded-lg">
+            <div className="flex flex-wrap items-center gap-1 p-1 bg-white border border-[#DCE3DC] rounded-lg max-w-full">
               {(['ALL', 'bronze', 'silver', 'gold', 'diamond'] as const).map((t) => (
                 <button
                   key={t}
                   type="button"
                   onClick={() => setTierFilter(t)}
-                  className={`px-3 py-1 text-xs font-semibold rounded-md cursor-pointer ${
+                  className={`flex-1 sm:flex-none px-2.5 sm:px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer whitespace-nowrap ${
                     tierFilter === t
                       ? 'bg-[#15803D] text-white'
                       : 'text-[#54665D] hover:text-[#14201A]'
                   }`}
                 >
-                  {t === 'ALL' ? 'Todos rangos' : getTierLabel(t)}
+                  {t === 'ALL' ? 'Todos' : getTierLabel(t)}
                 </button>
               ))}
             </div>
@@ -270,7 +277,7 @@ export const MarketTab: React.FC<MarketTabProps> = ({
               return (
                 <article
                   key={p.id}
-                  className="bg-white border border-[#DCE3DC] rounded-xl p-4 flex flex-col justify-between gap-4"
+                  className={`border rounded-xl p-4 flex flex-col justify-between gap-4 shadow-2xs ${tierTheme.cardBg}`}
                 >
                   <div>
                     <div className="flex items-start justify-between gap-3">
@@ -294,35 +301,35 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                         </div>
                       </div>
                       <div className="text-right shrink-0">
-                        <div className="font-mono text-2xl font-bold text-[#14201A] tabular-nums leading-none">
+                        <div
+                          className={`font-mono text-xl font-bold tabular-nums leading-none px-2 py-1 rounded-lg ${getStatBadgeClass(
+                            p.ovr
+                          )}`}
+                        >
                           {p.ovr}
                         </div>
-                        <div className="text-[10px] font-mono text-[#64756C]">OVR</div>
+                        <div className="text-[10px] font-mono text-[#64756C] mt-1">OVR</div>
                       </div>
                     </div>
 
-                    {/* 5 Base Stats Row */}
-                    <div className="mt-3 pt-2.5 border-t border-[#EEF2ED] grid grid-cols-5 gap-1 text-center font-mono text-xs tabular-nums">
-                      <div>
-                        <div className="text-[10px] text-[#64756C]">ATK</div>
-                        <div className="font-bold text-[#14201A]">{p.stats.atk}</div>
-                      </div>
-                      <div>
-                        <div className="text-[10px] text-[#64756C]">DEF</div>
-                        <div className="font-bold text-[#14201A]">{p.stats.def}</div>
-                      </div>
-                      <div>
-                        <div className="text-[10px] text-[#64756C]">POR</div>
-                        <div className="font-bold text-[#14201A]">{p.stats.gk}</div>
-                      </div>
-                      <div>
-                        <div className="text-[10px] text-[#64756C]">PAS</div>
-                        <div className="font-bold text-[#14201A]">{p.stats.pas}</div>
-                      </div>
-                      <div>
-                        <div className="text-[10px] text-[#64756C]">REG</div>
-                        <div className="font-bold text-[#14201A]">{p.stats.dri}</div>
-                      </div>
+                    {/* 5 Base Stats Row with Tier-Tinted High-Stat Badges */}
+                    <div className="mt-3 pt-2.5 border-t border-black/8 grid grid-cols-5 gap-1.5 text-center font-mono text-xs tabular-nums">
+                      {(
+                        [
+                          ['ATK', p.stats.atk],
+                          ['DEF', p.stats.def],
+                          ['POR', p.stats.gk],
+                          ['PAS', p.stats.pas],
+                          ['REG', p.stats.dri],
+                        ] as const
+                      ).map(([label, val]) => (
+                        <div key={label} className="flex flex-col items-center gap-0.5">
+                          <div className="text-[10px] text-[#54665D]">{label}</div>
+                          <div className={`w-full py-0.5 rounded text-xs ${getStatBadgeClass(val)}`}>
+                            {val}
+                          </div>
+                        </div>
+                      ))}
                     </div>
 
                     <div className="mt-3 flex items-center justify-between text-xs font-mono tabular-nums text-[#4A5A52]">
@@ -332,7 +339,7 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                   </div>
 
                   {/* Blind Bid Form */}
-                  <div className="flex items-center gap-2 pt-2 border-t border-[#EEF2ED]">
+                  <div className="flex items-center gap-2 pt-2 border-t border-black/8">
                     <label htmlFor={`bid-${p.id}`} className="sr-only">
                       Importe de puja por {p.name}
                     </label>
@@ -345,12 +352,12 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                       onChange={(e) =>
                         setBidInputs((prev) => ({ ...prev, [p.id]: e.target.value }))
                       }
-                      className="w-full px-2.5 py-2 text-xs font-mono tabular-nums bg-[#F8FAF7] border border-[#DCE3DC] rounded-lg text-[#14201A]"
+                      className="w-full min-w-0 px-2.5 py-2 text-xs font-mono tabular-nums bg-white/90 border border-[#DCE3DC] rounded-lg text-[#14201A]"
                     />
                     <button
                       type="button"
                       onClick={() => submitBlindBid(p)}
-                      className="px-3.5 py-2 bg-[#15803D] hover:bg-[#166534] text-white text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                      className="px-3.5 py-2 bg-[#15803D] hover:bg-[#166534] text-white text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       {existingBid ? 'Actualizar' : 'Pujar'}
                     </button>
@@ -378,10 +385,12 @@ export const MarketTab: React.FC<MarketTabProps> = ({
             {myPlayers
               .slice()
               .sort((a, b) => Number(b.isForSale) - Number(a.isForSale) || b.ovr - a.ovr)
-              .map((p) => (
+              .map((p) => {
+                const tierTheme = TIER_STYLES[p.tier];
+                return (
                 <div
                   key={p.id}
-                  className="px-5 py-3.5 flex flex-wrap items-center justify-between gap-4"
+                  className={`px-4 sm:px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 transition-colors ${tierTheme.rowBg}`}
                 >
                   <div className="flex items-center gap-3">
                     <PlayerAvatar
@@ -444,7 +453,8 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                     )}
                   </div>
                 </div>
-              ))}
+                );
+              })}
           </div>
         </section>
       )}
@@ -528,10 +538,11 @@ export const MarketTab: React.FC<MarketTabProps> = ({
               <div className="divide-y divide-[#EEF2ED]">
                 {rivalPlayers.map((p) => {
                   const defaultOffer = Math.round((p.marketValue * 1.18) / 10_000) * 10_000;
+                  const tierTheme = TIER_STYLES[p.tier];
                   return (
                     <div
                       key={p.id}
-                      className="px-5 py-3 flex flex-wrap items-center justify-between gap-3"
+                      className={`px-4 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-3 transition-colors ${tierTheme.rowBg}`}
                     >
                       <div className="flex items-center gap-3">
                         <PlayerAvatar

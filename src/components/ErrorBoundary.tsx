@@ -18,6 +18,10 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
     };
   }
 
+  componentDidCatch(error: Error, info: React.ErrorInfo) {
+    console.error('[GolClub ErrorBoundary]', error, info.componentStack);
+  }
+
   render() {
     if (this.state.hasError) {
       return (

@@ -8,7 +8,7 @@ import {
   getTierLabel,
 } from '../engine/calculations';
 import { buildAutoLineup } from '../engine/generators';
-import { PlayerAvatar, TIER_STYLES } from '../components/PlayerAvatar';
+import { getStatBadgeClass, PlayerAvatar, TIER_STYLES } from '../components/PlayerAvatar';
 
 interface SquadTabProps {
   league: LeagueState;
@@ -261,6 +261,7 @@ export const SquadTab: React.FC<SquadTabProps> = ({
             <div className="mt-3 space-y-2 max-h-[250px] overflow-y-auto pr-1">
               {bench.map((p) => {
                 const isSelected = selectedPlayerId === p.id;
+                const tierTheme = TIER_STYLES[p.tier];
                 return (
                   <button
                     key={p.id}
@@ -268,8 +269,8 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                     onClick={() => handleSelectForSwap(p.id)}
                     className={`w-full p-2.5 rounded-lg border flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
                       isSelected
-                        ? 'bg-[#FEF9C3] border-[#CA8A04]'
-                        : 'bg-[#FAFBF9] border-[#E5EAE4] hover:border-[#15803D]/50'
+                        ? 'bg-[#FEF9C3] border-[#CA8A04] ring-2 ring-[#CA8A04]/40'
+                        : `${tierTheme.cardBg} hover:border-[#15803D]/60`
                     }`}
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
@@ -278,16 +279,24 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                         tier={p.tier}
                         primaryColor={myClub.primaryColor}
                         secondaryColor={myClub.secondaryColor}
-                        size={34}
+                        size={36}
                       />
                       <div className="min-w-0">
                         <div className="text-sm font-semibold text-[#14201A] truncate">{p.name}</div>
                         <div className="text-xs text-[#54665D] font-mono tabular-nums">
-                          {p.position} · {getTierLabel(p.tier)} · Energía {p.stamina}%
+                          {p.position} ·{' '}
+                          <span className={`font-semibold ${tierTheme.badgeText}`}>
+                            {getTierLabel(p.tier)}
+                          </span>{' '}
+                          · Energía {p.stamina}%
                         </div>
                       </div>
                     </div>
-                    <div className="font-mono text-base font-bold text-[#14201A] tabular-nums shrink-0">
+                    <div
+                      className={`font-mono text-sm font-bold tabular-nums shrink-0 px-2 py-0.5 rounded-md ${getStatBadgeClass(
+                        p.ovr
+                      )}`}
+                    >
                       {p.ovr}
                     </div>
                   </button>
@@ -322,13 +331,13 @@ export const SquadTab: React.FC<SquadTabProps> = ({
             </p>
           </div>
 
-          <div className="flex items-center gap-1 p-1 bg-[#F1F4F0] rounded-lg">
+          <div className="flex flex-wrap items-center gap-1 p-1 bg-[#F1F4F0] rounded-lg max-w-full">
             {(['ALL', 'POR', 'DEF', 'MED', 'DEL'] as const).map((pos) => (
               <button
                 key={pos}
                 type="button"
                 onClick={() => setPosFilter(pos)}
-                className={`px-3 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                className={`px-2.5 sm:px-3 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
                   posFilter === pos
                     ? 'bg-white text-[#14201A] shadow-xs'
                     : 'text-[#54665D] hover:text-[#14201A]'
@@ -361,7 +370,7 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                 const isStarter = myClub.tactics.starterIds.includes(p.id);
                 const tierTheme = TIER_STYLES[p.tier];
                 return (
-                  <tr key={p.id} className="hover:bg-[#FAFBF9]">
+                  <tr key={p.id} className={`${tierTheme.rowBg} transition-colors`}>
                     <td className="py-2.5 px-4">
                       <div className="flex items-center gap-3">
                         <PlayerAvatar
@@ -388,24 +397,24 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                         {getTierLabel(p.tier)}
                       </span>
                     </td>
-                    <td className="py-2.5 px-2 text-right font-mono font-bold text-base text-[#14201A] tabular-nums">
-                      {p.ovr}
+                    <td className="py-2.5 px-2 text-right font-mono text-sm tabular-nums">
+                      <span className={`inline-block px-2 py-0.5 rounded ${getStatBadgeClass(p.ovr)}`}>
+                        {p.ovr}
+                      </span>
                     </td>
-                    <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums text-[#4A5A52]">
-                      {p.stats.atk}
-                    </td>
-                    <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums text-[#4A5A52]">
-                      {p.stats.def}
-                    </td>
-                    <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums text-[#4A5A52]">
-                      {p.stats.gk}
-                    </td>
-                    <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums text-[#4A5A52]">
-                      {p.stats.pas}
-                    </td>
-                    <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums text-[#4A5A52]">
-                      {p.stats.dri}
-                    </td>
+                    {(
+                      [p.stats.atk, p.stats.def, p.stats.gk, p.stats.pas, p.stats.dri] as const
+                    ).map((val, idx) => (
+                      <td key={idx} className="py-2.5 px-1.5 text-right font-mono text-xs tabular-nums">
+                        <span
+                          className={`inline-block min-w-[28px] text-center px-1.5 py-0.5 rounded ${getStatBadgeClass(
+                            val
+                          )}`}
+                        >
+                          {val}
+                        </span>
+                      </td>
+                    ))}
                     <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums whitespace-nowrap">
                       <div className="font-semibold text-[#14201A]">{formatMoney(p.marketValue)}</div>
                       <div className="text-[#64756C]">{formatMoney(p.seasonSalary)}/t</div>

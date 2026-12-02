@@ -161,7 +161,7 @@ export const TrainingTab: React.FC<TrainingTabProps> = ({
               1º: +3/+1 · 2º: +2 · 3º: +1 · 4º+: 0 · Último / empates a 0: -1 para todos los empatados
             </p>
           </div>
-          <div className="flex items-center gap-1 p-1 bg-[#F1F4F0] rounded-lg overflow-x-auto">
+          <div className="flex flex-wrap items-center gap-1 p-1 bg-[#F1F4F0] rounded-lg max-w-full">
             {DISCIPLINES.map((d) => (
               <button
                 key={d}

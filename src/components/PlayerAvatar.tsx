@@ -124,16 +124,16 @@ export const PlayerAvatar: React.FC<PlayerAvatarProps> = ({
   size = 48,
   className = '',
 }) => {
-  const h = hashSeed(seed);
-  const h2 = hashSeed(`${seed}_v16`);
+  const h = hashSeed(seed || 'default');
+  const h2 = hashSeed(`${seed || 'default'}_v16`);
   const skin = SKIN_PALETTES[h % SKIN_PALETTES.length];
-  const hair = HAIR_PALETTES[(h >> 3) % HAIR_PALETTES.length];
-  const eyeColor = EYE_COLORS[(h2 >> 2) % EYE_COLORS.length];
-  const hairStyle = (h >> 6) % 7; // 0: fade, 1: curly/afro, 2: fauxhawk, 3: side-sweep, 4: headband, 5: buzz, 6: long flow
-  const expression = (h >> 10) % 4; // 0: confident smile, 1: serious focus, 2: wide grin, 3: smirk
-  const facialHair = (h2 >> 5) % 5; // 0-2: clean, 3: stubble/goatee, 4: full beard
-  const kitPattern = (h2 >> 8) % 3; // 0: vertical stripes, 1: sash/collar, 2: chest band
-  const tierTheme = TIER_STYLES[tier];
+  const hair = HAIR_PALETTES[(h >>> 3) % HAIR_PALETTES.length];
+  const eyeColor = EYE_COLORS[(h2 >>> 2) % EYE_COLORS.length];
+  const hairStyle = (h >>> 6) % 7; // 0: fade, 1: curly/afro, 2: fauxhawk, 3: side-sweep, 4: headband, 5: buzz, 6: long flow
+  const expression = (h >>> 10) % 4; // 0: confident smile, 1: serious focus, 2: wide grin, 3: smirk
+  const facialHair = (h2 >>> 5) % 5; // 0-2: clean, 3: stubble/goatee, 4: full beard
+  const kitPattern = (h2 >>> 8) % 3; // 0: vertical stripes, 1: sash/collar, 2: chest band
+  const tierTheme = TIER_STYLES[tier] ?? TIER_STYLES.bronze;
 
   return (
     <svg

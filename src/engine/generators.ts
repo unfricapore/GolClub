@@ -324,15 +324,15 @@ export function computeScheduledTimestampForRound(
   const slotIdx = roundIndexZeroBased % matchesPerDay;
   const [hh, mm] = (hours[slotIdx] ?? '20:00').split(':').map((n) => Number(n) || 0);
 
+  // Check if the very first slot of round 0 today is already in the past; if so, shift the whole calendar by +1 day
+  const [firstHh, firstMm] = (hours[0] ?? '20:00').split(':').map((n) => Number(n) || 0);
+  const firstSlotToday = new Date(baseDateMs);
+  firstSlotToday.setHours(firstHh, firstMm, 0, 0);
+  const startTomorrowShift = firstSlotToday.getTime() <= baseDateMs ? 1 : 0;
+
   const d = new Date(baseDateMs);
-  d.setSeconds(0, 0);
   d.setHours(hh, mm, 0, 0);
-  // If first scheduled slot today is already in the past, start tomorrow
-  if (d.getTime() <= baseDateMs && roundIndexZeroBased === 0) {
-    d.setDate(d.getDate() + 1);
-  } else if (dayOffset > 0) {
-    d.setDate(d.getDate() + dayOffset);
-  }
+  d.setDate(d.getDate() + dayOffset + startTomorrowShift);
   return d.getTime();
 }
 
