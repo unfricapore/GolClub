@@ -7,12 +7,19 @@ import {
   calculateProratedSalaryExpense,
   calculateProratedSponsorIncome,
   generateCpuOffer,
+  getEffectiveOvr,
+  getEffectiveTeamOvr,
+  getOutOfPositionTooltip,
+  getPositionCompatibility,
 } from './calculations';
 import {
+  buildAutoLineup,
   createDemoLeagueState,
   generateDailyMarketPlayers,
   generateInitialSquad,
+  generatePlayerForTargetOvr,
   generateRoundRobinSchedule,
+  createSeededRng,
 } from './generators';
 import {
   approvePendingMember,
@@ -30,6 +37,7 @@ import {
   upgradeClubStadium,
 } from './leagueActions';
 import {
+  computeTeamRatings,
   getSynchronizedMatchMinute,
   REAL_MATCH_DURATION_MS,
   simulateDeterministicMatch,
@@ -142,7 +150,7 @@ test('League creation, invite approval, bot fill to minimum 10 teams, and double
   assert.equal(league.players.filter((p) => p.ownerClubId === null).length, 20);
 });
 
-test('Deterministic match simulation & 5-minute synchronization clock', () => {
+test('Deterministic match simulation & 6-minute synchronization clock', () => {
   const demo = createDemoLeagueState('u1', 'Manager');
   const m = demo.matches[0];
   const home = demo.clubs.find((c) => c.id === m.homeClubId)!;
@@ -150,16 +158,112 @@ test('Deterministic match simulation & 5-minute synchronization clock', () => {
   const hp = demo.players.filter((p) => p.ownerClubId === home.id);
   const ap = demo.players.filter((p) => p.ownerClubId === away.id);
 
+  assert.equal(REAL_MATCH_DURATION_MS, 6 * 60 * 1000);
+
   const runA = simulateDeterministicMatch(m, home, away, hp, ap);
   const runB = simulateDeterministicMatch(m, home, away, hp, ap);
   assert.equal(runA.homeScore, runB.homeScore);
   assert.equal(runA.awayScore, runB.awayScore);
   assert.equal(runA.timeline.length, runB.timeline.length);
 
-  // Halfway through 5 real minutes -> minute 47
+  // Halfway through 6 real minutes (3 min) -> minute 47; full 6 min -> minute 94
   const start = 1_000_000;
-  assert.equal(getSynchronizedMatchMinute(start, start + REAL_MATCH_DURATION_MS / 2, 1), Math.floor(TOTAL_MATCH_MINUTES / 2));
-  assert.equal(getSynchronizedMatchMinute(start, start + REAL_MATCH_DURATION_MS, 1), TOTAL_MATCH_MINUTES);
+  assert.equal(
+    getSynchronizedMatchMinute(start, start + REAL_MATCH_DURATION_MS / 2, 1),
+    Math.floor(TOTAL_MATCH_MINUTES / 2)
+  );
+  assert.equal(
+    getSynchronizedMatchMinute(start, start + REAL_MATCH_DURATION_MS, 1),
+    TOTAL_MATCH_MINUTES
+  );
+});
+
+test('Out-of-position compatibility penalties, effective OVR, Auto-11 optimization and simulation impact', () => {
+  // 0% natural
+  assert.equal(getPositionCompatibility('POR', 'POR').multiplier, 1);
+  assert.equal(getPositionCompatibility('DEF', 'DEF').penaltyPct, 0);
+  assert.equal(getPositionCompatibility('MED', 'MED').isOutOfPosition, false);
+  assert.equal(getPositionCompatibility('DEL', 'DEL').severity, 'none');
+
+  // -10% adjacent lines (DEF<->MED, MED<->DEL)
+  assert.equal(getPositionCompatibility('DEF', 'MED').multiplier, 0.9);
+  assert.equal(getPositionCompatibility('MED', 'DEF').penaltyPct, 10);
+  assert.equal(getPositionCompatibility('MED', 'DEL').severity, 'mild');
+  assert.equal(getPositionCompatibility('DEL', 'MED').multiplier, 0.9);
+
+  // -30% two lines apart (DEF<->DEL)
+  assert.equal(getPositionCompatibility('DEL', 'DEF').multiplier, 0.7);
+  assert.equal(getPositionCompatibility('DEF', 'DEL').penaltyPct, 30);
+  assert.equal(getPositionCompatibility('DEL', 'DEF').severity, 'severe');
+  assert.equal(getEffectiveOvr({ position: 'DEL', ovr: 94 }, 'DEF'), 66);
+  assert.equal(
+    getOutOfPositionTooltip({ position: 'DEL', ovr: 94 }, 'DEF'),
+    'Fuera de posición (natural: DEL) · Media 94 → 66 (-30%)'
+  );
+
+  // -50% goalkeeper <-> outfield
+  assert.equal(getPositionCompatibility('POR', 'DEL').multiplier, 0.5);
+  assert.equal(getPositionCompatibility('DEL', 'POR').penaltyPct, 50);
+  assert.equal(getPositionCompatibility('MED', 'POR').severity, 'critical');
+  assert.equal(getEffectiveOvr({ position: 'POR', ovr: 80 }, 'DEF'), 40);
+  assert.equal(getEffectiveOvr({ position: 'DEL', ovr: 90 }, 'POR'), 45);
+
+  // Auto-11 maximizes effective OVR: with 1 POR, 3 DEF, 5 MED, 3 DEL in 4-4-2 (needs 4 DEF),
+  // Auto-11 must pick a MED (-10%) for the 4th DEF slot rather than a DEL (-30%) or POR (-50%)
+  const rng = createSeededRng('auto11_test');
+  const squad = [
+    generatePlayerForTargetOvr('gk1', 'c1', 'POR', 72, rng),
+    generatePlayerForTargetOvr('gk2', 'c1', 'POR', 85, rng), // stronger GK -> should start in POR, NOT outfield
+    generatePlayerForTargetOvr('d1', 'c1', 'DEF', 70, rng),
+    generatePlayerForTargetOvr('d2', 'c1', 'DEF', 68, rng),
+    generatePlayerForTargetOvr('d3', 'c1', 'DEF', 66, rng),
+    generatePlayerForTargetOvr('m1', 'c1', 'MED', 74, rng),
+    generatePlayerForTargetOvr('m2', 'c1', 'MED', 73, rng),
+    generatePlayerForTargetOvr('m3', 'c1', 'MED', 72, rng),
+    generatePlayerForTargetOvr('m4', 'c1', 'MED', 71, rng),
+    generatePlayerForTargetOvr('m5', 'c1', 'MED', 70, rng),
+    generatePlayerForTargetOvr('f1', 'c1', 'DEL', 78, rng),
+    generatePlayerForTargetOvr('f2', 'c1', 'DEL', 76, rng),
+    generatePlayerForTargetOvr('f3', 'c1', 'DEL', 75, rng),
+  ];
+
+  const auto = buildAutoLineup(squad, '4-4-2');
+  const byId = new Map(squad.map((p) => [p.id, p]));
+  const starters = auto.starterIds.map((id) => byId.get(id)!);
+  assert.equal(starters[0].id, 'gk2'); // best GK in POR slot
+  // Slots 1..4 are DEF: 3 natural DEF + 1 MED (-10%), never DEL (-30%) or POR (-50%)
+  const defSlotPositions = starters.slice(1, 5).map((p) => p.position);
+  assert.ok(!defSlotPositions.includes('POR'));
+  assert.ok(!defSlotPositions.includes('DEL'));
+  assert.equal(defSlotPositions.filter((pos) => pos === 'DEF').length, 3);
+  assert.equal(defSlotPositions.filter((pos) => pos === 'MED').length, 1);
+
+  // Team ratings & effective team OVR drop significantly when players are placed out of position
+  const demo = createDemoLeagueState('u_oop', 'Tester', 'oop_seed');
+  const club = demo.clubs[0];
+  const clubPlayers = demo.players.filter((p) => p.ownerClubId === club.id);
+  const naturalLineup = buildAutoLineup(clubPlayers, '4-3-3');
+  const naturalClub = {
+    ...club,
+    tactics: { ...club.tactics, formation: '4-3-3' as const, starterIds: naturalLineup.starterIds, benchIds: naturalLineup.benchIds },
+  };
+  // Swap goalkeeper (slot 0) with striker (slot 10)
+  const swappedIds = [...naturalLineup.starterIds];
+  [swappedIds[0], swappedIds[10]] = [swappedIds[10], swappedIds[0]];
+  const oopClub = {
+    ...naturalClub,
+    tactics: { ...naturalClub.tactics, starterIds: swappedIds },
+  };
+
+  const pMap = new Map(clubPlayers.map((p) => [p.id, p]));
+  const naturalTeamOvr = getEffectiveTeamOvr(naturalLineup.starterIds.map((id) => pMap.get(id)!), '4-3-3');
+  const oopTeamOvr = getEffectiveTeamOvr(swappedIds.map((id) => pMap.get(id)!), '4-3-3');
+  assert.ok(oopTeamOvr < naturalTeamOvr, `Expected OOP team OVR (${oopTeamOvr}) < natural (${naturalTeamOvr})`);
+
+  const naturalRatings = computeTeamRatings(naturalClub, clubPlayers, true);
+  const oopRatings = computeTeamRatings(oopClub, clubPlayers, true);
+  assert.ok(oopRatings.gk < naturalRatings.gk * 0.5, 'Outfield player in goal must severely drop GK rating');
+  assert.ok(oopRatings.atk < naturalRatings.atk, 'GK in striker slot must drop ATK rating');
 });
 
 test('End-to-end market bids, CPU sale, stadium upgrade, training limit (max 3), and round settlement', () => {

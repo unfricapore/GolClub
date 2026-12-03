@@ -1,7 +1,8 @@
 import React, { useMemo } from 'react';
 import { Clock, FastForward, Play, Shield, Users } from 'lucide-react';
 import type { Club, MatchRecord, Mentality, Player } from '../types/game';
-import { getClubStartingXI } from '../engine/matchSimulator';
+import { getOutOfPositionTooltip } from '../engine/calculations';
+import { getClubStartingXISlots, type StartingXISlot } from '../engine/matchSimulator';
 import { ClubCrest } from '../components/ClubCrest';
 import {
   getOvrBadgeClass,
@@ -59,16 +60,28 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
   onAdjustLineup,
   onStartMatch,
 }) => {
-  const homeXI = useMemo(() => getClubStartingXI(homeClub, homePlayers), [homeClub, homePlayers]);
-  const awayXI = useMemo(() => getClubStartingXI(awayClub, awayPlayers), [awayClub, awayPlayers]);
+  const homeSlots = useMemo(
+    () => getClubStartingXISlots(homeClub, homePlayers),
+    [homeClub, homePlayers]
+  );
+  const awaySlots = useMemo(
+    () => getClubStartingXISlots(awayClub, awayPlayers),
+    [awayClub, awayPlayers]
+  );
 
   const homeAvgOvr = useMemo(
-    () => (homeXI.length ? Math.round(homeXI.reduce((a, p) => a + p.ovr, 0) / homeXI.length) : 0),
-    [homeXI]
+    () =>
+      homeSlots.length
+        ? Math.round(homeSlots.reduce((a, s) => a + s.effectiveOvr, 0) / homeSlots.length)
+        : 0,
+    [homeSlots]
   );
   const awayAvgOvr = useMemo(
-    () => (awayXI.length ? Math.round(awayXI.reduce((a, p) => a + p.ovr, 0) / awayXI.length) : 0),
-    [awayXI]
+    () =>
+      awaySlots.length
+        ? Math.round(awaySlots.reduce((a, s) => a + s.effectiveOvr, 0) / awaySlots.length)
+        : 0,
+    [awaySlots]
   );
 
   const isCurrentRound = match.round === currentRound;
@@ -79,7 +92,13 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
   const totalAvg = homeAvgOvr + awayAvgOvr || 1;
   const homeSharePct = Math.round((homeAvgOvr / totalAvg) * 100);
 
-  const renderLineupColumn = (club: Club, xi: Player[], avgOvr: number, rank: number, sideLabel: string) => (
+  const renderLineupColumn = (
+    club: Club,
+    xiSlots: StartingXISlot[],
+    avgOvr: number,
+    rank: number,
+    sideLabel: string
+  ) => (
     <div className="bg-[#13221A] border border-[#24392E] rounded-xl overflow-hidden flex flex-col">
       <div className="px-4 py-3 bg-[#0E1A14] border-b border-[#24392E] flex items-center justify-between gap-2">
         <div className="flex items-center gap-2.5 min-w-0">
@@ -109,28 +128,55 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
       </div>
 
         <div className="divide-y divide-[#1E3127]">
-          {xi.map((p, idx) => {
+          {xiSlots.map((slot, idx) => {
+            const { player: p, slotPosition, compatibility, effectiveOvr } = slot;
             const tier = getTierFromOvr(p.ovr);
             const tierTheme = TIER_STYLES[tier];
+            const outOfPos = compatibility.isOutOfPosition;
+            const isSevere = compatibility.severity === 'severe' || compatibility.severity === 'critical';
+            const tooltip = getOutOfPositionTooltip(p, slotPosition) ?? undefined;
+            const alertPillClass = isSevere
+              ? 'bg-[rgba(220,38,38,0.25)] border border-[#EF4444] text-[#FCA5A5]'
+              : 'bg-[rgba(245,158,11,0.25)] border border-[#F59E0B] text-[#FDE68A]';
+            const alertOvrClass = isSevere
+              ? 'bg-[rgba(220,38,38,0.28)] border border-[#EF4444] text-[#FEE2E2] font-bold'
+              : 'bg-[rgba(245,158,11,0.28)] border border-[#F59E0B] text-[#FEF3C7] font-bold';
+            const avatarHaloClass = outOfPos
+              ? isSevere
+                ? 'rounded-md ring-2 ring-[#EF4444] shadow-[0_0_10px_rgba(239,68,68,0.55)]'
+                : 'rounded-md ring-2 ring-[#F59E0B] shadow-[0_0_10px_rgba(245,158,11,0.45)]'
+              : '';
             return (
               <div
                 key={p.id}
+                title={tooltip}
                 className="px-3.5 py-2 flex items-center justify-between gap-2.5 hover:bg-[#192C22] transition-colors"
               >
                 <div className="flex items-center gap-2.5 min-w-0">
                   <span className="font-mono text-[10px] text-[#6D8578] w-4 text-right shrink-0 tabular-nums">
                     {idx + 1}
                   </span>
-                  <PlayerAvatar
-                    seed={p.avatarSeed}
-                    tier={tier}
-                    primaryColor={club.primaryColor}
-                    secondaryColor={club.secondaryColor}
-                    size={30}
-                    darkFrame
-                  />
+                  <div className={`shrink-0 ${avatarHaloClass}`}>
+                    <PlayerAvatar
+                      seed={p.avatarSeed}
+                      tier={tier}
+                      primaryColor={club.primaryColor}
+                      secondaryColor={club.secondaryColor}
+                      size={30}
+                      darkFrame
+                    />
+                  </div>
                   <div className="min-w-0">
-                    <div className="text-xs font-semibold text-white truncate">{p.name}</div>
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="text-xs font-semibold text-white truncate">{p.name}</span>
+                      {outOfPos && (
+                        <span
+                          className={`inline-flex items-center px-1.5 py-0.5 rounded font-mono text-[9px] font-bold leading-none shrink-0 ${alertPillClass}`}
+                        >
+                          ⚠ {slotPosition} -{compatibility.penaltyPct}%
+                        </span>
+                      )}
+                    </div>
                     <div className="text-[10px] font-mono text-[#8DA497]">
                       <span className="text-[#C4D4CA] font-bold">{p.position}</span>
                       {' · '}
@@ -143,9 +189,12 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
                   </div>
                 </div>
                 <span
-                  className={`font-mono text-xs px-2 py-0.5 rounded shrink-0 tabular-nums ${tierTheme.ovrBadge}`}
+                  title={tooltip}
+                  className={`font-mono text-xs px-2 py-0.5 rounded shrink-0 tabular-nums ${
+                    outOfPos ? alertOvrClass : tierTheme.ovrBadge
+                  }`}
                 >
-                  {p.ovr}
+                  {effectiveOvr}
                 </span>
               </div>
             );
@@ -164,7 +213,7 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
                       <div className="flex items-center gap-2 text-xs text-[#A3B8AC]">
                         <Shield className="w-4 h-4 text-[#86EFAC] shrink-0" />
                         <span>
-                          Previa Oficial · Jornada {match.round} ·{' '}
+                          Previa Oficial · Jornada {match.round} · 6 min reales ·{' '}
                           {new Date(match.scheduledAt).toLocaleString('es-ES', {
                             day: '2-digit',
                             month: '2-digit',
@@ -208,8 +257,8 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
 
                       {/* Side-by-Side Starting XIs (full 11 players each, scrolled together by the modal body) */}
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        {renderLineupColumn(homeClub, homeXI, homeAvgOvr, homeRank, `Local · ${homeClub.isBot ? 'IA Bot' : homeClub.managerName}`)}
-                        {renderLineupColumn(awayClub, awayXI, awayAvgOvr, awayRank, `Visitante · ${awayClub.isBot ? 'IA Bot' : awayClub.managerName}`)}
+                        {renderLineupColumn(homeClub, homeSlots, homeAvgOvr, homeRank, `Local · ${homeClub.isBot ? 'IA Bot' : homeClub.managerName}`)}
+                        {renderLineupColumn(awayClub, awaySlots, awayAvgOvr, awayRank, `Visitante · ${awayClub.isBot ? 'IA Bot' : awayClub.managerName}`)}
                       </div>
                     </div>
 

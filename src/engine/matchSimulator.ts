@@ -8,18 +8,31 @@ import type {
   MatchTeamStats,
   Mentality,
   Player,
+  Position,
 } from '../types/game';
 import {
   calculateAttendanceAndGateReceipts,
   calculateFanHappinessDelta,
   calculateProratedSalaryExpense,
   calculateProratedSponsorIncome,
+  FORMATIONS,
+  getEffectiveOvr,
+  getPositionCompatibility,
   getTierFromOvr,
+  type PositionCompatibility,
 } from './calculations';
 import { createSeededRng } from './generators';
 
-export const REAL_MATCH_DURATION_MS = 9 * 60 * 1000; // 9 real minutes = 94 match minutes (~10 min/real min)
+export const REAL_MATCH_DURATION_MS = 6 * 60 * 1000; // 6 real minutes (360s) = 94 match minutes (~3.83s/match min)
 export const TOTAL_MATCH_MINUTES = 94;
+
+export interface StartingXISlot {
+  slotIndex: number;
+  slotPosition: Position;
+  player: Player;
+  compatibility: PositionCompatibility;
+  effectiveOvr: number;
+}
 
 interface TeamRatings {
   atk: number;
@@ -31,6 +44,7 @@ interface TeamRatings {
   attackers: Player[];
   defenders: Player[];
   keeper: Player | null;
+  slotMultiplierByPlayerId: Map<string, number>;
 }
 
 function getMentalityMods(mentality: Mentality): { atk: number; def: number } {
@@ -52,33 +66,65 @@ export function getClubStartingXI(club: Club, clubPlayers: Player[]): Player[] {
   return [...ordered, ...fill].slice(0, 11);
 }
 
+export function getClubStartingXISlots(club: Club, clubPlayers: Player[]): StartingXISlot[] {
+  const starters = getClubStartingXI(club, clubPlayers);
+  const slots = FORMATIONS[club.tactics.formation].slots;
+  return starters.map((player, idx) => {
+    const slotPosition = slots[idx]?.position ?? player.position;
+    const compatibility = getPositionCompatibility(player.position, slotPosition);
+    const effectiveOvr = getEffectiveOvr(player, slotPosition);
+    return {
+      slotIndex: idx,
+      slotPosition,
+      player,
+      compatibility,
+      effectiveOvr,
+    };
+  });
+}
+
 export function computeTeamRatings(club: Club, clubPlayers: Player[], isHome: boolean): TeamRatings {
-  const active = getClubStartingXI(club, clubPlayers);
+  const slotted = getClubStartingXISlots(club, clubPlayers);
+  const active = slotted.map((s) => s.player);
 
   const staminaFactor = (p: Player) => 0.72 + (Math.max(10, p.stamina) / 100) * 0.28;
   const homeBonus = isHome ? 1.02 + (club.fanHappiness / 100) * 0.05 : 1.0;
   const mods = getMentalityMods(club.tactics.mentality);
 
-  const avg = (list: Player[], fn: (p: Player) => number, fallback: number) =>
+  const avg = (list: StartingXISlot[], fn: (p: Player) => number, fallback: number) =>
     list.length === 0
       ? fallback
-      : list.reduce((acc, p) => acc + fn(p) * staminaFactor(p), 0) / list.length;
+      : list.reduce(
+          (acc, s) => acc + fn(s.player) * s.compatibility.multiplier * staminaFactor(s.player),
+          0
+        ) / list.length;
 
-  const gks = active.filter((p) => p.position === 'POR');
-  const defs = active.filter((p) => p.position === 'DEF');
-  const meds = active.filter((p) => p.position === 'MED');
-  const dels = active.filter((p) => p.position === 'DEL');
+  const gks = slotted.filter((s) => s.slotPosition === 'POR');
+  const defs = slotted.filter((s) => s.slotPosition === 'DEF');
+  const meds = slotted.filter((s) => s.slotPosition === 'MED');
+  const dels = slotted.filter((s) => s.slotPosition === 'DEL');
 
-  const baseOvr = avg(active, (p) => p.ovr, 48);
+  const baseOvr = avg(slotted, (p) => p.ovr, 48);
 
-  const atk = avg([...dels, ...meds], (p) => p.stats.atk * 0.65 + p.stats.dri * 0.35, baseOvr) * mods.atk * homeBonus;
-  const mid = avg(meds.length ? meds : active, (p) => p.stats.pas * 0.55 + p.stats.dri * 0.45, baseOvr) * homeBonus;
-  const def = avg(defs.length ? defs : active, (p) => p.stats.def * 0.75 + p.stats.pas * 0.25, baseOvr) * mods.def * homeBonus;
-  const gk = avg(gks.length ? gks : active, (p) => p.stats.gk, baseOvr * 0.85) * homeBonus;
+  const atk =
+    avg([...dels, ...meds], (p) => p.stats.atk * 0.65 + p.stats.dri * 0.35, baseOvr) *
+    mods.atk *
+    homeBonus;
+  const mid =
+    avg(meds.length ? meds : slotted, (p) => p.stats.pas * 0.55 + p.stats.dri * 0.45, baseOvr) *
+    homeBonus;
+  const def =
+    avg(defs.length ? defs : slotted, (p) => p.stats.def * 0.75 + p.stats.pas * 0.25, baseOvr) *
+    mods.def *
+    homeBonus;
+  const gk = avg(gks.length ? gks : slotted, (p) => p.stats.gk, baseOvr * 0.85) * homeBonus;
 
-  const attackers = [...dels, ...meds];
-  const defenders = [...defs, ...meds];
-  const outfield = active.filter((p) => p.position !== 'POR');
+  const attackers = [...dels, ...meds].map((s) => s.player);
+  const defenders = [...defs, ...meds].map((s) => s.player);
+  const outfield = slotted.filter((s) => s.slotPosition !== 'POR').map((s) => s.player);
+  const slotMultiplierByPlayerId = new Map(
+    slotted.map((s) => [s.player.id, s.compatibility.multiplier])
+  );
 
   return {
     atk,
@@ -89,7 +135,8 @@ export function computeTeamRatings(club: Club, clubPlayers: Player[], isHome: bo
     outfield: outfield.length ? outfield : active,
     attackers: attackers.length ? attackers : active,
     defenders: defenders.length ? defenders : active,
-    keeper: gks[0] ?? active[0] ?? null,
+    keeper: gks[0]?.player ?? active[0] ?? null,
+    slotMultiplierByPlayerId,
   };
 }
 
@@ -191,14 +238,14 @@ export function computeMatchAnalytics(
   awayPlayers: Player[]
 ): MatchAnalytics {
   const { homeStats, awayStats } = computePartialMatchStats(match.timeline, TOTAL_MATCH_MINUTES);
-  const homeXI = getClubStartingXI(homeClub, homePlayers);
-  const awayXI = getClubStartingXI(awayClub, awayPlayers);
+  const homeSlots = getClubStartingXISlots(homeClub, homePlayers);
+  const awaySlots = getClubStartingXISlots(awayClub, awayPlayers);
 
   const ratingRng = createSeededRng(`ratings_${match.id}_s${match.season}_r${match.round}`);
 
   const buildClubRatings = (
     club: Club,
-    xi: Player[],
+    xiSlots: StartingXISlot[],
     side: 'home' | 'away',
     goalsFor: number,
     goalsAgainst: number
@@ -207,7 +254,7 @@ export function computeMatchAnalytics(
     const lost = goalsFor < goalsAgainst;
     const cleanSheet = goalsAgainst === 0;
 
-    return xi.map((p) => {
+    return xiSlots.map(({ player: p, slotPosition, effectiveOvr }) => {
       let goals = 0;
       let penaltyGoals = 0;
       let assists = 0;
@@ -233,19 +280,19 @@ export function computeMatchAnalytics(
           }
           if (ev.kind === 'injury' && ev.playerId === p.id) injured = true;
         } else if (ev.team !== 'neutral') {
-          // Saves credited to opposing goalkeeper
+          // Saves credited to opposing goalkeeper (player assigned to POR slot)
           if (
             (ev.kind === 'shot_saved' || (ev.kind === 'penalty_missed' && ev.keeperId)) &&
-            (ev.keeperId === p.id || (p.position === 'POR' && ev.keeperName === p.name))
+            (ev.keeperId === p.id || (slotPosition === 'POR' && ev.keeperName === p.name))
           ) {
             saves += 1;
           }
         }
       }
 
-      // Base rating around 6.0 with small realistic OVR + match-flow jitter
+      // Base rating around 6.0 with small realistic effective OVR + match-flow jitter
       const jitter = (ratingRng() - 0.42) * 0.7;
-      const ovrInfluence = ((p.ovr - 55) / 100) * 0.5;
+      const ovrInfluence = ((effectiveOvr - 55) / 100) * 0.5;
       let score = 6.0 + jitter + ovrInfluence;
 
       if (won) score += 0.55;
@@ -257,7 +304,7 @@ export function computeMatchAnalytics(
       score += assists * 0.7;
       score += Math.min(2.4, saves * 0.38);
 
-      if (p.position === 'POR' || p.position === 'DEF') {
+      if (slotPosition === 'POR' || slotPosition === 'DEF') {
         if (cleanSheet) score += 0.65;
         else score -= Math.min(1.6, goalsAgainst * 0.32);
       }
@@ -290,8 +337,8 @@ export function computeMatchAnalytics(
     });
   };
 
-  const homeRatings = buildClubRatings(homeClub, homeXI, 'home', match.homeScore, match.awayScore);
-  const awayRatings = buildClubRatings(awayClub, awayXI, 'away', match.awayScore, match.homeScore);
+  const homeRatings = buildClubRatings(homeClub, homeSlots, 'home', match.homeScore, match.awayScore);
+  const awayRatings = buildClubRatings(awayClub, awaySlots, 'away', match.awayScore, match.homeScore);
   const allRatings = [...homeRatings, ...awayRatings];
 
   const winnerClubId =
@@ -408,7 +455,11 @@ export function simulateDeterministicMatch(
       const keeper = defR.keeper;
       const takerName = taker?.name ?? atkClub.shortName;
       const keeperName = keeper?.name ?? `Portero ${defClub.shortName}`;
-      const convProb = Math.max(0.64, Math.min(0.88, 0.76 + ((taker?.stats.atk ?? 60) - (keeper?.stats.gk ?? 58)) / 220));
+      const takerMult = taker ? (atkR.slotMultiplierByPlayerId.get(taker.id) ?? 1) : 1;
+      const keeperMult = keeper ? (defR.slotMultiplierByPlayerId.get(keeper.id) ?? 1) : 1;
+      const effTakerAtk = (taker?.stats.atk ?? 60) * takerMult;
+      const effKeeperGk = (keeper?.stats.gk ?? 58) * keeperMult;
+      const convProb = Math.max(0.64, Math.min(0.88, 0.76 + (effTakerAtk - effKeeperGk) / 220));
 
       if (rng() < convProb) {
         if (homeHasBall) homeScore++;
@@ -455,7 +506,9 @@ export function simulateDeterministicMatch(
       const shooterName = shooter?.name ?? atkClub.shortName;
       const keeperName = keeper?.name ?? `Portero ${defClub.shortName}`;
 
-      const shotQuality = (atkR.atk + (shooter?.stats.atk ?? 55)) / 2;
+      const shooterMult = shooter ? (atkR.slotMultiplierByPlayerId.get(shooter.id) ?? 1) : 1;
+      const effShooterAtk = (shooter?.stats.atk ?? 55) * shooterMult;
+      const shotQuality = (atkR.atk + effShooterAtk) / 2;
       const defenseWall = defR.def * 0.45 + defR.gk * 0.55;
       const goalProb = Math.max(0.14, Math.min(0.45, 0.25 + (shotQuality - defenseWall) / 145));
       const outcomeRoll = rng();
@@ -640,7 +693,7 @@ export function simulateDeterministicMatch(
 
 /**
  * Computes the synchronized match minute for all clients from match start timestamp.
- * 1x speed = 9 real minutes (540s) for 94 game minutes (~5.74s per match minute, ~10 match min / real min).
+ * 1x speed = 6 real minutes (360s) for 94 game minutes (~3.83s per match minute, ~15.7 match min / real min).
  */
 export function getSynchronizedMatchMinute(
   startMs: number,

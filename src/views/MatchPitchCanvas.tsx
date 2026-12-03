@@ -228,10 +228,10 @@ export const MatchPitchCanvas: React.FC<MatchPitchCanvasProps> = ({
       if (!paused) {
         const dx = targetX - ballX;
         const dy = targetY - ballY;
-        ballX += dx * 0.085;
-        ballY += dy * 0.085;
-        ballSpin += Math.hypot(dx, dy) * 0.018 + 0.05;
-        phase += 0.065;
+        ballX += dx * 0.115;
+        ballY += dy * 0.115;
+        ballSpin += Math.hypot(dx, dy) * 0.022 + 0.055;
+        phase += 0.075;
       }
 
       // 1. Mowed stadium grass vertical stripes
@@ -394,15 +394,15 @@ export const MatchPitchCanvas: React.FC<MatchPitchCanvasProps> = ({
         }
       }
 
-      // Interpolate positions smoothly
+      // Interpolate positions smoothly (calibrated for 6-minute real-time match pace)
       if (!paused) {
         homeTargets.forEach((t, i) => {
-          homePos[i].x += (t.x - homePos[i].x) * 0.08;
-          homePos[i].y += (t.y - homePos[i].y) * 0.08;
+          homePos[i].x += (t.x - homePos[i].x) * 0.105;
+          homePos[i].y += (t.y - homePos[i].y) * 0.105;
         });
         awayTargets.forEach((t, i) => {
-          awayPos[i].x += (t.x - awayPos[i].x) * 0.08;
-          awayPos[i].y += (t.y - awayPos[i].y) * 0.08;
+          awayPos[i].x += (t.x - awayPos[i].x) * 0.105;
+          awayPos[i].y += (t.y - awayPos[i].y) * 0.105;
         });
       }
 

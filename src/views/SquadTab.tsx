@@ -1,11 +1,24 @@
-import React, { useMemo, useState } from 'react';
-import { ArrowLeftRight, Sparkles } from 'lucide-react';
-import type { Club, FormationId, LeagueState, Mentality, Player, Position } from '../types/game';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowLeftRight, GripVertical, Info, Sparkles, X } from 'lucide-react';
+import type {
+  Club,
+  FormationId,
+  LeagueState,
+  Mentality,
+  Player,
+  PlayerTier,
+  Position,
+} from '../types/game';
 import {
   calculateProratedSalaryExpense,
   FORMATIONS,
   formatMoney,
+  getEffectiveOvr,
+  getEffectiveTeamOvr,
+  getOutOfPositionTooltip,
+  getPositionCompatibility,
   getTierLabel,
+  POSITION_TACTICAL_ORDER,
 } from '../engine/calculations';
 import { buildAutoLineup } from '../engine/generators';
 import {
@@ -34,6 +47,99 @@ const MENTALITIES: { id: Mentality; label: string; desc: string }[] = [
   { id: 'offensive', label: 'Ofensiva', desc: '+9% Ataque · -8% Defensa' },
 ];
 
+const TIER_RANK: Record<PlayerTier, number> = {
+  bronze: 0,
+  silver: 1,
+  gold: 2,
+  diamond: 3,
+};
+
+const TIER_GUIDE_ITEMS: {
+  tier: PlayerTier;
+  label: string;
+  range: string;
+  desc: string;
+}[] = [
+  {
+    tier: 'bronze',
+    label: 'Bronce',
+    range: '0–59',
+    desc: 'Jugadores base de plantilla, canteranos y piezas de rotación inicial.',
+  },
+  {
+    tier: 'silver',
+    label: 'Plata',
+    range: '60–75',
+    desc: 'Titulares sólidos y regulares que sostienen la competitividad en liga.',
+  },
+  {
+    tier: 'gold',
+    label: 'Oro',
+    range: '76–90',
+    desc: 'Estrellas determinantes capaces de inclinar partidos decisivos.',
+  },
+  {
+    tier: 'diamond',
+    label: 'Diamante',
+    range: '91–99',
+    desc: 'Élite absoluta del campeonato y cracks generacionales de máximo impacto.',
+  },
+];
+
+type RosterSortKey =
+  | 'name'
+  | 'position'
+  | 'tier'
+  | 'ovr'
+  | 'atk'
+  | 'def'
+  | 'gk'
+  | 'pas'
+  | 'dri'
+  | 'marketValue';
+
+type SortDirection = 'asc' | 'desc';
+
+function getDefaultSortDirection(key: RosterSortKey): SortDirection {
+  if (key === 'name' || key === 'position') return 'asc';
+  return 'desc';
+}
+
+interface PendingDrag {
+  playerId: string;
+  pointerId: number;
+  pointerType: string;
+  startX: number;
+  startY: number;
+}
+
+interface ActiveDrag {
+  playerId: string;
+  pointerId: number;
+  pointerType: string;
+  x: number;
+  y: number;
+}
+
+const MOUSE_DRAG_DISTANCE_PX = 6;
+const TOUCH_HOLD_DELAY_MS = 180;
+const TOUCH_MOVE_TOLERANCE_PX = 8;
+
+function findDropTargetPlayerId(clientX: number, clientY: number, excludeId: string): string | null {
+  if (typeof document.elementsFromPoint !== 'function') return null;
+  const elements = document.elementsFromPoint(clientX, clientY);
+  for (const el of elements) {
+    const dropEl = (el as HTMLElement).closest?.('[data-drop-player-id]') as HTMLElement | null;
+    if (dropEl) {
+      const targetId = dropEl.dataset.dropPlayerId;
+      if (targetId && targetId !== excludeId) {
+        return targetId;
+      }
+    }
+  }
+  return null;
+}
+
 export const SquadTab: React.FC<SquadTabProps> = ({
   league,
   myClub,
@@ -41,7 +147,33 @@ export const SquadTab: React.FC<SquadTabProps> = ({
   onToggleForSale,
 }) => {
   const [selectedPlayerId, setSelectedPlayerId] = useState<string | null>(null);
+  const [activeDrag, setActiveDrag] = useState<ActiveDrag | null>(null);
+  const [overPlayerId, setOverPlayerId] = useState<string | null>(null);
   const [posFilter, setPosFilter] = useState<'ALL' | Position>('ALL');
+  const [sortKey, setSortKey] = useState<RosterSortKey>('ovr');
+  const [sortDir, setSortDir] = useState<SortDirection>('desc');
+  const [showTierGuide, setShowTierGuide] = useState(false);
+
+  const pendingDragRef = useRef<PendingDrag | null>(null);
+  const activeDragRef = useRef<ActiveDrag | null>(null);
+  const overPlayerIdRef = useRef<string | null>(null);
+  const touchTimerRef = useRef<number | null>(null);
+  const suppressClickUntilRef = useRef<number>(0);
+
+  activeDragRef.current = activeDrag;
+  overPlayerIdRef.current = overPlayerId;
+
+  // Close "Rangos" popover/modal with Esc
+  useEffect(() => {
+    if (!showTierGuide) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowTierGuide(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showTierGuide]);
 
   const myPlayers = useMemo(
     () => league.players.filter((p) => p.ownerClubId === myClub.id),
@@ -49,20 +181,282 @@ export const SquadTab: React.FC<SquadTabProps> = ({
   );
   const playerMap = useMemo(() => new Map(myPlayers.map((p) => [p.id, p])), [myPlayers]);
 
-  const starters = myClub.tactics.starterIds
-    .map((id) => playerMap.get(id))
-    .filter((p): p is Player => Boolean(p));
-  const bench = myPlayers.filter((p) => !myClub.tactics.starterIds.includes(p.id));
+  const starters = useMemo(
+    () =>
+      myClub.tactics.starterIds
+        .map((id) => playerMap.get(id))
+        .filter((p): p is Player => Boolean(p)),
+    [myClub.tactics.starterIds, playerMap]
+  );
+  const bench = useMemo(
+    () => myPlayers.filter((p) => !myClub.tactics.starterIds.includes(p.id)),
+    [myPlayers, myClub.tactics.starterIds]
+  );
 
-  const teamOvr = useMemo(() => {
-    if (starters.length === 0) return 0;
-    return Math.round(starters.reduce((acc, p) => acc + p.ovr, 0) / starters.length);
-  }, [starters]);
+  const slots = FORMATIONS[myClub.tactics.formation].slots;
+
+  const teamOvr = useMemo(
+    () => getEffectiveTeamOvr(starters, myClub.tactics.formation),
+    [starters, myClub.tactics.formation]
+  );
+
+  const outOfPosCount = useMemo(() => {
+    let count = 0;
+    for (let i = 0; i < Math.min(starters.length, slots.length); i++) {
+      if (getPositionCompatibility(starters[i].position, slots[i].position).isOutOfPosition) {
+        count++;
+      }
+    }
+    return count;
+  }, [starters, slots]);
 
   const totalSeasonSalary = myPlayers.reduce((acc, p) => acc + p.seasonSalary, 0);
   const salaryPerRound = calculateProratedSalaryExpense(myPlayers, league.totalRounds || 18);
 
-  const slots = FORMATIONS[myClub.tactics.formation].slots;
+  const swapPlayersById = useCallback(
+    (idA: string, idB: string) => {
+      if (idA === idB) return;
+      const sIds = [...myClub.tactics.starterIds];
+      const bIds = bench.map((p) => p.id);
+
+      const idxAStart = sIds.indexOf(idA);
+      const idxBStart = sIds.indexOf(idB);
+      const idxABench = bIds.indexOf(idA);
+      const idxBBench = bIds.indexOf(idB);
+
+      if (idxAStart >= 0 && idxBStart >= 0) {
+        [sIds[idxAStart], sIds[idxBStart]] = [sIds[idxBStart], sIds[idxAStart]];
+      } else if (idxAStart >= 0 && idxBBench >= 0) {
+        sIds[idxAStart] = idB;
+        bIds[idxBBench] = idA;
+      } else if (idxABench >= 0 && idxBStart >= 0) {
+        sIds[idxBStart] = idA;
+        bIds[idxABench] = idB;
+      } else {
+        return;
+      }
+
+      onUpdateTactics(myClub.tactics.formation, myClub.tactics.mentality, sIds, bIds);
+    },
+    [bench, myClub.tactics.formation, myClub.tactics.mentality, myClub.tactics.starterIds, onUpdateTactics]
+  );
+
+  const swapRef = useRef(swapPlayersById);
+  swapRef.current = swapPlayersById;
+
+  const clearTouchTimer = useCallback(() => {
+    if (touchTimerRef.current !== null) {
+      window.clearTimeout(touchTimerRef.current);
+      touchTimerRef.current = null;
+    }
+  }, []);
+
+  const resetDrag = useCallback(() => {
+    clearTouchTimer();
+    pendingDragRef.current = null;
+    activeDragRef.current = null;
+    overPlayerIdRef.current = null;
+    setActiveDrag(null);
+    setOverPlayerId(null);
+  }, [clearTouchTimer]);
+
+  // Global Pointer + Touch Events listeners for reliable Desktop (mouse) + Mobile (touch) Drag & Drop
+  useEffect(() => {
+    const updateActivePosition = (clientX: number, clientY: number) => {
+      const active = activeDragRef.current;
+      if (!active) return;
+      const next: ActiveDrag = {
+        ...active,
+        x: clientX,
+        y: clientY,
+      };
+      activeDragRef.current = next;
+      setActiveDrag(next);
+      const targetId = findDropTargetPlayerId(clientX, clientY, active.playerId);
+      if (targetId !== overPlayerIdRef.current) {
+        overPlayerIdRef.current = targetId;
+        setOverPlayerId(targetId);
+      }
+    };
+
+    const finishActiveDrag = (clientX: number, clientY: number) => {
+      const active = activeDragRef.current;
+      if (!active) return;
+      const finalTarget =
+        findDropTargetPlayerId(clientX, clientY, active.playerId) ?? overPlayerIdRef.current;
+      suppressClickUntilRef.current = Date.now() + 260;
+      if (finalTarget && finalTarget !== active.playerId) {
+        swapRef.current(active.playerId, finalTarget);
+      }
+      resetDrag();
+    };
+
+    const handlePointerMove = (e: PointerEvent) => {
+      const active = activeDragRef.current;
+      if (active) {
+        if (e.pointerId !== active.pointerId) return;
+        updateActivePosition(e.clientX, e.clientY);
+        return;
+      }
+
+      const pending = pendingDragRef.current;
+      if (!pending || e.pointerId !== pending.pointerId) return;
+
+      const dist = Math.hypot(e.clientX - pending.startX, e.clientY - pending.startY);
+
+      if (pending.pointerType === 'touch') {
+        // User moved finger before hold delay finished -> let native scroll take over
+        if (dist > TOUCH_MOVE_TOLERANCE_PX) {
+          clearTouchTimer();
+          pendingDragRef.current = null;
+        }
+      } else if (dist >= MOUSE_DRAG_DISTANCE_PX) {
+        const started: ActiveDrag = {
+          playerId: pending.playerId,
+          pointerId: pending.pointerId,
+          pointerType: pending.pointerType,
+          x: e.clientX,
+          y: e.clientY,
+        };
+        pendingDragRef.current = null;
+        activeDragRef.current = started;
+        setActiveDrag(started);
+        setSelectedPlayerId(null);
+        const targetId = findDropTargetPlayerId(e.clientX, e.clientY, started.playerId);
+        overPlayerIdRef.current = targetId;
+        setOverPlayerId(targetId);
+      }
+    };
+
+    const handleTouchMove = (e: TouchEvent) => {
+      // Prevent page/bench scroll ONLY while a touch drag is actively in progress
+      const active = activeDragRef.current;
+      if (active) {
+        e.preventDefault();
+        const touch = e.touches[0];
+        if (touch) {
+          updateActivePosition(touch.clientX, touch.clientY);
+        }
+      }
+    };
+
+    const handleTouchEnd = (e: TouchEvent) => {
+      const active = activeDragRef.current;
+      if (active && active.pointerType === 'touch') {
+        const touch = e.changedTouches[0];
+        finishActiveDrag(touch ? touch.clientX : active.x, touch ? touch.clientY : active.y);
+      }
+    };
+
+    const handlePointerUp = (e: PointerEvent) => {
+      const active = activeDragRef.current;
+      if (active && e.pointerId === active.pointerId) {
+        finishActiveDrag(e.clientX, e.clientY);
+        return;
+      }
+
+      if (pendingDragRef.current && e.pointerId === pendingDragRef.current.pointerId) {
+        clearTouchTimer();
+        pendingDragRef.current = null;
+      }
+    };
+
+    const handlePointerCancel = (e: PointerEvent) => {
+      // On mobile browsers, touch pointercancel can fire if scroll was briefly probed;
+      // keep active touch drag alive for touchend, only reset mouse/pen or pending drags.
+      if (pendingDragRef.current && e.pointerId === pendingDragRef.current.pointerId) {
+        clearTouchTimer();
+        pendingDragRef.current = null;
+      }
+      if (
+        activeDragRef.current &&
+        e.pointerId === activeDragRef.current.pointerId &&
+        activeDragRef.current.pointerType !== 'touch'
+      ) {
+        resetDrag();
+      }
+    };
+
+    window.addEventListener('pointermove', handlePointerMove, { passive: true });
+    window.addEventListener('touchmove', handleTouchMove, { passive: false });
+    window.addEventListener('touchend', handleTouchEnd, { passive: true });
+    window.addEventListener('touchcancel', resetDrag, { passive: true });
+    window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', handlePointerCancel);
+    return () => {
+      clearTouchTimer();
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('touchmove', handleTouchMove);
+      window.removeEventListener('touchend', handleTouchEnd);
+      window.removeEventListener('touchcancel', resetDrag);
+      window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerCancel);
+    };
+  }, [clearTouchTimer, resetDrag]);
+
+  // Smooth viewport edge auto-scroll during active drag (critical on mobile where Bench sits below Pitch)
+  useEffect(() => {
+    if (!activeDrag) return;
+    let rafId = 0;
+    const EDGE_PX = 76;
+    const MAX_STEP = 12;
+
+    const tick = () => {
+      const cur = activeDragRef.current;
+      if (!cur) return;
+      const vh = window.innerHeight;
+      if (cur.y < EDGE_PX) {
+        const ratio = (EDGE_PX - cur.y) / EDGE_PX;
+        window.scrollBy(0, -Math.max(2, Math.round(MAX_STEP * ratio)));
+      } else if (cur.y > vh - EDGE_PX) {
+        const ratio = (cur.y - (vh - EDGE_PX)) / EDGE_PX;
+        window.scrollBy(0, Math.max(2, Math.round(MAX_STEP * ratio)));
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [Boolean(activeDrag)]);
+
+  const handlePlayerPointerDown = (playerId: string, e: React.PointerEvent) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+
+    clearTouchTimer();
+    const pending: PendingDrag = {
+      playerId,
+      pointerId: e.pointerId,
+      pointerType: e.pointerType,
+      startX: e.clientX,
+      startY: e.clientY,
+    };
+    pendingDragRef.current = pending;
+
+    if (e.pointerType === 'touch') {
+      touchTimerRef.current = window.setTimeout(() => {
+        const current = pendingDragRef.current;
+        if (!current || current.pointerId !== pending.pointerId) return;
+        const started: ActiveDrag = {
+          playerId: current.playerId,
+          pointerId: current.pointerId,
+          pointerType: current.pointerType,
+          x: current.startX,
+          y: current.startY,
+        };
+        pendingDragRef.current = null;
+        activeDragRef.current = started;
+        setActiveDrag(started);
+        setSelectedPlayerId(null);
+        if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+          try {
+            navigator.vibrate(14);
+          } catch {
+            // ignore unsupported vibration errors
+          }
+        }
+      }, TOUCH_HOLD_DELAY_MS);
+    }
+  };
 
   const handleFormationChange = (formation: FormationId) => {
     const auto = buildAutoLineup(myPlayers, formation);
@@ -72,11 +466,17 @@ export const SquadTab: React.FC<SquadTabProps> = ({
 
   const handleAutoPick = () => {
     const auto = buildAutoLineup(myPlayers, myClub.tactics.formation);
-    onUpdateTactics(myClub.tactics.formation, myClub.tactics.mentality, auto.starterIds, auto.benchIds);
+    onUpdateTactics(
+      myClub.tactics.formation,
+      myClub.tactics.mentality,
+      auto.starterIds,
+      auto.benchIds
+    );
     setSelectedPlayerId(null);
   };
 
   const handleSelectForSwap = (playerId: string) => {
+    if (Date.now() < suppressClickUntilRef.current) return;
     if (!selectedPlayerId) {
       setSelectedPlayerId(playerId);
       return;
@@ -85,33 +485,96 @@ export const SquadTab: React.FC<SquadTabProps> = ({
       setSelectedPlayerId(null);
       return;
     }
-
-    const sIds = [...myClub.tactics.starterIds];
-    const bIds = bench.map((p) => p.id);
-
-    const idxAStart = sIds.indexOf(selectedPlayerId);
-    const idxBStart = sIds.indexOf(playerId);
-    const idxABench = bIds.indexOf(selectedPlayerId);
-    const idxBBench = bIds.indexOf(playerId);
-
-    if (idxAStart >= 0 && idxBStart >= 0) {
-      [sIds[idxAStart], sIds[idxBStart]] = [sIds[idxBStart], sIds[idxAStart]];
-    } else if (idxAStart >= 0 && idxBBench >= 0) {
-      sIds[idxAStart] = playerId;
-      bIds[idxBBench] = selectedPlayerId;
-    } else if (idxABench >= 0 && idxBStart >= 0) {
-      sIds[idxBStart] = selectedPlayerId;
-      bIds[idxABench] = playerId;
-    }
-
-    onUpdateTactics(myClub.tactics.formation, myClub.tactics.mentality, sIds, bIds);
+    swapPlayersById(selectedPlayerId, playerId);
     setSelectedPlayerId(null);
+  };
+
+  const activeDragPlayer = activeDrag ? playerMap.get(activeDrag.playerId) ?? null : null;
+
+  const handleSortClick = (key: RosterSortKey) => {
+    if (sortKey === key) {
+      setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortKey(key);
+      setSortDir(getDefaultSortDirection(key));
+    }
   };
 
   const filteredRoster = useMemo(() => {
     const list = posFilter === 'ALL' ? myPlayers : myPlayers.filter((p) => p.position === posFilter);
-    return [...list].sort((a, b) => b.ovr - a.ovr);
-  }, [myPlayers, posFilter]);
+    const dir = sortDir === 'asc' ? 1 : -1;
+
+    return [...list].sort((a, b) => {
+      switch (sortKey) {
+        case 'name':
+          return a.name.localeCompare(b.name, 'es', { sensitivity: 'base' }) * dir;
+        case 'position': {
+          const diff = POSITION_TACTICAL_ORDER[a.position] - POSITION_TACTICAL_ORDER[b.position];
+          return diff !== 0 ? diff * dir : b.ovr - a.ovr;
+        }
+        case 'tier': {
+          const tierA = TIER_RANK[getTierFromOvr(a.ovr)];
+          const tierB = TIER_RANK[getTierFromOvr(b.ovr)];
+          if (tierA !== tierB) return (tierA - tierB) * dir;
+          return (a.ovr - b.ovr) * dir || a.name.localeCompare(b.name, 'es');
+        }
+        case 'ovr':
+          return (a.ovr - b.ovr) * dir || a.name.localeCompare(b.name, 'es');
+        case 'atk':
+          return (a.stats.atk - b.stats.atk) * dir || b.ovr - a.ovr;
+        case 'def':
+          return (a.stats.def - b.stats.def) * dir || b.ovr - a.ovr;
+        case 'gk':
+          return (a.stats.gk - b.stats.gk) * dir || b.ovr - a.ovr;
+        case 'pas':
+          return (a.stats.pas - b.stats.pas) * dir || b.ovr - a.ovr;
+        case 'dri':
+          return (a.stats.dri - b.stats.dri) * dir || b.ovr - a.ovr;
+        case 'marketValue':
+          return (a.marketValue - b.marketValue) * dir || b.ovr - a.ovr;
+        default:
+          return b.ovr - a.ovr;
+      }
+    });
+  }, [myPlayers, posFilter, sortKey, sortDir]);
+
+  const renderSortHeader = (
+    key: RosterSortKey,
+    label: string,
+    align: 'left' | 'right' = 'right',
+    paddingClass = 'py-2.5 px-2'
+  ) => {
+    const isActive = sortKey === key;
+    const ariaSort = isActive ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none';
+    return (
+      <th
+        aria-sort={ariaSort}
+        className={`${paddingClass} ${align === 'right' ? 'text-right' : 'text-left'} select-none`}
+      >
+        <button
+          type="button"
+          onClick={() => handleSortClick(key)}
+          className={`inline-flex items-center gap-1 font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+            align === 'right' ? 'justify-end ml-auto' : 'justify-start'
+          } ${
+            isActive
+              ? 'text-[var(--text-primary)]'
+              : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+          }`}
+        >
+          <span>{label}</span>
+          <span
+            aria-hidden="true"
+            className={`text-[9px] leading-none ${
+              isActive ? 'text-[var(--accent-bright)] opacity-100' : 'opacity-35'
+            }`}
+          >
+            {isActive ? (sortDir === 'asc' ? '▲' : '▼') : '▼'}
+          </span>
+        </button>
+      </th>
+    );
+  };
 
   return (
     <div className="space-y-6">
@@ -124,8 +587,22 @@ export const SquadTab: React.FC<SquadTabProps> = ({
               <h2 className="font-display text-2xl font-bold text-[var(--text-primary)]">
                 Pizarra Táctica · Once Titular
               </h2>
-              <p className="text-xs text-[var(--text-secondary)]">
-                Media del once: <strong className="font-mono text-[var(--text-primary)]">{teamOvr} OVR</strong> · Haz clic en dos futbolistas para intercambiar posiciones
+              <p className="text-xs text-[var(--text-secondary)] flex flex-wrap items-center gap-x-1.5 gap-y-1">
+                <span>
+                  Media del once:{' '}
+                  <strong
+                    data-testid="team-effective-ovr"
+                    className="font-mono text-[var(--text-primary)]"
+                  >
+                    {teamOvr} OVR
+                  </strong>
+                </span>
+                {outOfPosCount > 0 && (
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[rgba(220,38,38,0.14)] border border-[#EF4444]/60 text-[10px] font-semibold text-[#DC2626] dark:text-[#FCA5A5]">
+                    ⚠ {outOfPosCount} fuera de pos.
+                  </span>
+                )}
+                <span>· Arrastra o haz clic en dos futbolistas para intercambiar posiciones</span>
               </p>
             </div>
 
@@ -157,54 +634,119 @@ export const SquadTab: React.FC<SquadTabProps> = ({
           </div>
 
           {/* Interactive 2D Mowed-Grass Pitch */}
-          <div className="relative w-full aspect-[4/3] sm:aspect-[16/11] pitch-stripes rounded-lg border-2 border-[#14532D] overflow-hidden select-none">
-            {/* Pitch Chalk Lines */}
-            <div className="absolute inset-3 border border-white/50 rounded-sm pointer-events-none" />
-            <div className="absolute left-3 right-3 top-1/2 border-t border-white/50 pointer-events-none" />
-            <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-20 h-20 rounded-full border border-white/50 pointer-events-none" />
-            <div className="absolute left-1/2 top-3 -translate-x-1/2 w-40 h-14 border-b border-x border-white/50 pointer-events-none" />
-            <div className="absolute left-1/2 bottom-3 -translate-x-1/2 w-40 h-14 border-t border-x border-white/50 pointer-events-none" />
+          <div className="relative w-full aspect-[4/3] sm:aspect-[16/11] pitch-stripes rounded-lg border-2 border-[#14532D] overflow-visible select-none">
+            {/* Clipped pitch markings */}
+            <div className="absolute inset-0 rounded-[6px] overflow-hidden pointer-events-none">
+              <div className="absolute inset-3 border border-white/50 rounded-sm" />
+              <div className="absolute left-3 right-3 top-1/2 border-t border-white/50" />
+              <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-20 h-20 rounded-full border border-white/50" />
+              <div className="absolute left-1/2 top-3 -translate-x-1/2 w-40 h-14 border-b border-x border-white/50" />
+              <div className="absolute left-1/2 bottom-3 -translate-x-1/2 w-40 h-14 border-t border-x border-white/50" />
+            </div>
 
             {slots.map((slot, idx) => {
               const player = starters[idx];
               if (!player) return null;
               const isSelected = selectedPlayerId === player.id;
-              const outOfPos = player.position !== slot.position;
+              const isDragging = activeDrag?.playerId === player.id;
+              const isDropHighlight = overPlayerId === player.id && !isDragging;
+              const compat = getPositionCompatibility(player.position, slot.position);
+              const effOvr = getEffectiveOvr(player, slot.position);
+              const outOfPos = compat.isOutOfPosition;
+              const isSevere = compat.severity === 'severe' || compat.severity === 'critical';
+              const tooltip = getOutOfPositionTooltip(player, slot.position) ?? undefined;
+
+              const avatarFrameClass = isDropHighlight
+                ? 'ring-3 ring-[#4ADE80] bg-[#4ADE80]/30 shadow-[0_0_20px_rgba(74,222,128,0.8)]'
+                : isSelected
+                  ? 'ring-3 ring-[#FDE047] bg-[#FDE047]'
+                  : outOfPos
+                    ? isSevere
+                      ? 'ring-2 ring-[#EF4444] bg-[#EF4444]/30 shadow-[0_0_14px_rgba(239,68,68,0.75)]'
+                      : 'ring-2 ring-[#F59E0B] bg-[#F59E0B]/25 shadow-[0_0_12px_rgba(245,158,11,0.6)]'
+                    : 'bg-[#0B1410]/70';
+
+              const ovrBadgeClass = outOfPos
+                ? isSevere
+                  ? 'bg-[#DC2626] border border-[#FCA5A5] text-white shadow-sm'
+                  : 'bg-[#D97706] border border-[#FDE68A] text-[#FFFBEB] shadow-sm'
+                : 'bg-[#0B1410] text-white';
+
+              const penaltyPillClass = isSevere
+                ? 'bg-[rgba(220,38,38,0.34)] border border-[#EF4444] text-[#FEE2E2] shadow-[0_1px_6px_rgba(220,38,38,0.45)]'
+                : 'bg-[rgba(217,119,6,0.34)] border border-[#F59E0B] text-[#FEF3C7] shadow-[0_1px_6px_rgba(217,119,6,0.4)]';
+
               return (
                 <button
                   key={`${slot.position}_${idx}`}
                   type="button"
+                  data-drop-player-id={player.id}
+                  data-testid={`pitch-slot-${idx}`}
+                  onPointerDown={(e) => handlePlayerPointerDown(player.id, e)}
+                  onContextMenu={(e) => {
+                    if (activeDragRef.current || pendingDragRef.current) e.preventDefault();
+                  }}
                   onClick={() => handleSelectForSwap(player.id)}
+                  title={tooltip}
+                  aria-label={
+                    tooltip
+                      ? `${player.name}. ${tooltip}`
+                      : `${player.name} (${slot.position}, OVR ${effOvr})`
+                  }
                   style={{ left: `${slot.x}%`, top: `${slot.y}%` }}
-                  className={`absolute -translate-x-1/2 -translate-y-1/2 flex flex-col items-center group cursor-pointer transition-transform ${
-                    isSelected ? 'scale-110 z-20' : 'hover:scale-105 z-10'
+                  className={`absolute -translate-x-1/2 -translate-y-1/2 flex flex-col items-center group cursor-grab active:cursor-grabbing touch-pan-y select-none transition-transform ${
+                    isDragging
+                      ? 'opacity-35 scale-95 z-10'
+                      : isDropHighlight
+                        ? 'scale-110 z-30'
+                        : isSelected
+                          ? 'scale-110 z-20'
+                          : 'hover:scale-105 z-10'
                   }`}
                 >
-                  <div
-                    className={`relative rounded-md p-0.5 ${
-                      isSelected
-                        ? 'ring-3 ring-[#FDE047] bg-[#FDE047]'
-                        : 'bg-[#0B1410]/70'
-                    }`}
-                  >
+                  {/* Visual hover/focus tooltip for out-of-position players */}
+                  {outOfPos && tooltip && !isDragging && (
+                    <span
+                      role="tooltip"
+                      className="pointer-events-none opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity absolute -top-9 left-1/2 -translate-x-1/2 px-2 py-1 rounded-md bg-[#09120D]/95 border border-white/20 text-[10px] font-medium text-white whitespace-nowrap shadow-xl z-40"
+                    >
+                      {tooltip}
+                    </span>
+                  )}
+
+                  <div className={`relative rounded-md p-0.5 transition-all ${avatarFrameClass}`}>
                     <PlayerAvatar
                       seed={player.avatarSeed}
-                      tier={player.tier}
+                      tier={getTierFromOvr(player.ovr)}
                       primaryColor={myClub.primaryColor}
                       secondaryColor={myClub.secondaryColor}
                       size={36}
                     />
-                    <span className="absolute -top-1.5 -right-1.5 px-1 bg-[#0B1410] text-white font-mono text-[10px] font-bold rounded tabular-nums">
-                      {player.ovr}
+                    <span
+                      className={`absolute -top-1.5 -right-1.5 px-1 font-mono text-[10px] font-bold rounded tabular-nums ${ovrBadgeClass}`}
+                    >
+                      {effOvr}
                     </span>
                   </div>
+
                   <div className="mt-0.5 px-1.5 py-0.5 bg-[#0B1410]/85 rounded text-[10px] font-semibold text-white whitespace-nowrap max-w-[92px] truncate">
                     {player.name.split(' ')[1] || player.name}
                   </div>
-                  <div className="text-[9px] font-mono text-[#D1FAE5] bg-[#0B1410]/70 px-1 rounded">
-                    {slot.position}
-                    {outOfPos ? '!' : ''} · {player.stamina}%
-                  </div>
+
+                  {outOfPos ? (
+                    <div
+                      className={`mt-0.5 inline-flex items-center gap-0.5 text-[9px] font-mono font-bold px-1.5 py-0.5 rounded backdrop-blur-[2px] whitespace-nowrap ${penaltyPillClass}`}
+                    >
+                      <span>⚠</span>
+                      <span>
+                        {slot.position} -{compat.penaltyPct}%
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="text-[9px] font-mono text-[#D1FAE5] bg-[#0B1410]/70 px-1 rounded whitespace-nowrap">
+                      {slot.position} · {player.stamina}%
+                    </div>
+                  )}
                 </button>
               );
             })}
@@ -240,7 +782,9 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                     }`}
                   >
                     <div className="text-xs font-bold text-[var(--text-primary)]">{m.label}</div>
-                    <div className="text-[11px] text-[var(--text-secondary)] mt-0.5 leading-tight">{m.desc}</div>
+                    <div className="text-[11px] text-[var(--text-secondary)] mt-0.5 leading-tight">
+                      {m.desc}
+                    </div>
                   </button>
                 );
               })}
@@ -249,38 +793,58 @@ export const SquadTab: React.FC<SquadTabProps> = ({
 
           {/* Substitutes Bench */}
           <div className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-5">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <h3 className="font-display text-xl font-bold text-[var(--text-primary)]">
                 Banquillo ({bench.length})
               </h3>
-              {selectedPlayerId && (
-                <span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--accent-bright)]">
+              {activeDrag ? (
+                <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#22C55E]">
                   <ArrowLeftRight className="w-3.5 h-3.5" />
-                  Elige con quién cambiar
+                  Suelta sobre un jugador
                 </span>
+              ) : (
+                selectedPlayerId && (
+                  <span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--accent-bright)]">
+                    <ArrowLeftRight className="w-3.5 h-3.5" />
+                    Elige con quién cambiar
+                  </span>
+                )
               )}
             </div>
             <p className="text-xs text-[var(--text-secondary)] mt-0.5">
               Los suplentes recuperan +18% energía en cada partido para rotar.
             </p>
 
-            <div className="mt-3 space-y-2 max-h-[250px] overflow-y-auto app-scrollbar pr-1">
+            <div className="mt-3 space-y-2 max-h-[250px] overflow-y-auto match-scrollbar pr-1">
               {bench.map((p) => {
                 const isSelected = selectedPlayerId === p.id;
+                const isDragging = activeDrag?.playerId === p.id;
+                const isDropHighlight = overPlayerId === p.id && !isDragging;
                 const tier = getTierFromOvr(p.ovr);
                 const tierTheme = TIER_STYLES[tier];
                 return (
                   <button
                     key={p.id}
                     type="button"
+                    data-drop-player-id={p.id}
+                    data-testid={`bench-player-${p.id}`}
+                    onPointerDown={(e) => handlePlayerPointerDown(p.id, e)}
+                    onContextMenu={(e) => {
+                      if (activeDragRef.current || pendingDragRef.current) e.preventDefault();
+                    }}
                     onClick={() => handleSelectForSwap(p.id)}
-                    className={`w-full p-2.5 rounded-lg border flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
-                      isSelected
-                        ? 'bg-[#FEF9C3] dark:bg-[#EAB308]/25 border-[#CA8A04] dark:border-[#F5C542] ring-2 ring-[#CA8A04]/40'
-                        : `${tierTheme.cardBg} hover:border-[var(--accent-primary)]`
+                    className={`w-full p-2.5 rounded-lg border flex items-center justify-between gap-2.5 text-left transition-all cursor-grab active:cursor-grabbing touch-pan-y select-none ${
+                      isDragging
+                        ? 'opacity-40 scale-[0.98]'
+                        : isDropHighlight
+                          ? 'bg-[var(--bg-highlight)] border-[#22C55E] ring-2 ring-[#22C55E]/70 shadow-[0_0_14px_rgba(34,197,94,0.28)]'
+                          : isSelected
+                            ? 'bg-[#FEF9C3] dark:bg-[#EAB308]/25 border-[#CA8A04] dark:border-[#F5C542] ring-2 ring-[#CA8A04]/40'
+                            : `${tierTheme.cardBg} hover:border-[var(--accent-primary)]`
                     }`}
                   >
-                    <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <GripVertical className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0 opacity-65" />
                       <PlayerAvatar
                         seed={p.avatarSeed}
                         tier={tier}
@@ -289,7 +853,9 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                         size={36}
                       />
                       <div className="min-w-0">
-                        <div className="text-sm font-semibold text-[var(--text-primary)] truncate">{p.name}</div>
+                        <div className="text-sm font-semibold text-[var(--text-primary)] truncate">
+                          {p.name}
+                        </div>
                         <div className="text-xs text-[var(--text-secondary)] font-mono tabular-nums">
                           {p.position} ·{' '}
                           <span className={`font-semibold ${tierTheme.badgeText}`}>
@@ -316,26 +882,72 @@ export const SquadTab: React.FC<SquadTabProps> = ({
           <div className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-4 flex items-center justify-between text-xs font-mono tabular-nums">
             <div>
               <div className="text-[var(--text-secondary)] font-sans">Masa salarial temporada</div>
-              <div className="text-base font-bold text-[var(--text-primary)]">{formatMoney(totalSeasonSalary)}</div>
+              <div className="text-base font-bold text-[var(--text-primary)]">
+                {formatMoney(totalSeasonSalary)}
+              </div>
             </div>
             <div className="text-right">
               <div className="text-[var(--text-secondary)] font-sans">Descuento por jornada</div>
-              <div className="text-base font-bold text-[var(--danger-text)]">-{formatMoney(salaryPerRound)}</div>
+              <div className="text-base font-bold text-[var(--danger-text)]">
+                -{formatMoney(salaryPerRound)}
+              </div>
             </div>
           </div>
         </section>
       </div>
 
-      {/* Full Squad Roster Table with 5 Base Stats + Tier + Salary + Sell Toggle */}
+      {/* Clean Floating DragOverlay following cursor / finger */}
+      {activeDrag && activeDragPlayer && (
+        <div
+          aria-hidden="true"
+          style={{
+            left: activeDrag.x,
+            top: activeDrag.y,
+          }}
+          className="fixed z-50 -translate-x-1/2 -translate-y-1/2 pointer-events-none flex items-center gap-2.5 px-3 py-2 rounded-xl bg-[#0F1E16]/95 border-2 border-[#4ADE80] shadow-2xl text-white backdrop-blur-sm"
+        >
+          <PlayerAvatar
+            seed={activeDragPlayer.avatarSeed}
+            tier={getTierFromOvr(activeDragPlayer.ovr)}
+            primaryColor={myClub.primaryColor}
+            secondaryColor={myClub.secondaryColor}
+            size={36}
+            darkFrame
+          />
+          <div className="min-w-0">
+            <div className="text-xs font-bold leading-tight whitespace-nowrap">
+              {activeDragPlayer.name}
+            </div>
+            <div className="text-[10px] font-mono text-[#86EFAC]">
+              {activeDragPlayer.position} · {activeDragPlayer.ovr} OVR
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Full Squad Roster Table with Clean Header, Rangos Chip, Separated Posición & Rango, and Full Sorting */}
       <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl overflow-hidden">
         <div className="px-5 py-4 border-b border-[var(--border-inner)] flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="font-display text-2xl font-bold text-[var(--text-primary)]">
-              Plantilla Completa ({myPlayers.length} jugadores)
-            </h2>
-            <p className="text-xs text-[var(--text-secondary)]">
-              Rangos: Bronce (0-59) · Plata (60-75) · Oro (76-90) · Diamante (91-99)
-            </p>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex items-baseline gap-2">
+              <h2 className="font-display text-2xl font-bold text-[var(--text-primary)] leading-none">
+                Plantilla
+              </h2>
+              <span className="text-sm font-normal text-[var(--text-secondary)] tabular-nums">
+                {myPlayers.length} jugadores
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowTierGuide(true)}
+              aria-expanded={showTierGuide}
+              aria-haspopup="dialog"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+            >
+              <Info className="w-3.5 h-3.5 text-[var(--accent-bright)]" />
+              Rangos
+            </button>
           </div>
 
           <div className="flex flex-wrap items-center gap-1 p-1 bg-[var(--bg-pill)] border border-[var(--border-inner)] rounded-lg max-w-full">
@@ -360,15 +972,16 @@ export const SquadTab: React.FC<SquadTabProps> = ({
           <table className="w-full text-left border-collapse text-sm">
             <thead>
               <tr className="border-b border-[var(--border-inner)] bg-[var(--bg-elevated)] text-[11px] font-semibold text-[var(--text-muted)]">
-                <th className="py-2.5 px-4">Jugador</th>
-                <th className="py-2.5 px-2">Pos / Rango</th>
-                <th className="py-2.5 px-2 text-right">OVR</th>
-                <th className="py-2.5 px-2 text-right">ATK</th>
-                <th className="py-2.5 px-2 text-right">DEF</th>
-                <th className="py-2.5 px-2 text-right">POR</th>
-                <th className="py-2.5 px-2 text-right">PAS</th>
-                <th className="py-2.5 px-2 text-right">REG</th>
-                <th className="py-2.5 px-2 text-right">Valor / Salario</th>
+                {renderSortHeader('name', 'Jugador', 'left', 'py-2.5 px-4')}
+                {renderSortHeader('position', 'Posición', 'left', 'py-2.5 px-2')}
+                {renderSortHeader('tier', 'Rango', 'left', 'py-2.5 px-2')}
+                {renderSortHeader('ovr', 'OVR', 'right', 'py-2.5 px-2')}
+                {renderSortHeader('atk', 'ATK', 'right', 'py-2.5 px-1.5')}
+                {renderSortHeader('def', 'DEF', 'right', 'py-2.5 px-1.5')}
+                {renderSortHeader('gk', 'POR', 'right', 'py-2.5 px-1.5')}
+                {renderSortHeader('pas', 'PAS', 'right', 'py-2.5 px-1.5')}
+                {renderSortHeader('dri', 'REG', 'right', 'py-2.5 px-1.5')}
+                {renderSortHeader('marketValue', 'Valor / Salario', 'right', 'py-2.5 px-2')}
                 <th className="py-2.5 px-4 text-right">Mercado</th>
               </tr>
             </thead>
@@ -399,9 +1012,14 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                       </div>
                     </td>
                     <td className="py-2.5 px-2 whitespace-nowrap">
-                      <span className="font-mono text-xs font-bold text-[var(--text-primary)]">{p.position}</span>
-                      <span className="mx-1.5 text-[var(--text-muted)]">·</span>
-                      <span className={`text-xs font-semibold ${tierTheme.badgeText}`}>
+                      <span className="inline-block px-2 py-0.5 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-inner)] font-mono text-xs font-bold text-[var(--text-primary)]">
+                        {p.position}
+                      </span>
+                    </td>
+                    <td className="py-2.5 px-2 whitespace-nowrap">
+                      <span
+                        className={`inline-block px-2 py-0.5 rounded-md text-xs font-semibold ${tierTheme.ovrBadge}`}
+                      >
                         {getTierLabel(tier)}
                       </span>
                     </td>
@@ -424,7 +1042,9 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                       </td>
                     ))}
                     <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums whitespace-nowrap">
-                      <div className="font-semibold text-[var(--text-primary)]">{formatMoney(p.marketValue)}</div>
+                      <div className="font-semibold text-[var(--text-primary)]">
+                        {formatMoney(p.marketValue)}
+                      </div>
                       <div className="text-[var(--text-muted)]">{formatMoney(p.seasonSalary)}/t</div>
                     </td>
                     <td className="py-2.5 px-4 text-right whitespace-nowrap">
@@ -447,6 +1067,70 @@ export const SquadTab: React.FC<SquadTabProps> = ({
           </table>
         </div>
       </section>
+
+      {/* Compact "Rangos" Guide Modal / Popover */}
+      {showTierGuide && (
+        <div
+          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-[2px] flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="tier-guide-title"
+          onClick={() => setShowTierGuide(false)}
+        >
+          <div
+            className="w-full max-w-md bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-2xl shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 border-b border-[var(--border-inner)] flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <Info className="w-4 h-4 text-[var(--accent-bright)]" />
+                <h3
+                  id="tier-guide-title"
+                  className="font-display text-xl font-bold text-[var(--text-primary)]"
+                >
+                  Rangos de Calidad (OVR)
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowTierGuide(false)}
+                aria-label="Cerrar guía de rangos"
+                className="p-1.5 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-2.5">
+              {TIER_GUIDE_ITEMS.map((item) => {
+                const style = TIER_STYLES[item.tier];
+                return (
+                  <div
+                    key={item.tier}
+                    className={`p-3 rounded-xl border ${style.cardBg} flex items-start justify-between gap-3`}
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`inline-block px-2 py-0.5 rounded-md text-xs font-bold ${style.ovrBadge}`}
+                        >
+                          {item.label}
+                        </span>
+                        <span className="font-mono text-xs font-bold text-[var(--text-primary)] tabular-nums">
+                          {item.range} OVR
+                        </span>
+                      </div>
+                      <p className="mt-1 text-xs text-[var(--text-secondary)] leading-snug">
+                        {item.desc}
+                      </p>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

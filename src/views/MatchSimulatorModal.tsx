@@ -424,7 +424,7 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
                     <>
                       <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#1B3025] text-[#86EFAC] font-mono text-[11px] font-semibold">
                         <Radio className="w-3.5 h-3.5" />
-                        Tiempo real · 9 min (90+4&apos;)
+                        Tiempo real · 6 min reales (90+4&apos;)
                       </span>
                       <button
                         type="button"
@@ -439,7 +439,7 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
                   )}
                   {viewPhase === 'preview' && (
                     <span className="text-[#9BB0A4] font-medium">
-                      Match Center · Previa de la Jornada {match.round}
+                      Match Center · Previa de la Jornada {match.round} · 6 min reales
                     </span>
                   )}
                   {viewPhase === 'summary' && (

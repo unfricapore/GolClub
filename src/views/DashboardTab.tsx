@@ -185,7 +185,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                 <div className="text-center px-1 sm:px-2 shrink-0">
                   <div className="font-display text-2xl sm:text-3xl font-bold text-[var(--text-primary)]">VS</div>
                   <div className="text-[10px] sm:text-[11px] font-mono text-[var(--text-muted)] whitespace-nowrap">
-                    9 min reales
+                    6 min reales
                   </div>
                 </div>
 

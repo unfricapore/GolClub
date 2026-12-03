@@ -18,6 +18,133 @@ export const TIER_THRESHOLDS = {
   goldMax: 90,
 } as const;
 
+export const POSITION_TACTICAL_ORDER: Record<Position, number> = {
+  POR: 0,
+  DEF: 1,
+  MED: 2,
+  DEL: 3,
+};
+
+export type PositionPenaltySeverity = 'none' | 'mild' | 'severe' | 'critical';
+
+export interface PositionCompatibility {
+  naturalPos: Position;
+  slotPos: Position;
+  multiplier: number; // 1.0 | 0.90 | 0.70 | 0.50
+  penaltyPct: number; // 0 | 10 | 30 | 50
+  isOutOfPosition: boolean;
+  severity: PositionPenaltySeverity;
+  lineDistance: number; // 0 = natural, 1 = adjacent outfield, 2 = DEF<->DEL, 3 = GK mismatch
+}
+
+const OUTFIELD_LINE_INDEX: Record<Exclude<Position, 'POR'>, number> = {
+  DEF: 0,
+  MED: 1,
+  DEL: 2,
+};
+
+/**
+ * Pure centralized rule for out-of-position compatibility and penalty multiplier:
+ * - Natural position: 0% penalty (1.00)
+ * - 1 line distance (DEF<->MED, MED<->DEL): -10% penalty (0.90)
+ * - 2 lines distance (DEF<->DEL): -30% penalty (0.70)
+ * - GK as outfield or outfield as GK: -50% penalty (0.50)
+ */
+export function getPositionCompatibility(
+  naturalPos: Position,
+  slotPos: Position
+): PositionCompatibility {
+  if (naturalPos === slotPos) {
+    return {
+      naturalPos,
+      slotPos,
+      multiplier: 1,
+      penaltyPct: 0,
+      isOutOfPosition: false,
+      severity: 'none',
+      lineDistance: 0,
+    };
+  }
+
+  if (naturalPos === 'POR' || slotPos === 'POR') {
+    return {
+      naturalPos,
+      slotPos,
+      multiplier: 0.5,
+      penaltyPct: 50,
+      isOutOfPosition: true,
+      severity: 'critical',
+      lineDistance: 3,
+    };
+  }
+
+  const dist = Math.abs(OUTFIELD_LINE_INDEX[naturalPos] - OUTFIELD_LINE_INDEX[slotPos]);
+  if (dist === 1) {
+    return {
+      naturalPos,
+      slotPos,
+      multiplier: 0.9,
+      penaltyPct: 10,
+      isOutOfPosition: true,
+      severity: 'mild',
+      lineDistance: 1,
+    };
+  }
+
+  return {
+    naturalPos,
+    slotPos,
+    multiplier: 0.7,
+    penaltyPct: 30,
+    isOutOfPosition: true,
+    severity: 'severe',
+    lineDistance: 2,
+  };
+}
+
+/**
+ * Computes the effective OVR of a player when deployed in a given tactical slot.
+ */
+export function getEffectiveOvr(
+  player: Pick<Player, 'position' | 'ovr'>,
+  slotPos: Position
+): number {
+  const { multiplier } = getPositionCompatibility(player.position, slotPos);
+  if (multiplier === 1) return player.ovr;
+  return Math.max(1, Math.round(player.ovr * multiplier));
+}
+
+/**
+ * Computes the effective average OVR of a starting XI ordered by formation slots.
+ */
+export function getEffectiveTeamOvr(
+  starters: Pick<Player, 'position' | 'ovr'>[],
+  formation: FormationId
+): number {
+  if (starters.length === 0) return 0;
+  const slots = FORMATIONS[formation].slots;
+  const count = Math.min(starters.length, slots.length);
+  if (count === 0) return 0;
+  let total = 0;
+  for (let i = 0; i < count; i++) {
+    total += getEffectiveOvr(starters[i], slots[i].position);
+  }
+  return Math.round(total / count);
+}
+
+/**
+ * Builds a clear Spanish explanatory tooltip for an out-of-position player.
+ */
+export function getOutOfPositionTooltip(
+  player: Pick<Player, 'position' | 'ovr'>,
+  slotPos: Position
+): string | null {
+  const compat = getPositionCompatibility(player.position, slotPos);
+  if (!compat.isOutOfPosition) return null;
+  const effOvr = getEffectiveOvr(player, slotPos);
+  return `Fuera de posición (natural: ${player.position}) · Media ${player.ovr} → ${effOvr} (-${compat.penaltyPct}%)`;
+}
+
 export const FORMATIONS: Record<
   FormationId,
   { label: string; slots: { position: Position; x: number; y: number }[] }

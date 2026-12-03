@@ -14,6 +14,8 @@ import {
   calculateSeasonSalary,
   clampStat,
   FORMATIONS,
+  getEffectiveOvr,
+  getPositionCompatibility,
   SPONSOR_CATALOG,
 } from './calculations';
 
@@ -254,29 +256,118 @@ export function generateInitialSquad(
   });
 }
 
+function solveMinAssignment(cost: number[][], rows: number, cols: number): number[] {
+  // 1-indexed Kuhn-Munkres (Hungarian) algorithm for rectangular matrices (rows <= cols)
+  const u = new Array<number>(rows + 1).fill(0);
+  const v = new Array<number>(cols + 1).fill(0);
+  const p = new Array<number>(cols + 1).fill(0);
+  const way = new Array<number>(cols + 1).fill(0);
+
+  for (let i = 1; i <= rows; i++) {
+    p[0] = i;
+    let j0 = 0;
+    const minv = new Array<number>(cols + 1).fill(Infinity);
+    const used = new Array<boolean>(cols + 1).fill(false);
+
+    do {
+      used[j0] = true;
+      const i0 = p[j0];
+      let delta = Infinity;
+      let j1 = 0;
+      for (let j = 1; j <= cols; j++) {
+        if (!used[j]) {
+          const cur = cost[i0 - 1][j - 1] - u[i0] - v[j];
+          if (cur < minv[j]) {
+            minv[j] = cur;
+            way[j] = j0;
+          }
+          if (minv[j] < delta) {
+            delta = minv[j];
+            j1 = j;
+          }
+        }
+      }
+      for (let j = 0; j <= cols; j++) {
+        if (used[j]) {
+          u[p[j]] += delta;
+          v[j] -= delta;
+        } else {
+          minv[j] -= delta;
+        }
+      }
+      j0 = j1;
+    } while (p[j0] !== 0);
+
+    do {
+      const j1 = way[j0];
+      p[j0] = p[j1];
+      j0 = j1;
+    } while (j0 !== 0);
+  }
+
+  const assignment = new Array<number>(rows).fill(-1);
+  for (let j = 1; j <= cols; j++) {
+    if (p[j] > 0) {
+      assignment[p[j] - 1] = j - 1;
+    }
+  }
+  return assignment;
+}
+
+/**
+ * Optimal Auto-11 lineup builder: solves maximum-weight bipartite matching
+ * maximizing total effective OVR (with out-of-position penalties), then
+ * minimizing total position penalty as tie-breaker, then favoring higher stamina.
+ */
 export function buildAutoLineup(
   players: Player[],
   formation: FormationId
 ): { starterIds: string[]; benchIds: string[] } {
   const slots = FORMATIONS[formation].slots;
-  const remaining = [...players].sort((a, b) => b.ovr - a.ovr);
-  const starterIds: string[] = [];
-
-  for (const slot of slots) {
-    const matchIdx = remaining.findIndex((p) => p.position === slot.position);
-    if (matchIdx >= 0) {
-      starterIds.push(remaining[matchIdx].id);
-      remaining.splice(matchIdx, 1);
-    } else if (remaining.length > 0) {
-      starterIds.push(remaining[0].id);
-      remaining.splice(0, 1);
-    }
+  if (players.length === 0) {
+    return { starterIds: [], benchIds: [] };
   }
 
-  return {
-    starterIds,
-    benchIds: remaining.map((p) => p.id),
+  const sortedPlayers = [...players].sort(
+    (a, b) => b.ovr - a.ovr || b.stamina - a.stamina || a.id.localeCompare(b.id)
+  );
+
+  const MAX_SCORE = 100_000_000;
+  const scoreSlotPlayer = (slotPos: Position, player: Player): number => {
+    const compat = getPositionCompatibility(player.position, slotPos);
+    const effOvr = getEffectiveOvr(player, slotPos);
+    // Strict lexicographical priority:
+    // 1) Total effective OVR (1_000_000 per OVR point)
+    // 2) Lower out-of-position penalty (up to 10_000 per slot; 11 * 10_000 << 1_000_000)
+    // 3) Stamina tie-breaker (0..100)
+    return effOvr * 1_000_000 + (100 - compat.penaltyPct) * 100 + Math.min(100, Math.max(0, Math.round(player.stamina)));
   };
+
+  let starterIds: string[];
+
+  if (sortedPlayers.length >= slots.length) {
+    const cost = slots.map((slot) =>
+      sortedPlayers.map((player) => MAX_SCORE - scoreSlotPlayer(slot.position, player))
+    );
+    const assignedPlayerIdx = solveMinAssignment(cost, slots.length, sortedPlayers.length);
+    starterIds = assignedPlayerIdx.map((pIdx) => sortedPlayers[pIdx].id);
+  } else {
+    // Fewer than 11 players in squad: assign each player to the best available slot
+    const cost = sortedPlayers.map((player) =>
+      slots.map((slot) => MAX_SCORE - scoreSlotPlayer(slot.position, player))
+    );
+    const assignedSlotIdx = solveMinAssignment(cost, sortedPlayers.length, slots.length);
+    const bySlot = new Array<string | null>(slots.length).fill(null);
+    assignedSlotIdx.forEach((slotIdx, pIdx) => {
+      if (slotIdx >= 0) bySlot[slotIdx] = sortedPlayers[pIdx].id;
+    });
+    starterIds = bySlot.filter((id): id is string => id !== null);
+  }
+
+  const starterSet = new Set(starterIds);
+  const benchIds = sortedPlayers.filter((p) => !starterSet.has(p.id)).map((p) => p.id);
+
+  return { starterIds, benchIds };
 }
 
 export function generateDailyMarketPlayers(
