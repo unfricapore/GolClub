@@ -23,6 +23,7 @@ interface MatchPreviewViewProps {
   myClubId: string;
   isDemo: boolean;
   isAdmin: boolean;
+  busyAction?: string | null;
   nowMs: number;
   onAdjustLineup: () => void;
   onStartMatch: (forceStart?: boolean) => void;
@@ -56,6 +57,7 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
   myClubId,
   isDemo,
   isAdmin,
+  busyAction,
   nowMs,
   onAdjustLineup,
   onStartMatch,
@@ -310,12 +312,17 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
                           {canAdminForce && (
                             <button
                               type="button"
+                              disabled={Boolean(busyAction)}
                               onClick={() => onStartMatch(true)}
-                              className="inline-flex items-center gap-1.5 px-4 py-2.5 bg-[#FEF3C7] hover:bg-[#FDE68A] text-[#854D0E] text-xs sm:text-sm font-semibold rounded-lg transition-colors cursor-pointer"
+                              className={`inline-flex items-center gap-1.5 px-4 py-2.5 text-[#854D0E] text-xs sm:text-sm font-semibold rounded-lg transition-colors ${
+                                busyAction
+                                  ? 'bg-[#FEF3C7]/60 opacity-65 cursor-not-allowed'
+                                  : 'bg-[#FEF3C7] hover:bg-[#FDE68A] cursor-pointer'
+                              }`}
                               title="Botón temporal solo para el Admin durante pruebas"
                             >
                               <FastForward className="w-4 h-4" />
-                              Adelantar jornada (Test)
+                              {busyAction === 'advance_round' ? 'Adelantando...' : 'Adelantar jornada (Test)'}
                             </button>
                           )}
                         </div>

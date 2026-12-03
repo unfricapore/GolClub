@@ -10,6 +10,9 @@ import { ClubCrest } from '../components/ClubCrest';
 interface TrainingTabProps {
   league: LeagueState;
   myClub: Club;
+  isAdmin: boolean;
+  isDemo: boolean;
+  busyAction?: string | null;
   onLaunchMinigame: (type: MinigameType) => void;
   onResolveDailyCutoff: () => void;
 }
@@ -19,9 +22,14 @@ const DISCIPLINES: MinigameType[] = ['regate', 'ataque', 'defensa', 'pases', 'po
 export const TrainingTab: React.FC<TrainingTabProps> = ({
   league,
   myClub,
+  isAdmin,
+  isDemo,
+  busyAction,
   onLaunchMinigame,
   onResolveDailyCutoff,
 }) => {
+  const canResolveTraining = isDemo || isAdmin;
+  const isResolvingTraining = busyAction === 'resolve_training';
   const [selectedDiscipline, setSelectedDiscipline] = useState<MinigameType>('regate');
 
   const humanClubs = useMemo(
@@ -63,14 +71,21 @@ export const TrainingTab: React.FC<TrainingTabProps> = ({
             3 intentos diarios por minijuego · Solo compiten mánagers humanos (Bots IA excluidos). Empates a 0 penalizan a todos con -1.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={onResolveDailyCutoff}
-          className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#14201A] hover:bg-[#15803D] dark:bg-[#1F3A2B] dark:hover:bg-[#3E8E52] dark:border dark:border-[#4DA864]/70 text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
-        >
-          <CalendarCheck className="w-4 h-4" />
-          Cerrar Día y Aplicar Stats
-        </button>
+        {canResolveTraining && (
+          <button
+            type="button"
+            disabled={Boolean(busyAction)}
+            onClick={onResolveDailyCutoff}
+            className={`inline-flex items-center gap-2 px-4 py-2.5 text-white text-sm font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+              busyAction
+                ? 'bg-[#1F3429] opacity-65 cursor-not-allowed'
+                : 'bg-[#14201A] hover:bg-[#15803D] dark:bg-[#1F3A2B] dark:hover:bg-[#3E8E52] dark:border dark:border-[#4DA864]/70 cursor-pointer'
+            }`}
+          >
+            <CalendarCheck className="w-4 h-4" />
+            {isResolvingTraining ? 'Aplicando stats...' : 'Cerrar Día y Aplicar Stats'}
+          </button>
+        )}
       </section>
 
       {/* 5 Arcade Minigames Grid */}

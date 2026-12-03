@@ -9,6 +9,7 @@ import {
   calculateProratedSalaryExpense,
   calculateProratedSponsorIncome,
   calculateSeasonSalary,
+  calculateTopScorers,
   DEFAULT_INITIAL_BUDGET,
   formatExactMoney,
   formatMoneyInputValue,
@@ -56,6 +57,12 @@ import {
   simulateDeterministicMatch,
   TOTAL_MATCH_MINUTES,
 } from './matchSimulator';
+import {
+  extractStateVersion,
+  packStateSnapshot,
+  resolveOptimisticVersionUpdate,
+  unpackStateSnapshot,
+} from './syncCodec';
 import type { LeagueState, Position } from '../types/game';
 
 test('Player tier classification strictly matches PRD thresholds', () => {
@@ -501,4 +508,167 @@ test('Accumulated bid locking, Bot AI market bidding, transferHistory logging, o
   // Round-robin schedule uniqueness
   const rr = generateRoundRobinSchedule(['a', 'b', 'c', 'd'], 1, 1, Date.now());
   assert.equal(rr.length, 12);
+});
+
+test('Full 18-round season compaction & v2 snapshot packing keeps payload compact (< 300KB) and Firestore index entries at 6', () => {
+  let league = createDemoLeagueState('u_sync', 'Rubén', 'full_season_pack');
+
+  // Simulate all 18 rounds (90 matches)
+  for (let r = 1; r <= 18; r++) {
+    league = startCurrentRoundMatches(league);
+    league = completeCurrentRound(league);
+  }
+
+  const packed = packStateSnapshot(league);
+  assert.equal(packed.v, 2);
+  assert.equal(Object.keys(packed).length, 3); // v, stateVersion, json => only 6 Firestore index entries!
+  const packedBytes = Buffer.byteLength(packed.json, 'utf8');
+  assert.ok(
+    packedBytes < 300_000,
+    `Expected compacted 18-round league under 300KB, got ${packedBytes} bytes`
+  );
+
+  // Round-trip unpack preserves all scores, standings, champions and stateVersion
+  const unpacked = unpackStateSnapshot(packed)!;
+  assert.ok(unpacked);
+  assert.equal(unpacked.stateVersion, packed.stateVersion);
+  assert.equal(unpacked.status, 'offseason');
+  assert.equal(unpacked.champions.length, 1);
+  assert.equal(unpacked.matches.filter((m) => m.status === 'finished').length, 90);
+  // Old matches retain key goal/card events without possession filler
+  const round1Match = unpacked.matches.find((m) => m.round === 1)!;
+  assert.ok(round1Match.timeline.every((ev) => ev.kind !== 'possession'));
+
+  // Retrocompatible unpack of legacy raw LeagueState map (without v2 envelope)
+  const legacyRaw = { ...league };
+  const unpackedLegacy = unpackStateSnapshot(legacyRaw)!;
+  assert.equal(unpackedLegacy.id, league.id);
+  assert.equal(extractStateVersion(packed), packed.stateVersion);
+});
+
+test('Optimistic concurrency (stateVersion): merge_retry preserves concurrent bids and strict_conflict aborts stale global writes', () => {
+  const base = createDemoLeagueState('u_admin', 'Rubén', 'concurrency_seed');
+  assert.equal(base.stateVersion, 1);
+
+  const clubA = base.clubs[0];
+  const clubB = base.clubs[1];
+  const freeAgents = base.players
+    .filter((p) => p.ownerClubId === null && p.marketValue <= 1_500_000)
+    .slice(0, 2);
+  assert.equal(freeAgents.length, 2);
+
+  // Both Manager A and Manager B start at stateVersion = 1 and bid simultaneously
+  const resA = resolveOptimisticVersionUpdate(base, 1, 'merge_retry', (lg) =>
+    placeBlindMarketBid(lg, clubA.id, freeAgents[0].id, freeAgents[0].marketValue + 50_000)
+  );
+  assert.equal(resA.conflict, false);
+  if (resA.conflict) throw new Error('Expected resA to succeed');
+  assert.equal(resA.nextLeague.stateVersion, 2);
+
+  // Manager B submits with stale expectedVersion = 1 against server stateVersion = 2 (merge_retry)
+  const resB = resolveOptimisticVersionUpdate(resA.nextLeague, 1, 'merge_retry', (lg) =>
+    placeBlindMarketBid(lg, clubB.id, freeAgents[1].id, freeAgents[1].marketValue + 50_000)
+  );
+  assert.equal(resB.conflict, false);
+  if (resB.conflict) throw new Error('Expected resB to merge cleanly');
+  assert.equal(resB.nextLeague.stateVersion, 3);
+  // BOTH bids must exist on the converged v3 state!
+  assert.equal(resB.nextLeague.marketBids.length, 2);
+  assert.ok(resB.nextLeague.marketBids.some((b) => b.clubId === clubA.id && b.playerId === freeAgents[0].id));
+  assert.ok(resB.nextLeague.marketBids.some((b) => b.clubId === clubB.id && b.playerId === freeAgents[1].id));
+
+  // Global exclusive action (strict_conflict) with stale expectedVersion = 1 against server v3 MUST abort without overwriting
+  const resStaleGlobal = resolveOptimisticVersionUpdate(resB.nextLeague, 1, 'strict_conflict', (lg) =>
+    startCurrentRoundMatches(lg)
+  );
+  assert.equal(resStaleGlobal.conflict, true);
+  if (!resStaleGlobal.conflict) throw new Error('Expected strict_conflict on stale version');
+  assert.equal(resStaleGlobal.serverLeague.stateVersion, 3);
+  assert.equal(resStaleGlobal.serverLeague.marketBids.length, 2);
+});
+
+test('Stress test: 20-team × 38-round season (380 matches) + market rotations + Season 2 rollover stays well below Firestore 1 MiB limit', () => {
+  // Create maximum-size league (20 teams, 50-player daily market)
+  let league = createNewLeagueLobby({
+    leagueName: 'Superliga 20 Clubes',
+    maxTeams: 20,
+    matchesPerDay: 1,
+    matchHours: ['20:00'],
+    marketSize: 50,
+    adminId: 'u_admin_20',
+    managerName: 'Rubén',
+    clubName: 'Real Stress FC',
+    primaryColor: '#15803D',
+    secondaryColor: '#FDE047',
+  });
+  // Add 19 more human managers so all 20 slots are filled (worst-case multiplayer league)
+  for (let i = 2; i <= 20; i++) {
+    league = requestJoinLeague(
+      league,
+      `u_mgr_${i}`,
+      `Manager ${i}`,
+      `Club Stress ${i} FC`,
+      '#1D4ED8',
+      '#FDE047'
+    );
+    const pending = league.clubs.find((c) => c.userId === `u_mgr_${i}`)!;
+    league = approvePendingMember(league, pending.id);
+  }
+  league = startLeagueSeason(league);
+  assert.equal(league.clubs.length, 20);
+  assert.equal(league.totalRounds, 38);
+  assert.equal(league.matches.length, 380);
+
+  // Simulate all 38 rounds (380 matches) + 15 daily market rotations + 10 days of training cutoffs
+  for (let r = 1; r <= 38; r++) {
+    league = startCurrentRoundMatches(league);
+    league = completeCurrentRound(league);
+    if (r % 3 === 0) {
+      league = resolveDailyMarketAndRotate(league);
+    }
+    if (r % 4 === 0) {
+      league = recordMinigameAttempt(league, league.clubs[0].id, 'ataque', 250 + r);
+      league = resolveDailyTrainingCutoff(league);
+    }
+  }
+
+  const packedSeason1End = packStateSnapshot(league);
+  const bytesSeason1End = Buffer.byteLength(packedSeason1End.json, 'utf8');
+  const FIRESTORE_1_MIB = 1_048_576;
+
+  assert.equal(packedSeason1End.v, 2);
+  assert.equal(Object.keys(packedSeason1End).length, 3);
+  assert.ok(
+    bytesSeason1End < 650_000,
+    `20-team × 38-round league (${bytesSeason1End} bytes) must stay well under Firestore 1 MiB (${FIRESTORE_1_MIB} bytes)`
+  );
+
+  const unpackedS1 = unpackStateSnapshot(packedSeason1End)!;
+  assert.equal(unpackedS1.matches.filter((m) => m.status === 'finished').length, 380);
+  assert.ok(unpackedS1.feed.length <= 45, `Feed must be bounded (got ${unpackedS1.feed.length})`);
+  assert.ok(
+    unpackedS1.transferHistory.length <= 150,
+    `transferHistory must be bounded (got ${unpackedS1.transferHistory.length})`
+  );
+  const distinctScoreDates = new Set(unpackedS1.minigameScores.map((s) => s.date));
+  assert.ok(distinctScoreDates.size <= 7, `minigameScores must keep at most 7 dates (got ${distinctScoreDates.size})`);
+
+  // Verify Pichichi (top scorers) still works accurately after compaction of all 380 matches
+  const scorers = calculateTopScorers(unpackedS1.matches, unpackedS1.clubs, unpackedS1.players, 1);
+  assert.ok(scorers.length > 0 && scorers[0].goals > 0, 'Top scorers must remain accurate after compaction');
+
+  // Roll over into Season 2 and simulate 10 more rounds -> verify no multi-season bloat
+  let season2 = startLeagueSeason(unpackedS1);
+  assert.equal(season2.currentSeason, 2);
+  assert.equal(season2.matches.length, 380);
+  for (let r = 1; r <= 10; r++) {
+    season2 = startCurrentRoundMatches(season2);
+    season2 = completeCurrentRound(season2);
+  }
+  const packedS2 = packStateSnapshot(season2);
+  const bytesS2 = Buffer.byteLength(packedS2.json, 'utf8');
+  assert.ok(
+    bytesS2 < 650_000,
+    `Season 2 (20-team league) must remain bounded under 650KB, got ${bytesS2} bytes`
+  );
 });

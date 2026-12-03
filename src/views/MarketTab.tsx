@@ -31,9 +31,12 @@ import { CurrencyInput } from '../components/CurrencyInput';
 interface MarketTabProps {
   league: LeagueState;
   myClub: Club;
+  isAdmin: boolean;
+  isDemo: boolean;
+  busyAction?: string | null;
   onPlaceBid: (playerId: string, amount: number) => void;
   onCancelBid: (bidId: string) => void;
-  onResolveMarket: () => void;
+  onResolveMarket: () => Promise<boolean> | void;
   onToggleForSale: (playerId: string) => void;
   onRespondCpuOffer: (playerId: string, accept: boolean) => void;
   onSendDirectOffer: (toClubId: string, playerId: string, amount: number) => void;
@@ -68,6 +71,9 @@ function getTransferKindMeta(kind: TransferKind): { label: string; badgeClass: s
 export const MarketTab: React.FC<MarketTabProps> = ({
   league,
   myClub,
+  isAdmin,
+  isDemo,
+  busyAction,
   onPlaceBid,
   onCancelBid,
   onResolveMarket,
@@ -76,6 +82,8 @@ export const MarketTab: React.FC<MarketTabProps> = ({
   onSendDirectOffer,
   onRespondDirectOffer,
 }) => {
+  const canManageMarket = isDemo || isAdmin;
+  const isResolvingMarket = busyAction === 'resolve_market';
   const [subTab, setSubTab] = useState<MarketSubTab>('daily');
   const [posFilter, setPosFilter] = useState<'ALL' | PositionLine>('ALL');
   const [tierFilter, setTierFilter] = useState<'ALL' | PlayerTier>('ALL');
@@ -223,19 +231,30 @@ export const MarketTab: React.FC<MarketTabProps> = ({
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              onResolveMarket();
-              setFeedback(
-                'Cierre de mercado ejecutado: pujas de clubes y Bots resueltas, nuevos jugadores en rotación.'
-              );
-            }}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#14201A] hover:bg-[#15803D] dark:bg-[#1F3A2B] dark:hover:bg-[#3E8E52] dark:border dark:border-[#4DA864]/70 text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-            Cerrar Pujas y Rotar
-          </button>
+          {canManageMarket && (
+            <button
+              type="button"
+              disabled={Boolean(busyAction)}
+              onClick={() => {
+                void (async () => {
+                  const ok = await onResolveMarket();
+                  if (ok !== false) {
+                    setFeedback(
+                      'Cierre de mercado ejecutado: pujas de clubes y Bots resueltas, nuevos jugadores en rotación.'
+                    );
+                  }
+                })();
+              }}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-white text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                busyAction
+                  ? 'bg-[#1F3429] opacity-65 cursor-not-allowed'
+                  : 'bg-[#14201A] hover:bg-[#15803D] dark:bg-[#1F3A2B] dark:hover:bg-[#3E8E52] dark:border dark:border-[#4DA864]/70 cursor-pointer'
+              }`}
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isResolvingMarket ? 'animate-spin' : ''}`} />
+              {isResolvingMarket ? 'Cerrando pujas...' : 'Cerrar Pujas y Rotar'}
+            </button>
+          )}
         </div>
 
         {/* 2x2 grid on narrow mobile, clean inline flex on sm+ */}

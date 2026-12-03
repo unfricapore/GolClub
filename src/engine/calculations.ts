@@ -865,10 +865,96 @@ export function mapLegacyPositionDeterministic(
   return 'MC';
 }
 
+const KEY_HISTORY_EVENT_KINDS = new Set([
+  'goal',
+  'penalty_goal',
+  'penalty_missed',
+  'yellow_card',
+  'red_card',
+  'injury',
+  'halftime',
+  'fulltime',
+]);
+
+/**
+ * Compacts finished matches and bounded logs so the persisted LeagueState stays well under
+ * Firestore's 1 MiB document size ceiling even in maximum-size leagues (20 teams × 38 rounds
+ * across multiple seasons):
+ * - Removes minute-by-minute filler ('possession', 'foul', 'shot_missed', 'shot_saved') from
+ *   finished matches while preserving goals, cards, penalties, injuries, halftime & fulltime
+ *   (and full analytics stats/ratings + economics for the most recent 2 rounds).
+ * - For older rounds (> 2 rounds behind currentRound), keeps only compact goal events (for
+ *   Pichichi & goalscorer strip), omitting redundant commentary text, already-settled match
+ *   economics, and analytics (which MatchSummaryView reconstructs on demand).
+ * - Bounds feed (45), transferHistory (150), resolved transferOffers (20), and minigameScores
+ *   (last 7 active dates).
+ */
+export function compactLeagueForStorage(league: LeagueState): LeagueState {
+  const currentSeason = league.currentSeason;
+  const currentRound = league.currentRound;
+
+  const compactedMatches = league.matches.map((m) => {
+    if (m.status !== 'finished') return m;
+
+    const isOldMatch =
+      m.season < currentSeason || (m.season === currentSeason && currentRound - m.round > 2);
+
+    const prunedTimeline =
+      m.timeline.length > 0
+          ? isOldMatch
+            ? m.timeline
+              .filter((ev) => ev.kind === 'goal' || ev.kind === 'penalty_goal')
+              .map((ev) => ({
+                minute: ev.minute,
+                kind: ev.kind,
+                team: ev.team,
+                playerId: ev.playerId,
+                playerName: ev.playerName,
+                assistPlayerId: ev.assistPlayerId,
+                assistPlayerName: ev.assistPlayerName,
+                isPenalty: ev.isPenalty,
+                homeScore: ev.homeScore,
+                awayScore: ev.awayScore,
+                ballZone: 0,
+                ballY: 0.5,
+                text: '',
+              }))
+            : m.timeline.filter((ev) => KEY_HISTORY_EVENT_KINDS.has(ev.kind))
+          : m.timeline;
+
+    return {
+      ...m,
+      timeline: prunedTimeline,
+      analytics: isOldMatch ? undefined : m.analytics,
+      economics: isOldMatch ? undefined : m.economics,
+    };
+  });
+
+  // Bound minigameScores to the most recent 7 distinct dates to avoid unbounded multi-season growth
+  const allScores = league.minigameScores ?? [];
+  const uniqueDates = Array.from(new Set(allScores.map((s) => s.date))).sort().slice(-7);
+  const allowedDates = new Set(uniqueDates);
+  const boundedMinigameScores = allScores.filter((s) => allowedDates.has(s.date));
+
+  // Keep all pending transfer offers + at most 20 most recent resolved offers
+  const allOffers = league.transferOffers ?? [];
+  const pendingOffers = allOffers.filter((o) => o.status === 'pending');
+  const resolvedOffers = allOffers.filter((o) => o.status !== 'pending').slice(0, 20);
+
+  return {
+    ...league,
+    matches: compactedMatches,
+    feed: (league.feed ?? []).slice(0, 45),
+    transferHistory: (league.transferHistory ?? []).slice(0, 150),
+    transferOffers: [...pendingOffers, ...resolvedOffers],
+    minigameScores: boundedMinigameScores,
+  };
+}
+
 /**
  * Retrocompatible state migration for previously saved Demo or Firestore leagues:
  * - Upgrades any legacy DEF/MED/DEL player positions deterministically into the 12-position system.
- * - Ensures transferHistory array and initialBudget exist.
+ * - Ensures transferHistory array, initialBudget, and stateVersion exist.
  */
 export function migrateLeagueState(league: LeagueState): LeagueState {
   let changed = false;
@@ -890,14 +976,19 @@ export function migrateLeagueState(league: LeagueState): LeagueState {
 
   const hasHistory = Array.isArray(league.transferHistory);
   const hasInitialBudget = typeof league.initialBudget === 'number' && league.initialBudget > 0;
+  const hasStateVersion =
+    typeof league.stateVersion === 'number' &&
+    Number.isFinite(league.stateVersion) &&
+    league.stateVersion >= 1;
 
-  if (!changed && hasHistory && hasInitialBudget) {
+  if (!changed && hasHistory && hasInitialBudget && hasStateVersion) {
     return league;
   }
 
   return {
     ...league,
     initialBudget: hasInitialBudget ? league.initialBudget : DEFAULT_INITIAL_BUDGET,
+    stateVersion: hasStateVersion ? Math.floor(league.stateVersion) : 1,
     players: changed ? migratedPlayers : league.players,
     transferHistory: hasHistory ? league.transferHistory : [],
   };

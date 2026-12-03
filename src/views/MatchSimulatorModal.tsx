@@ -25,10 +25,11 @@ interface MatchSimulatorModalProps {
   myClubId: string;
   isDemo: boolean;
   isAdmin: boolean;
+  busyAction?: string | null;
   nowMs: number;
   onStartMatch: (forceStart?: boolean) => void;
   onAdjustLineup: () => void;
-  onSettleRound: () => void;
+  onSettleRound: () => Promise<boolean> | void;
   onClose: () => void;
 }
 
@@ -91,6 +92,7 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
   myClubId,
   isDemo,
   isAdmin,
+  busyAction,
   nowMs,
   onStartMatch,
   onAdjustLineup,
@@ -430,7 +432,7 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
                         type="button"
                         onClick={skipToFullTime}
                         className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#1F3429] hover:bg-[#2A4537] border border-[#325142] text-[#FDE047] font-semibold transition-colors cursor-pointer"
-                        title="Saltar directamente al resumen final (botón temporal de pruebas)"
+                        title="Saltar la animación y ver directamente el marcador y el resumen del partido"
                       >
                         <FastForward className="w-3.5 h-3.5" />
                         Ir al Final
@@ -487,6 +489,7 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
                   myClubId={myClubId}
                   isDemo={isDemo}
                   isAdmin={isAdmin}
+                  busyAction={busyAction}
                   nowMs={nowMs}
                   onAdjustLineup={onAdjustLineup}
                   onStartMatch={onStartMatch}
@@ -710,10 +713,16 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
               homePlayers={homePlayers}
               awayPlayers={awayPlayers}
               myClubId={myClubId}
+              canSettle={isDemo || isAdmin}
               settledClicked={settledClicked}
+              busyAction={busyAction}
               onSettleRound={() => {
-                setSettledClicked(true);
-                onSettleRound();
+                void (async () => {
+                  const ok = await onSettleRound();
+                  if (ok !== false) {
+                    setSettledClicked(true);
+                  }
+                })();
               }}
               onClose={onClose}
             />

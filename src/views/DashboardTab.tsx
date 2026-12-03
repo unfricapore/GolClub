@@ -15,6 +15,7 @@ interface DashboardTabProps {
   myClub: Club;
   isDemo: boolean;
   isAdmin: boolean;
+  busyAction?: string | null;
   onNavigate: (tab: TabId) => void;
   onOpenMatch: (match: MatchRecord, forceStart?: boolean) => void;
   onOpenLeagueAdmin: () => void;
@@ -35,6 +36,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
   myClub,
   isDemo,
   isAdmin,
+  busyAction,
   onNavigate,
   onOpenMatch,
   onOpenLeagueAdmin,
@@ -263,12 +265,17 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                   {canAdminForce && (
                     <button
                       type="button"
+                      disabled={Boolean(busyAction)}
                       onClick={() => onOpenMatch(nextMatch, true)}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#FEF3C7] hover:bg-[#FDE68A] dark:bg-[#EAB308]/20 dark:hover:bg-[#EAB308]/30 border border-[#F5C84B] dark:border-[#F5C542]/55 text-[#854D0E] dark:text-[#FDE047] text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                      className={`inline-flex items-center gap-1.5 px-3.5 py-2 border border-[#F5C84B] dark:border-[#F5C542]/55 text-[#854D0E] dark:text-[#FDE047] text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                        busyAction
+                          ? 'bg-[#FEF3C7]/60 dark:bg-[#EAB308]/10 opacity-65 cursor-not-allowed'
+                          : 'bg-[#FEF3C7] hover:bg-[#FDE68A] dark:bg-[#EAB308]/20 dark:hover:bg-[#EAB308]/30 cursor-pointer'
+                      }`}
                       title="Botón temporal solo para el Admin durante pruebas"
                     >
                       <FastForward className="w-3.5 h-3.5" />
-                      Adelantar jornada (Test)
+                      {busyAction === 'advance_round' ? 'Adelantando...' : 'Adelantar jornada (Test)'}
                     </button>
                   )}
                 </div>

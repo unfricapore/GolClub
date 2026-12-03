@@ -273,6 +273,7 @@ export interface LeagueState {
   matchHours: string[];    // e.g. ["20:00"] or ["13:00", "20:00"]
   marketSize: number;      // 10..50
   initialBudget?: number;  // Default €2.500.000
+  stateVersion: number;    // Monotonic optimistic concurrency version (starts at 1)
   currentSeason: number;
   totalRounds: number;
   currentRound: number;

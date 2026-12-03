@@ -31,6 +31,7 @@ interface LeagueTabProps {
   myClub: Club;
   isDemo: boolean;
   isAdmin: boolean;
+  busyAction?: string | null;
   nowMs: number;
   onOpenMatch: (match: MatchRecord, forceStart?: boolean) => void;
 }
@@ -52,6 +53,7 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
   myClub,
   isDemo,
   isAdmin,
+  busyAction,
   nowMs,
   onOpenMatch,
 }) => {
@@ -467,12 +469,15 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
                       {canAdminForce && isMine && (
                         <button
                           type="button"
+                          disabled={Boolean(busyAction)}
                           onClick={() => onOpenMatch(m, true)}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-semibold tier-ovr-gold cursor-pointer"
+                          className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-semibold tier-ovr-gold ${
+                            busyAction ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'
+                          }`}
                           title="Botón temporal de Admin para pruebas"
                         >
                           <FastForward className="w-3 h-3" />
-                          Test
+                          {busyAction === 'advance_round' ? '...' : 'Test'}
                         </button>
                       )}
                     </div>

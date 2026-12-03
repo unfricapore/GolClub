@@ -852,6 +852,7 @@ export function createDemoLeagueState(
     matchHours: ['13:00', '20:00'],
     marketSize: 16,
     initialBudget: DEFAULT_INITIAL_BUDGET,
+    stateVersion: 1,
     currentSeason: season,
     totalRounds,
     currentRound: 1,

@@ -208,6 +208,7 @@ export function createNewLeagueLobby(params: {
         : ['20:00'],
     marketSize,
     initialBudget,
+    stateVersion: 1,
     currentSeason: 1,
     totalRounds: 0,
     currentRound: 0,

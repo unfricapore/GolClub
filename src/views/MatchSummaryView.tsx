@@ -13,7 +13,9 @@ interface MatchSummaryViewProps {
   homePlayers: Player[];
   awayPlayers: Player[];
   myClubId: string;
+  canSettle: boolean;
   settledClicked: boolean;
+  busyAction?: string | null;
   onSettleRound: () => void;
   onClose: () => void;
 }
@@ -45,10 +47,10 @@ function buildMvpContributionLine(p: MatchPlayerRating, cleanSheet: boolean): st
       line === 'MED'
         ? 'Control total del mediocampo'
         : line === 'DEF'
-        ? 'Muro defensivo infranqueable'
-        : line === 'POR'
-        ? 'Seguridad bajo palos'
-        : 'Peligro constante en ataque'
+          ? 'Muro defensivo infranqueable'
+          : line === 'POR'
+            ? 'Seguridad bajo palos'
+            : 'Peligro constante en ataque'
     );
   }
   return parts.join(' · ');
@@ -61,18 +63,30 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
   homePlayers,
   awayPlayers,
   myClubId,
+  canSettle,
   settledClicked,
+  busyAction,
   onSettleRound,
   onClose,
 }) => {
   const [summaryTab, setSummaryTab] = useState<'stats' | 'ratings'>('stats');
+  const isSettling = busyAction === 'settle_round';
 
-  const analytics = useMemo(
-    () =>
-      match.analytics ??
-      computeMatchAnalytics(match, homeClub, awayClub, homePlayers, awayPlayers),
-    [awayClub, awayPlayers, homeClub, homePlayers, match]
-  );
+  const analytics = useMemo(() => {
+    if (!match.analytics) {
+      return computeMatchAnalytics(match, homeClub, awayClub, homePlayers, awayPlayers);
+    }
+    // For older compacted matches where only MVP was persisted in playerRatings, reconstruct full ratings on-demand
+    if (match.analytics.playerRatings.length <= 1) {
+      const rebuilt = computeMatchAnalytics(match, homeClub, awayClub, homePlayers, awayPlayers);
+      return {
+        ...match.analytics,
+        playerRatings: rebuilt.playerRatings,
+        mvpPlayerId: match.analytics.mvpPlayerId || rebuilt.mvpPlayerId,
+      };
+    }
+    return match.analytics;
+  }, [awayClub, awayPlayers, homeClub, homePlayers, match]);
 
   const homeGoalEvents = useMemo(
     () =>
@@ -116,8 +130,8 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
     (match.economics.home.clubId === myClubId
       ? match.economics.home
       : match.economics.away.clubId === myClubId
-      ? match.economics.away
-      : null);
+        ? match.economics.away
+        : null);
 
   const { homeStats, awayStats } = analytics;
   const statRows: {
@@ -127,55 +141,55 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
     homeText: string;
     awayText: string;
   }[] = [
-    {
-      label: 'Posesión',
-      homeVal: homeStats.possessionPct,
-      awayVal: awayStats.possessionPct,
-      homeText: `${homeStats.possessionPct}%`,
-      awayText: `${awayStats.possessionPct}%`,
-    },
-    {
-      label: 'Disparos totales',
-      homeVal: homeStats.shots,
-      awayVal: awayStats.shots,
-      homeText: String(homeStats.shots),
-      awayText: String(awayStats.shots),
-    },
-    {
-      label: 'Disparos a puerta',
-      homeVal: homeStats.shotsOnTarget,
-      awayVal: awayStats.shotsOnTarget,
-      homeText: String(homeStats.shotsOnTarget),
-      awayText: String(awayStats.shotsOnTarget),
-    },
-    {
-      label: 'Faltas',
-      homeVal: homeStats.fouls,
-      awayVal: awayStats.fouls,
-      homeText: String(homeStats.fouls),
-      awayText: String(awayStats.fouls),
-    },
-    {
-      label: 'Tarjetas (A / R)',
-      homeVal: homeStats.yellowCards + homeStats.redCards * 2,
-      awayVal: awayStats.yellowCards + awayStats.redCards * 2,
-      homeText: `${homeStats.yellowCards}A · ${homeStats.redCards}R`,
-      awayText: `${awayStats.yellowCards}A · ${awayStats.redCards}R`,
-    },
-    {
-      label: 'Penaltis',
-      homeVal: homeStats.penaltiesWon,
-      awayVal: awayStats.penaltiesWon,
-      homeText:
-        homeStats.penaltiesWon > 0
-          ? `${homeStats.penaltiesScored}/${homeStats.penaltiesWon}`
-          : '0',
-      awayText:
-        awayStats.penaltiesWon > 0
-          ? `${awayStats.penaltiesScored}/${awayStats.penaltiesWon}`
-          : '0',
-    },
-  ];
+      {
+        label: 'Posesión',
+        homeVal: homeStats.possessionPct,
+        awayVal: awayStats.possessionPct,
+        homeText: `${homeStats.possessionPct}%`,
+        awayText: `${awayStats.possessionPct}%`,
+      },
+      {
+        label: 'Disparos totales',
+        homeVal: homeStats.shots,
+        awayVal: awayStats.shots,
+        homeText: String(homeStats.shots),
+        awayText: String(awayStats.shots),
+      },
+      {
+        label: 'Disparos a puerta',
+        homeVal: homeStats.shotsOnTarget,
+        awayVal: awayStats.shotsOnTarget,
+        homeText: String(homeStats.shotsOnTarget),
+        awayText: String(awayStats.shotsOnTarget),
+      },
+      {
+        label: 'Faltas',
+        homeVal: homeStats.fouls,
+        awayVal: awayStats.fouls,
+        homeText: String(homeStats.fouls),
+        awayText: String(awayStats.fouls),
+      },
+      {
+        label: 'Tarjetas (A / R)',
+        homeVal: homeStats.yellowCards + homeStats.redCards * 2,
+        awayVal: awayStats.yellowCards + awayStats.redCards * 2,
+        homeText: `${homeStats.yellowCards}A · ${homeStats.redCards}R`,
+        awayText: `${awayStats.yellowCards}A · ${awayStats.redCards}R`,
+      },
+      {
+        label: 'Penaltis',
+        homeVal: homeStats.penaltiesWon,
+        awayVal: awayStats.penaltiesWon,
+        homeText:
+          homeStats.penaltiesWon > 0
+            ? `${homeStats.penaltiesScored}/${homeStats.penaltiesWon}`
+            : '0',
+        awayText:
+          awayStats.penaltiesWon > 0
+            ? `${awayStats.penaltiesScored}/${awayStats.penaltiesWon}`
+            : '0',
+      },
+    ];
 
   const renderRatingsColumn = (club: Club, list: MatchPlayerRating[]) => (
     <div className="bg-[#13221A] border border-[#24392E] rounded-xl overflow-hidden">
@@ -198,9 +212,8 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
           return (
             <div
               key={p.playerId}
-              className={`px-3.5 py-2 flex items-center justify-between gap-2 ${
-                isMvp ? 'bg-[#2C2813]/70' : 'hover:bg-[#192C22]'
-              }`}
+              className={`px-3.5 py-2 flex items-center justify-between gap-2 ${isMvp ? 'bg-[#2C2813]/70' : 'hover:bg-[#192C22]'
+                }`}
             >
               <div className="flex items-center gap-2.5 min-w-0">
                 <PlayerAvatar
@@ -303,26 +316,32 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
             <p className="text-xs text-[#9BB0A4]">
               {settledClicked
                 ? 'Jornada liquidada: puntos, taquilla, patrocinadores y salarios aplicados.'
-                : 'Procesa el cierre de jornada para acreditar taquilla, patrocinadores y descontar salarios.'}
+              : canSettle
+              ? 'Procesa el cierre de jornada para acreditar taquilla, patrocinadores y descontar salarios.'
+                : 'Marcador y estadísticas listas. Solo el administrador puede liquidar la jornada para avanzar.'}
             </p>
           </div>
-          {!settledClicked ? (
-            <button
-              type="button"
-              onClick={onSettleRound}
-              className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#15803D] hover:bg-[#16A34A] text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer"
-            >
-              <Play className="w-4 h-4" />
-              Liquidar Jornada {match.round}
-            </button>
+            {!settledClicked && canSettle ? (
+          <button
+            type="button"
+            disabled={Boolean(busyAction)}
+            onClick={onSettleRound}
+            className={`inline-flex items-center gap-2 px-4 py-2.5 text-white text-sm font-semibold rounded-lg transition-colors ${busyAction
+                ? 'bg-[#15803D]/60 opacity-70 cursor-not-allowed'
+                : 'bg-[#15803D] hover:bg-[#16A34A] cursor-pointer'
+              }`}
+          >
+            <Play className="w-4 h-4" />
+            {isSettling ? 'Liquidando...' : `Liquidar Jornada ${match.round}`}
+          </button>
           ) : (
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-4 py-2.5 bg-[#1F3128] hover:bg-[#2A4236] text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer"
-            >
-              Cerrar Resumen
-            </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2.5 bg-[#1F3128] hover:bg-[#2A4236] text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer"
+          >
+            Cerrar Resumen
+          </button>
           )}
         </div>
 
@@ -356,11 +375,10 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
         <button
           type="button"
           onClick={() => setSummaryTab('stats')}
-          className={`inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
-            summaryTab === 'stats'
+          className={`inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-md text-xs font-semibold transition-colors cursor-pointer ${summaryTab === 'stats'
               ? 'bg-[#15803D] text-white'
               : 'text-[#9BB0A4] hover:text-white'
-          }`}
+            }`}
         >
           <BarChart3 className="w-3.5 h-3.5" />
           Resumen y Estadísticas
@@ -368,11 +386,10 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
         <button
           type="button"
           onClick={() => setSummaryTab('ratings')}
-          className={`inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
-            summaryTab === 'ratings'
+          className={`inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-md text-xs font-semibold transition-colors cursor-pointer ${summaryTab === 'ratings'
               ? 'bg-[#15803D] text-white'
               : 'text-[#9BB0A4] hover:text-white'
-          }`}
+            }`}
         >
           <Users className="w-3.5 h-3.5" />
           Notas de Jugadores (22)
