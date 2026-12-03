@@ -25,7 +25,7 @@ import type {
 import {
   calculateProratedSalaryExpense,
   calculateProratedSponsorIncome,
-  formatMoney,
+  formatExactMoney,
   sortStandings,
 } from './engine/calculations';
 import { createDemoLeagueState } from './engine/generators';
@@ -248,6 +248,7 @@ export default function App() {
     matchesPerDay: 1 | 2;
     matchHours: string[];
     marketSize: number;
+    initialBudget: number;
     clubName: string;
     primaryColor: string;
     secondaryColor: string;
@@ -523,14 +524,14 @@ export default function App() {
             <div>
               <span className="text-[var(--text-muted)] font-sans mr-1.5">Presupuesto</span>
               <strong className="text-sm text-[var(--text-primary)]" data-testid="club-budget">
-                {formatMoney(myClub.budget)}
+                {formatExactMoney(myClub.budget)}
               </strong>
             </div>
             <div>
               <span className="text-[var(--text-muted)] font-sans mr-1.5">Balance/Jor</span>
               <strong className={perRoundNet >= 0 ? 'text-[var(--accent-bright)]' : 'text-[var(--danger-text)]'}>
                 {perRoundNet >= 0 ? '+' : ''}
-                {formatMoney(perRoundNet)}
+                {formatExactMoney(perRoundNet)}
               </strong>
             </div>
             <div>

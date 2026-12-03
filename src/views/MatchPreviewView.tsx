@@ -1,7 +1,7 @@
 import React, { useMemo } from 'react';
 import { Clock, FastForward, Play, Shield, Users } from 'lucide-react';
 import type { Club, MatchRecord, Mentality, Player } from '../types/game';
-import { getOutOfPositionTooltip } from '../engine/calculations';
+import { getOutOfPositionTooltip, getPositionFullName } from '../engine/calculations';
 import { getClubStartingXISlots, type StartingXISlot } from '../engine/matchSimulator';
 import { ClubCrest } from '../components/ClubCrest';
 import {
@@ -133,18 +133,25 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
             const tier = getTierFromOvr(p.ovr);
             const tierTheme = TIER_STYLES[tier];
             const outOfPos = compatibility.isOutOfPosition;
+            const isMinor = compatibility.severity === 'minor';
             const isSevere = compatibility.severity === 'severe' || compatibility.severity === 'critical';
             const tooltip = getOutOfPositionTooltip(p, slotPosition) ?? undefined;
             const alertPillClass = isSevere
               ? 'bg-[rgba(220,38,38,0.25)] border border-[#EF4444] text-[#FCA5A5]'
-              : 'bg-[rgba(245,158,11,0.25)] border border-[#F59E0B] text-[#FDE68A]';
+              : isMinor
+                ? 'bg-[rgba(245,158,11,0.18)] border border-[#FBBF24]/75 text-[#FEF3C7]'
+                : 'bg-[rgba(245,158,11,0.25)] border border-[#F59E0B] text-[#FDE68A]';
             const alertOvrClass = isSevere
               ? 'bg-[rgba(220,38,38,0.28)] border border-[#EF4444] text-[#FEE2E2] font-bold'
-              : 'bg-[rgba(245,158,11,0.28)] border border-[#F59E0B] text-[#FEF3C7] font-bold';
+              : isMinor
+                ? 'bg-[rgba(245,158,11,0.2)] border border-[#FBBF24]/80 text-[#FEF9C3] font-bold'
+                : 'bg-[rgba(245,158,11,0.28)] border border-[#F59E0B] text-[#FEF3C7] font-bold';
             const avatarHaloClass = outOfPos
               ? isSevere
                 ? 'rounded-md ring-2 ring-[#EF4444] shadow-[0_0_10px_rgba(239,68,68,0.55)]'
-                : 'rounded-md ring-2 ring-[#F59E0B] shadow-[0_0_10px_rgba(245,158,11,0.45)]'
+                : isMinor
+                  ? 'rounded-md ring-2 ring-[#FBBF24]/75 shadow-[0_0_8px_rgba(251,191,36,0.35)]'
+                  : 'rounded-md ring-2 ring-[#F59E0B] shadow-[0_0_10px_rgba(245,158,11,0.45)]'
               : '';
             return (
               <div
@@ -173,12 +180,18 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
                         <span
                           className={`inline-flex items-center px-1.5 py-0.5 rounded font-mono text-[9px] font-bold leading-none shrink-0 ${alertPillClass}`}
                         >
-                          ⚠ {slotPosition} -{compatibility.penaltyPct}%
+                          {!isMinor && '⚠ '}
+                          {slotPosition} -{compatibility.penaltyPct}%
                         </span>
                       )}
                     </div>
                     <div className="text-[10px] font-mono text-[#8DA497]">
-                      <span className="text-[#C4D4CA] font-bold">{p.position}</span>
+                      <span
+                        title={getPositionFullName(p.position)}
+                        className="text-[#C4D4CA] font-bold cursor-help"
+                      >
+                        {p.position}
+                      </span>
                       {' · '}
                       <span className={tier === 'gold' ? 'text-[#FDE047]' : tier === 'diamond' ? 'text-[#7DD3FC]' : tier === 'silver' ? 'text-[#CBD5E1]' : 'text-[#FDBA74]'}>
                         {tier === 'diamond' ? 'Diamante' : tier === 'gold' ? 'Oro' : tier === 'silver' ? 'Plata' : 'Bronce'}

@@ -12,6 +12,7 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import type { LeagueState, UserProfile } from '../types/game';
+import { migrateLeagueState } from '../engine/calculations';
 import { db, handleFirestoreError, OperationType } from './firebase';
 
 const DEMO_STORAGE_KEY = 'golclub_demo_leagues_v1';
@@ -21,7 +22,7 @@ export function loadDemoLeagues(): LeagueState[] {
     const raw = localStorage.getItem(DEMO_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    return Array.isArray(parsed) ? parsed.map((lg) => migrateLeagueState(lg as LeagueState)) : [];
   } catch {
     return [];
   }
@@ -87,7 +88,7 @@ export function subscribeUserCloudLeagues(
       snapshot.forEach((docSnap) => {
         const data = docSnap.data();
         if (data?.stateSnapshot) {
-          list.push(data.stateSnapshot as LeagueState);
+          list.push(migrateLeagueState(data.stateSnapshot as LeagueState));
         }
       });
       onUpdate(list);

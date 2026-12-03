@@ -3,20 +3,31 @@ import type {
   FeedEvent,
   FormationId,
   LeagueState,
+  MarketBid,
   Mentality,
   MinigameType,
   Player,
   SponsorContract,
   TicketPriceLevel,
+  TransferHistoryEntry,
+  TransferKind,
 } from '../types/game';
 import {
   applyTrainingDeltaToPlayer,
+  calculateAttendanceAndGateReceipts,
   calculateDailyTrainingRanking,
   calculateMaxSponsorSlots,
+  calculateProratedSalaryExpense,
+  calculateProratedSponsorIncome,
   calculateStadiumUpgradeCost,
   calculateTopScorers,
+  DEFAULT_INITIAL_BUDGET,
+  formatExactMoney,
   formatMoney,
   generateCpuOffer,
+  getClubAvailableBidBudget,
+  getEffectiveOvr,
+  getTierFromOvr,
   MINIGAME_META,
   sortStandings,
   SPONSOR_CATALOG,
@@ -31,7 +42,11 @@ import {
   generateRoundRobinSchedule,
   getTodayIso,
 } from './generators';
-import { applyMatchSettlement, simulateDeterministicMatch } from './matchSimulator';
+import {
+  applyMatchSettlement,
+  getClubStartingXISlots,
+  simulateDeterministicMatch,
+} from './matchSimulator';
 
 function makeFeed(
   category: FeedEvent['category'],
@@ -46,12 +61,91 @@ function makeFeed(
   };
 }
 
+function makeTransferEntry(params: {
+  kind: TransferKind;
+  season: number;
+  round: number;
+  amount: number;
+  player: Player;
+  fromClub?: Club | null;
+  toClub?: Club | null;
+  createdAt?: number;
+  suffix?: string;
+}): TransferHistoryEntry {
+  const { kind, season, round, amount, player, fromClub, toClub, createdAt = Date.now(), suffix = '' } = params;
+  return {
+    id: `tr_${createdAt}_${Math.floor(Math.random() * 100000)}${suffix}`,
+    kind,
+    season,
+    round,
+    createdAt,
+    amount: Math.round(amount),
+    playerId: player.id,
+    playerName: player.name,
+    playerPosition: player.position,
+    playerOvr: player.ovr,
+    playerTier: getTierFromOvr(player.ovr),
+    playerAvatarSeed: player.avatarSeed,
+    fromClubId: fromClub?.id ?? null,
+    fromClubName: fromClub?.clubName ?? 'Mercado Libre',
+    fromShortName: fromClub?.shortName,
+    fromPrimaryColor: fromClub?.primaryColor,
+    fromSecondaryColor: fromClub?.secondaryColor,
+    toClubId: toClub?.id ?? null,
+    toClubName: toClub?.clubName ?? 'CPU / Mercado',
+    toShortName: toClub?.shortName,
+    toPrimaryColor: toClub?.primaryColor,
+    toSecondaryColor: toClub?.secondaryColor,
+  };
+}
+
+function applyOrganicBotTraining(
+  clubs: Club[],
+  players: Player[],
+  seed: string,
+  disciplinesPerBot: number,
+  chancePerBot = 1
+): Player[] {
+  const botClubIds = clubs.filter((c) => c.isBot && c.status === 'approved').map((c) => c.id);
+  if (botClubIds.length === 0) return players;
+
+  const rng = createSeededRng(`bot_train_${seed}`);
+  const allTypes: MinigameType[] = ['regate', 'ataque', 'defensa', 'pases', 'porteria'];
+  const botDisciplines = new Map<string, MinigameType[]>();
+
+  for (const botId of botClubIds) {
+    if (chancePerBot < 1 && rng() > chancePerBot) continue;
+    const pool = [...allTypes];
+    const picked: MinigameType[] = [];
+    for (let i = 0; i < Math.min(disciplinesPerBot, pool.length); i++) {
+      const idx = Math.floor(rng() * pool.length);
+      picked.push(pool[idx]);
+      pool.splice(idx, 1);
+    }
+    botDisciplines.set(botId, picked);
+  }
+
+  if (botDisciplines.size === 0) return players;
+
+  return players.map((p) => {
+    if (!p.ownerClubId) return p;
+    const picked = botDisciplines.get(p.ownerClubId);
+    if (!picked) return p;
+    let updated = p;
+    for (const type of picked) {
+      updated = applyTrainingDeltaToPlayer(updated, type, 1, 0);
+    }
+    return updated;
+  });
+}
+
 export function createNewLeagueLobby(params: {
   leagueName: string;
   maxTeams: number;
   matchesPerDay: 1 | 2;
   matchHours?: string[];
   marketSize: number;
+  initialBudget?: number;
   adminId: string;
   managerName: string;
   clubName: string;
@@ -60,6 +154,10 @@ export function createNewLeagueLobby(params: {
 }): LeagueState {
   const maxTeams = Math.max(10, Math.min(20, Math.round(params.maxTeams)));
   const marketSize = Math.max(10, Math.min(50, Math.round(params.marketSize)));
+  const initialBudget =
+    params.initialBudget && params.initialBudget > 0
+      ? Math.round(params.initialBudget)
+      : DEFAULT_INITIAL_BUDGET;
   const leagueId = `lg_${Date.now().toString(36)}_${Math.floor(Math.random() * 9999)}`;
   const inviteCode = generateInviteCode(leagueId);
   const clubId = `club_${params.adminId}_${Date.now().toString(36)}`;
@@ -80,7 +178,7 @@ export function createNewLeagueLobby(params: {
     shortName,
     primaryColor: params.primaryColor,
     secondaryColor: params.secondaryColor,
-    budget: 9_000_000,
+    budget: initialBudget,
     stadiumLevel: 1,
     ticketPrice: 'normal',
     fanHappiness: 70,
@@ -109,6 +207,7 @@ export function createNewLeagueLobby(params: {
         ? ['13:00', '20:00']
         : ['20:00'],
     marketSize,
+    initialBudget,
     currentSeason: 1,
     totalRounds: 0,
     currentRound: 0,
@@ -118,11 +217,12 @@ export function createNewLeagueLobby(params: {
     minigameScores: [],
     marketBids: [],
     transferOffers: [],
+    transferHistory: [],
     matches: [],
     feed: [
       makeFeed(
         'league',
-        `${params.managerName} creó la liga "${params.leagueName.trim()}". Código: ${inviteCode}.`
+        `${params.managerName} creó la liga "${params.leagueName.trim()}" (presupuesto inicial ${formatExactMoney(initialBudget)}). Código: ${inviteCode}.`
       ),
     ],
     champions: [],
@@ -156,7 +256,7 @@ export function requestJoinLeague(
     shortName,
     primaryColor,
     secondaryColor,
-    budget: 9_000_000,
+    budget: league.initialBudget ?? DEFAULT_INITIAL_BUDGET,
     stadiumLevel: 1,
     ticketPrice: 'normal',
     fanHappiness: 70,
@@ -275,7 +375,8 @@ export function startLeagueSeason(league: LeagueState): LeagueState {
     ensuredApproved.map((c) => c.clubName),
     league.currentSeason,
     `${league.id}_s${league.currentSeason}`,
-    usedNames
+    usedNames,
+    league.initialBudget ?? DEFAULT_INITIAL_BUDGET
   );
 
   const finalClubs = [...ensuredApproved, ...botPack.clubs];
@@ -494,6 +595,15 @@ export function resolveDailyTrainingCutoff(league: LeagueState): LeagueState {
     }
   }
 
+  // Organic Bot training progression (mid-table human manager equivalent)
+  players = applyOrganicBotTraining(
+    league.clubs,
+    players,
+    `${league.id}_${league.activeDate}`,
+    2,
+    1
+  );
+
   // Advance activeDate by 1 day so players get fresh 3 attempts tomorrow
   const nextDateObj = new Date(`${league.activeDate}T12:00:00Z`);
   nextDateObj.setUTCDate(nextDateObj.getUTCDate() + 1);
@@ -535,7 +645,8 @@ export function placeBlindMarketBid(
   const player = league.players.find((p) => p.id === playerId && p.ownerClubId === null);
   if (!club || !player) return league;
   const cleanAmount = Math.round(amount);
-  if (cleanAmount <= player.marketValue || cleanAmount > club.budget) return league;
+  const availableBudget = getClubAvailableBidBudget(club, league.marketBids, playerId);
+  if (cleanAmount <= player.marketValue || cleanAmount > availableBudget) return league;
 
   const filtered = league.marketBids.filter(
     (b) => !(b.clubId === clubId && b.playerId === playerId)
@@ -563,18 +674,148 @@ export function cancelMarketBid(league: LeagueState, bidId: string, clubId: stri
   };
 }
 
+/**
+ * Generates realistic competitive blind bids from 2 to 4 AI Bot clubs before daily market close.
+ * Bots target weakest or out-of-position starting XI slots (+4 OVR min upgrade), bid 100%-118%
+ * of market value, respect their available budget and per-round wage sustainability.
+ */
+function generateBotMarketBids(
+  league: LeagueState,
+  clubs: Club[],
+  players: Player[],
+  existingBids: MarketBid[],
+  rng: () => number
+): MarketBid[] {
+  const botClubs = clubs.filter((c) => c.isBot && c.status === 'approved');
+  const freeAgents = players.filter((p) => p.ownerClubId === null);
+  if (botClubs.length === 0 || freeAgents.length === 0) return [];
+
+  // Shuffle bot clubs and pick 2..4 active bidders
+  const shuffledBots = [...botClubs];
+  for (let i = shuffledBots.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [shuffledBots[i], shuffledBots[j]] = [shuffledBots[j], shuffledBots[i]];
+  }
+  const activeBotCount = Math.min(shuffledBots.length, 2 + Math.floor(rng() * 3));
+  const chosenBots = shuffledBots.slice(0, activeBotCount);
+
+  const totalRounds = Math.max(1, league.totalRounds || 18);
+  const generatedBids: MarketBid[] = [];
+  const now = Date.now();
+
+  for (let bIdx = 0; bIdx < chosenBots.length; bIdx++) {
+    const bot = chosenBots[bIdx];
+    const botPlayers = players.filter((p) => p.ownerClubId === bot.id);
+    const xiSlots = getClubStartingXISlots(bot, botPlayers);
+    if (xiSlots.length === 0) continue;
+
+    let availableBudget = getClubAvailableBidBudget(bot, [...existingBids, ...generatedBids]);
+    const sponsorPerRound = calculateProratedSponsorIncome(bot.sponsors, totalRounds);
+    const homeGate = calculateAttendanceAndGateReceipts(
+      bot.stadiumLevel,
+      bot.ticketPrice,
+      bot.fanHappiness
+    ).gateReceipts;
+    const avgIncomePerRound = sponsorPerRound + Math.round(homeGate * 0.5);
+    let currentSalaryPerRound = calculateProratedSalaryExpense(botPlayers, totalRounds);
+
+    // Evaluate all free agents and find the best affordable +4 OVR upgrade
+    const candidates: {
+      player: Player;
+      gain: number;
+      coversOop: boolean;
+      bidAmount: number;
+      salaryDeltaPerRound: number;
+      priority: number;
+    }[] = [];
+
+    for (const fa of freeAgents) {
+      if (fa.marketValue >= availableBudget) continue;
+
+      let bestGain = -Infinity;
+      let bestCoversOop = false;
+      for (const slot of xiSlots) {
+        const eff = getEffectiveOvr(fa, slot.slotPosition);
+        const gain = eff - slot.effectiveOvr;
+        const improvesMore =
+          gain > bestGain || (gain === bestGain && slot.compatibility.isOutOfPosition && !bestCoversOop);
+        if (improvesMore) {
+          bestGain = gain;
+          bestCoversOop = slot.compatibility.isOutOfPosition;
+        }
+      }
+
+      if (bestGain < 4) continue;
+
+      const salaryDeltaPerRound = Math.round(fa.seasonSalary / totalRounds);
+      // Avoid ruining per-round cashflow balance
+      const maxSustainableSalary = Math.max(avgIncomePerRound * 1.15, avgIncomePerRound + 35_000);
+      if (currentSalaryPerRound + salaryDeltaPerRound > maxSustainableSalary) continue;
+
+      // Bid between 100% and 118% of market value (more aggressive for bigger upgrades or OOP holes)
+      const factor =
+        bestGain >= 8 || bestCoversOop
+          ? 1.07 + rng() * 0.11
+          : 1.01 + rng() * 0.11;
+      const rawBid = Math.round((fa.marketValue * factor) / 10_000) * 10_000;
+      const bidAmount = Math.max(fa.marketValue + 10_000, Math.min(availableBudget, rawBid));
+      if (bidAmount <= fa.marketValue || bidAmount > availableBudget) continue;
+
+      candidates.push({
+        player: fa,
+        gain: bestGain,
+        coversOop: bestCoversOop,
+        bidAmount,
+        salaryDeltaPerRound,
+        priority: bestGain * 10 + (bestCoversOop ? 25 : 0) + rng() * 4,
+      });
+    }
+
+    candidates.sort((a, b) => b.priority - a.priority);
+    const maxBidsForBot = availableBudget >= 2_000_000 ? 2 : 1;
+    let placed = 0;
+
+    for (const cand of candidates) {
+      if (placed >= maxBidsForBot) break;
+      if (cand.bidAmount > availableBudget) continue;
+      generatedBids.push({
+        id: `botbid_${now}_${bIdx}_${placed}_${Math.floor(rng() * 10000)}`,
+        playerId: cand.player.id,
+        clubId: bot.id,
+        amount: cand.bidAmount,
+        createdAt: now + bIdx * 10 + placed,
+      });
+      availableBudget -= cand.bidAmount;
+      currentSalaryPerRound += cand.salaryDeltaPerRound;
+      placed++;
+    }
+  }
+
+  return generatedBids;
+}
+
 export function resolveDailyMarketAndRotate(league: LeagueState): LeagueState {
   let clubs = [...league.clubs];
   let players = [...league.players];
   const newFeeds: FeedEvent[] = [];
+  const newTransfers: TransferHistoryEntry[] = [];
+  const rng = createSeededRng(
+    `market_close_${league.id}_s${league.currentSeason}_r${league.currentRound}_${Date.now()}`
+  );
+
+  // Inject competitive AI Bot bids before resolving blind bids
+  const botBids = generateBotMarketBids(league, clubs, players, league.marketBids, rng);
+  const allBids = [...league.marketBids, ...botBids];
 
   // Group bids by playerId
-  const bidsByPlayer = new Map<string, typeof league.marketBids>();
-  for (const bid of league.marketBids) {
+  const bidsByPlayer = new Map<string, MarketBid[]>();
+  for (const bid of allBids) {
     const arr = bidsByPlayer.get(bid.playerId) ?? [];
     arr.push(bid);
     bidsByPlayer.set(bid.playerId, arr);
   }
+
+  const botsToTrim = new Set<string>();
 
   for (const [playerId, bids] of bidsByPlayer.entries()) {
     const player = players.find((p) => p.id === playerId && p.ownerClubId === null);
@@ -584,35 +825,108 @@ export function resolveDailyMarketAndRotate(league: LeagueState): LeagueState {
     for (const bid of sortedBids) {
       const club = clubs.find((c) => c.id === bid.clubId);
       if (club && club.budget >= bid.amount) {
-        clubs = clubs.map((c) =>
-          c.id === club.id
-            ? {
-                ...c,
-                budget: c.budget - bid.amount,
-                tactics: {
-                  ...c.tactics,
-                  benchIds: [...c.tactics.benchIds, player.id],
-                },
-              }
-            : c
-        );
         players = players.map((p) =>
-          p.id === player.id ? { ...p, ownerClubId: club.id, isForSale: false, cpuOfferAmount: null } : p
+          p.id === player.id
+            ? { ...p, ownerClubId: club.id, isForSale: false, cpuOfferAmount: null }
+            : p
+        );
+        const clubSquad = players.filter((p) => p.ownerClubId === club.id);
+        const refreshedLineup = club.isBot
+          ? buildAutoLineup(clubSquad, club.tactics.formation)
+          : {
+              starterIds: club.tactics.starterIds,
+              benchIds: [...club.tactics.benchIds, player.id],
+            };
+
+        const updatedClub: Club = {
+          ...club,
+          budget: club.budget - bid.amount,
+          tactics: {
+            ...club.tactics,
+            starterIds: refreshedLineup.starterIds,
+            benchIds: refreshedLineup.benchIds,
+          },
+        };
+
+        clubs = clubs.map((c) => (c.id === club.id ? updatedClub : c));
+
+        newTransfers.push(
+          makeTransferEntry({
+            kind: 'market_buy',
+            season: league.currentSeason,
+            round: league.currentRound || 1,
+            amount: bid.amount,
+            player,
+            fromClub: null,
+            toClub: updatedClub,
+            suffix: `_${player.id}`,
+          })
         );
         newFeeds.push(
           makeFeed(
             'transfer',
-            `${club.managerName} (${club.clubName}) fichó a ${player.name} (${player.ovr} OVR) por ${formatMoney(bid.amount)}.`,
+            `${club.isBot ? club.clubName : `${club.managerName} (${club.clubName})`} fichó a ${player.name} (${player.position} · ${player.ovr} OVR) por ${formatExactMoney(bid.amount)}.`,
             `_${player.id}`
           )
         );
+        if (club.isBot) {
+          botsToTrim.add(club.id);
+        }
         break;
       }
     }
   }
 
+  // Bots with > 18 players sell their worst bench discard to CPU to free wages & budget
+  for (const botId of botsToTrim) {
+    let bot = clubs.find((c) => c.id === botId);
+    if (!bot) continue;
+    let botSquad = players.filter((p) => p.ownerClubId === botId);
+    while (botSquad.length > 18) {
+      const starterSet = new Set(bot.tactics.starterIds);
+      const benchCandidates = botSquad
+        .filter((p) => !starterSet.has(p.id))
+        .sort((a, b) => a.ovr - b.ovr || a.marketValue - b.marketValue);
+      const discard = benchCandidates[0];
+      if (!discard) break;
+
+      const salePrice = generateCpuOffer(discard.marketValue, rng());
+      players = players.filter((p) => p.id !== discard.id);
+      botSquad = players.filter((p) => p.ownerClubId === botId);
+      const autoLineup = buildAutoLineup(botSquad, bot.tactics.formation);
+      bot = {
+        ...bot,
+        budget: bot.budget + salePrice,
+        tactics: {
+          ...bot.tactics,
+          starterIds: autoLineup.starterIds,
+          benchIds: autoLineup.benchIds,
+        },
+      };
+      clubs = clubs.map((c) => (c.id === botId ? bot! : c));
+      newTransfers.push(
+        makeTransferEntry({
+          kind: 'cpu_sale',
+          season: league.currentSeason,
+          round: league.currentRound || 1,
+          amount: salePrice,
+          player: discard,
+          fromClub: bot,
+          toClub: null,
+          suffix: `_trim_${discard.id}`,
+        })
+      );
+      newFeeds.push(
+        makeFeed(
+          'transfer',
+          `${bot.clubName} vendió a ${discard.name} (${discard.position}) a la CPU por ${formatExactMoney(salePrice)} para aligerar plantilla.`,
+          `_trim_${discard.id}`
+        )
+      );
+    }
+  }
+
   // Generate fresh CPU offers (+/- 5%) for any player currently marked isForSale
-  const rng = createSeededRng(`cpu_offers_${Date.now()}`);
   players = players.map((p) => {
     if (p.ownerClubId && p.isForSale) {
       return { ...p, cpuOfferAmount: generateCpuOffer(p.marketValue, rng()) };
@@ -641,6 +955,7 @@ export function resolveDailyMarketAndRotate(league: LeagueState): LeagueState {
     clubs,
     players: [...ownedPlayers, ...freshMarket],
     marketBids: [],
+    transferHistory: [...newTransfers, ...(league.transferHistory ?? [])].slice(0, 250),
     feed: [...newFeeds, ...league.feed].slice(0, 45),
   };
 }
@@ -693,6 +1008,17 @@ export function respondCpuOffer(
   const remainingPlayers = clubPlayers.filter((p) => p.id !== playerId);
   const autoLineup = buildAutoLineup(remainingPlayers, club.tactics.formation);
 
+  const transferEntry = makeTransferEntry({
+    kind: 'cpu_sale',
+    season: league.currentSeason,
+    round: league.currentRound || 1,
+    amount: salePrice,
+    player,
+    fromClub: club,
+    toClub: null,
+    suffix: `_cpu_${player.id}`,
+  });
+
   return {
     ...league,
     clubs: league.clubs.map((c) =>
@@ -709,10 +1035,11 @@ export function respondCpuOffer(
         : c
     ),
     players: league.players.filter((p) => p.id !== playerId),
+    transferHistory: [transferEntry, ...(league.transferHistory ?? [])].slice(0, 250),
     feed: [
       makeFeed(
         'transfer',
-        `${club.clubName} vendió a ${player.name} a la CPU por ${formatMoney(salePrice)}.`
+        `${club.clubName} vendió a ${player.name} (${player.position}) a la CPU por ${formatExactMoney(salePrice)}.`
       ),
       ...league.feed,
     ].slice(0, 45),
@@ -731,7 +1058,8 @@ export function sendDirectTransferOffer(
   const player = league.players.find((p) => p.id === playerId && p.ownerClubId === toClubId);
   if (!fromClub || !toClub || !player) return league;
   const cleanAmount = Math.round(amount);
-  if (cleanAmount <= 0 || cleanAmount > fromClub.budget) return league;
+  const availableBudget = getClubAvailableBidBudget(fromClub, league.marketBids);
+  if (cleanAmount <= 0 || cleanAmount > availableBudget) return league;
 
   const offer = {
     id: `off_${Date.now()}_${Math.floor(Math.random() * 9999)}`,
@@ -760,7 +1088,7 @@ export function sendDirectTransferOffer(
       feed: [
         makeFeed(
           'transfer',
-          `${toClub.clubName} rechazó la oferta de ${formatMoney(cleanAmount)} de ${fromClub.clubName} por ${player.name}.`
+          `${toClub.clubName} rechazó la oferta de ${formatExactMoney(cleanAmount)} de ${fromClub.clubName} por ${player.name}.`
         ),
         ...league.feed,
       ].slice(0, 45),
@@ -773,7 +1101,7 @@ export function sendDirectTransferOffer(
     feed: [
       makeFeed(
         'transfer',
-        `${fromClub.clubName} envió una oferta de ${formatMoney(cleanAmount)} a ${toClub.clubName} por ${player.name}.`
+        `${fromClub.clubName} envió una oferta de ${formatExactMoney(cleanAmount)} a ${toClub.clubName} por ${player.name}.`
       ),
       ...league.feed,
     ].slice(0, 45),
@@ -813,6 +1141,17 @@ export function respondDirectTransferOffer(
   const sellerRemaining = sellerSquad.filter((p) => p.id !== player.id);
   const sellerLineup = buildAutoLineup(sellerRemaining, toClub.tactics.formation);
 
+  const transferEntry = makeTransferEntry({
+    kind: 'direct_transfer',
+    season: league.currentSeason,
+    round: league.currentRound || 1,
+    amount: offer.amount,
+    player,
+    fromClub: toClub, // Seller is origin
+    toClub: fromClub, // Buyer is destination
+    suffix: `_dir_${offer.id}`,
+  });
+
   return {
     ...league,
     clubs: league.clubs.map((c) => {
@@ -844,10 +1183,11 @@ export function respondDirectTransferOffer(
     transferOffers: league.transferOffers.map((o) =>
       o.id === offerId ? { ...o, status: 'accepted' } : o
     ),
+    transferHistory: [transferEntry, ...(league.transferHistory ?? [])].slice(0, 250),
     feed: [
       makeFeed(
         'transfer',
-        `¡Traspaso cerrado! ${fromClub.clubName} fichó a ${player.name} de ${toClub.clubName} por ${formatMoney(offer.amount)}.`
+        `¡Traspaso cerrado! ${fromClub.clubName} fichó a ${player.name} (${player.position}) de ${toClub.clubName} por ${formatExactMoney(offer.amount)}.`
       ),
       ...league.feed,
     ].slice(0, 45),
@@ -937,6 +1277,15 @@ export function completeCurrentRound(league: LeagueState): LeagueState {
       'match',
       `Jornada ${round} liquidada (taquilla, patrocinadores y salarios aplicados). ${summaryScores}`
     )
+  );
+
+  // Gentle organic Bot training progression on matchday completion so Bots stay competitive
+  players = applyOrganicBotTraining(
+    clubs,
+    players,
+    `${league.id}_s${league.currentSeason}_r${round}`,
+    1,
+    0.6
   );
 
   // Check if Season Completed

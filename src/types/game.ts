@@ -1,4 +1,17 @@
-export type Position = 'POR' | 'DEF' | 'MED' | 'DEL';
+export type PositionLine = 'POR' | 'DEF' | 'MED' | 'DEL';
+export type Position =
+  | 'POR'
+  | 'DFC'
+  | 'LI'
+  | 'LD'
+  | 'MCD'
+  | 'MC'
+  | 'MCO'
+  | 'MI'
+  | 'MD'
+  | 'EI'
+  | 'ED'
+  | 'DC';
 export type PlayerTier = 'bronze' | 'silver' | 'gold' | 'diamond';
 export type FormationId = '4-4-2' | '4-3-3' | '3-5-2' | '5-3-2' | '4-2-3-1';
 export type Mentality = 'defensive' | 'balanced' | 'offensive';
@@ -101,6 +114,33 @@ export interface TransferOffer {
   amount: number;
   status: 'pending' | 'accepted' | 'rejected';
   createdAt: number;
+}
+
+export type TransferKind = 'market_buy' | 'cpu_sale' | 'direct_transfer';
+
+export interface TransferHistoryEntry {
+  id: string;
+  kind: TransferKind;
+  season: number;
+  round: number;
+  createdAt: number;
+  amount: number;
+  playerId: string;
+  playerName: string;
+  playerPosition: Position;
+  playerOvr: number;
+  playerTier: PlayerTier;
+  playerAvatarSeed: string;
+  fromClubId: string | null; // null => Mercado Libre
+  fromClubName: string;
+  fromShortName?: string;
+  fromPrimaryColor?: string;
+  fromSecondaryColor?: string;
+  toClubId: string | null; // null => CPU / Mercado
+  toClubName: string;
+  toShortName?: string;
+  toPrimaryColor?: string;
+  toSecondaryColor?: string;
 }
 
 export type MatchEventKind =
@@ -232,6 +272,7 @@ export interface LeagueState {
   matchesPerDay: 1 | 2;
   matchHours: string[];    // e.g. ["20:00"] or ["13:00", "20:00"]
   marketSize: number;      // 10..50
+  initialBudget?: number;  // Default €2.500.000
   currentSeason: number;
   totalRounds: number;
   currentRound: number;
@@ -241,6 +282,7 @@ export interface LeagueState {
   minigameScores: MinigameDailyScore[];
   marketBids: MarketBid[];
   transferOffers: TransferOffer[];
+  transferHistory: TransferHistoryEntry[];
   matches: MatchRecord[];
   feed: FeedEvent[];
   champions: ChampionRecord[];

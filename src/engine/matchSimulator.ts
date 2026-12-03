@@ -18,6 +18,7 @@ import {
   FORMATIONS,
   getEffectiveOvr,
   getPositionCompatibility,
+  getPositionLine,
   getTierFromOvr,
   type PositionCompatibility,
 } from './calculations';
@@ -99,10 +100,10 @@ export function computeTeamRatings(club: Club, clubPlayers: Player[], isHome: bo
           0
         ) / list.length;
 
-  const gks = slotted.filter((s) => s.slotPosition === 'POR');
-  const defs = slotted.filter((s) => s.slotPosition === 'DEF');
-  const meds = slotted.filter((s) => s.slotPosition === 'MED');
-  const dels = slotted.filter((s) => s.slotPosition === 'DEL');
+  const gks = slotted.filter((s) => getPositionLine(s.slotPosition) === 'POR');
+  const defs = slotted.filter((s) => getPositionLine(s.slotPosition) === 'DEF');
+  const meds = slotted.filter((s) => getPositionLine(s.slotPosition) === 'MED');
+  const dels = slotted.filter((s) => getPositionLine(s.slotPosition) === 'DEL');
 
   const baseOvr = avg(slotted, (p) => p.ovr, 48);
 
@@ -121,7 +122,7 @@ export function computeTeamRatings(club: Club, clubPlayers: Player[], isHome: bo
 
   const attackers = [...dels, ...meds].map((s) => s.player);
   const defenders = [...defs, ...meds].map((s) => s.player);
-  const outfield = slotted.filter((s) => s.slotPosition !== 'POR').map((s) => s.player);
+  const outfield = slotted.filter((s) => getPositionLine(s.slotPosition) !== 'POR').map((s) => s.player);
   const slotMultiplierByPlayerId = new Map(
     slotted.map((s) => [s.player.id, s.compatibility.multiplier])
   );
@@ -304,7 +305,8 @@ export function computeMatchAnalytics(
       score += assists * 0.7;
       score += Math.min(2.4, saves * 0.38);
 
-      if (slotPosition === 'POR' || slotPosition === 'DEF') {
+      const slotLine = getPositionLine(slotPosition);
+      if (slotLine === 'POR' || slotLine === 'DEF') {
         if (cleanSheet) score += 0.65;
         else score -= Math.min(1.6, goalsAgainst * 0.32);
       }

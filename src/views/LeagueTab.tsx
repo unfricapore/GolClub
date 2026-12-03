@@ -14,6 +14,7 @@ import {
 import type { Club, LeagueState, MatchRecord } from '../types/game';
 import {
   calculateTopScorers,
+  getPositionFullName,
   getTierLabel,
   sortStandings,
 } from '../engine/calculations';
@@ -548,7 +549,12 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
                                 {sc.playerName}
                               </div>
                               <div className="text-[11px] text-[var(--text-secondary)]">
-                                <span className="font-mono font-bold text-[var(--text-primary)]">{sc.position}</span>
+                                <span
+                                  title={getPositionFullName(sc.position)}
+                                  className="font-mono font-bold text-[var(--text-primary)] cursor-help"
+                                >
+                                  {sc.position}
+                                </span>
                                 {' · '}
                                 <span className={`font-semibold ${tierTheme.badgeText}`}>
                                   {getTierLabel(tier)}

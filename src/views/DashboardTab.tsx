@@ -4,7 +4,7 @@ import type { Club, LeagueState, MatchRecord, TabId } from '../types/game';
 import {
   calculateProratedSalaryExpense,
   calculateProratedSponsorIncome,
-  formatMoney,
+  formatExactMoney,
   MINIGAME_META,
   sortStandings,
 } from '../engine/calculations';
@@ -328,7 +328,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                 }`}
               >
                 {netPerRound >= 0 ? '+' : ''}
-                {formatMoney(netPerRound)}
+                {formatExactMoney(netPerRound)}
               </strong>
               {' '}sin taquilla
             </div>

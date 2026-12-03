@@ -7,16 +7,18 @@ import type {
   Mentality,
   Player,
   PlayerTier,
-  Position,
+  PositionLine,
 } from '../types/game';
 import {
   calculateProratedSalaryExpense,
   FORMATIONS,
-  formatMoney,
+  formatExactMoney,
   getEffectiveOvr,
   getEffectiveTeamOvr,
   getOutOfPositionTooltip,
   getPositionCompatibility,
+  getPositionFullName,
+  getPositionLine,
   getTierLabel,
   POSITION_TACTICAL_ORDER,
 } from '../engine/calculations';
@@ -149,7 +151,7 @@ export const SquadTab: React.FC<SquadTabProps> = ({
   const [selectedPlayerId, setSelectedPlayerId] = useState<string | null>(null);
   const [activeDrag, setActiveDrag] = useState<ActiveDrag | null>(null);
   const [overPlayerId, setOverPlayerId] = useState<string | null>(null);
-  const [posFilter, setPosFilter] = useState<'ALL' | Position>('ALL');
+  const [posFilter, setPosFilter] = useState<'ALL' | PositionLine>('ALL');
   const [sortKey, setSortKey] = useState<RosterSortKey>('ovr');
   const [sortDir, setSortDir] = useState<SortDirection>('desc');
   const [showTierGuide, setShowTierGuide] = useState(false);
@@ -501,7 +503,10 @@ export const SquadTab: React.FC<SquadTabProps> = ({
   };
 
   const filteredRoster = useMemo(() => {
-    const list = posFilter === 'ALL' ? myPlayers : myPlayers.filter((p) => p.position === posFilter);
+    const list =
+      posFilter === 'ALL'
+        ? myPlayers
+        : myPlayers.filter((p) => getPositionLine(p.position) === posFilter);
     const dir = sortDir === 'asc' ? 1 : -1;
 
     return [...list].sort((a, b) => {
@@ -653,8 +658,10 @@ export const SquadTab: React.FC<SquadTabProps> = ({
               const compat = getPositionCompatibility(player.position, slot.position);
               const effOvr = getEffectiveOvr(player, slot.position);
               const outOfPos = compat.isOutOfPosition;
+              const isMinor = compat.severity === 'minor';
               const isSevere = compat.severity === 'severe' || compat.severity === 'critical';
               const tooltip = getOutOfPositionTooltip(player, slot.position) ?? undefined;
+              const slotFullName = getPositionFullName(slot.position);
 
               const avatarFrameClass = isDropHighlight
                 ? 'ring-3 ring-[#4ADE80] bg-[#4ADE80]/30 shadow-[0_0_20px_rgba(74,222,128,0.8)]'
@@ -663,18 +670,24 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                   : outOfPos
                     ? isSevere
                       ? 'ring-2 ring-[#EF4444] bg-[#EF4444]/30 shadow-[0_0_14px_rgba(239,68,68,0.75)]'
-                      : 'ring-2 ring-[#F59E0B] bg-[#F59E0B]/25 shadow-[0_0_12px_rgba(245,158,11,0.6)]'
+                      : isMinor
+                        ? 'ring-2 ring-[#FBBF24]/80 bg-[#FBBF24]/20 shadow-[0_0_10px_rgba(251,191,36,0.45)]'
+                        : 'ring-2 ring-[#F59E0B] bg-[#F59E0B]/25 shadow-[0_0_12px_rgba(245,158,11,0.6)]'
                     : 'bg-[#0B1410]/70';
 
               const ovrBadgeClass = outOfPos
                 ? isSevere
                   ? 'bg-[#DC2626] border border-[#FCA5A5] text-white shadow-sm'
-                  : 'bg-[#D97706] border border-[#FDE68A] text-[#FFFBEB] shadow-sm'
+                  : isMinor
+                    ? 'bg-[#B45309]/95 border border-[#FCD34D] text-[#FEF9C3] shadow-sm'
+                    : 'bg-[#D97706] border border-[#FDE68A] text-[#FFFBEB] shadow-sm'
                 : 'bg-[#0B1410] text-white';
 
               const penaltyPillClass = isSevere
                 ? 'bg-[rgba(220,38,38,0.34)] border border-[#EF4444] text-[#FEE2E2] shadow-[0_1px_6px_rgba(220,38,38,0.45)]'
-                : 'bg-[rgba(217,119,6,0.34)] border border-[#F59E0B] text-[#FEF3C7] shadow-[0_1px_6px_rgba(217,119,6,0.4)]';
+                : isMinor
+                  ? 'bg-[rgba(245,158,11,0.22)] border border-[#FBBF24]/80 text-[#FEF3C7] shadow-[0_1px_4px_rgba(245,158,11,0.28)]'
+                  : 'bg-[rgba(217,119,6,0.34)] border border-[#F59E0B] text-[#FEF3C7] shadow-[0_1px_6px_rgba(217,119,6,0.4)]';
 
               return (
                 <button
@@ -687,11 +700,11 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                     if (activeDragRef.current || pendingDragRef.current) e.preventDefault();
                   }}
                   onClick={() => handleSelectForSwap(player.id)}
-                  title={tooltip}
+                  title={tooltip ?? `${player.name} · ${slot.position} (${slotFullName})`}
                   aria-label={
                     tooltip
                       ? `${player.name}. ${tooltip}`
-                      : `${player.name} (${slot.position}, OVR ${effOvr})`
+                      : `${player.name} (${slot.position} - ${slotFullName}, OVR ${effOvr})`
                   }
                   style={{ left: `${slot.x}%`, top: `${slot.y}%` }}
                   className={`absolute -translate-x-1/2 -translate-y-1/2 flex flex-col items-center group cursor-grab active:cursor-grabbing touch-pan-y select-none transition-transform ${
@@ -737,7 +750,7 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                     <div
                       className={`mt-0.5 inline-flex items-center gap-0.5 text-[9px] font-mono font-bold px-1.5 py-0.5 rounded backdrop-blur-[2px] whitespace-nowrap ${penaltyPillClass}`}
                     >
-                      <span>⚠</span>
+                      {!isMinor && <span>⚠</span>}
                       <span>
                         {slot.position} -{compat.penaltyPct}%
                       </span>
@@ -857,7 +870,13 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                           {p.name}
                         </div>
                         <div className="text-xs text-[var(--text-secondary)] font-mono tabular-nums">
-                          {p.position} ·{' '}
+                          <span
+                            title={getPositionFullName(p.position)}
+                            className="font-bold text-[var(--text-primary)]"
+                          >
+                            {p.position}
+                          </span>{' '}
+                          ·{' '}
                           <span className={`font-semibold ${tierTheme.badgeText}`}>
                             {getTierLabel(tier)}
                           </span>{' '}
@@ -883,13 +902,13 @@ export const SquadTab: React.FC<SquadTabProps> = ({
             <div>
               <div className="text-[var(--text-secondary)] font-sans">Masa salarial temporada</div>
               <div className="text-base font-bold text-[var(--text-primary)]">
-                {formatMoney(totalSeasonSalary)}
+                {formatExactMoney(totalSeasonSalary)}
               </div>
             </div>
             <div className="text-right">
               <div className="text-[var(--text-secondary)] font-sans">Descuento por jornada</div>
               <div className="text-base font-bold text-[var(--danger-text)]">
-                -{formatMoney(salaryPerRound)}
+                -{formatExactMoney(salaryPerRound)}
               </div>
             </div>
           </div>
@@ -1012,7 +1031,10 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                       </div>
                     </td>
                     <td className="py-2.5 px-2 whitespace-nowrap">
-                      <span className="inline-block px-2 py-0.5 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-inner)] font-mono text-xs font-bold text-[var(--text-primary)]">
+                      <span
+                        title={getPositionFullName(p.position)}
+                        className="inline-block px-2 py-0.5 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-inner)] font-mono text-xs font-bold text-[var(--text-primary)] cursor-help"
+                      >
                         {p.position}
                       </span>
                     </td>
@@ -1043,9 +1065,11 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                     ))}
                     <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums whitespace-nowrap">
                       <div className="font-semibold text-[var(--text-primary)]">
-                        {formatMoney(p.marketValue)}
+                        {formatExactMoney(p.marketValue)}
                       </div>
-                      <div className="text-[var(--text-muted)]">{formatMoney(p.seasonSalary)}/t</div>
+                      <div className="text-[var(--text-muted)]">
+                        {formatExactMoney(p.seasonSalary)}/t
+                      </div>
                     </td>
                     <td className="py-2.5 px-4 text-right whitespace-nowrap">
                       <button

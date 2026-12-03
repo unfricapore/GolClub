@@ -8,11 +8,13 @@ import type {
   Position,
 } from '../types/game';
 import {
+  ALL_POSITIONS,
   calculateMarketValue,
   calculatePlayerOvr,
   calculatePlayerTier,
   calculateSeasonSalary,
   clampStat,
+  DEFAULT_INITIAL_BUDGET,
   FORMATIONS,
   getEffectiveOvr,
   getPositionCompatibility,
@@ -150,45 +152,111 @@ export function generatePlayerForTargetOvr(
         atk: spread(-22, 6),
       };
       break;
-    case 'DEF':
+    case 'DFC':
       stats = {
-        def: spread(4, 4),
-        pas: spread(-3, 5),
-        dri: spread(-7, 6),
-        atk: spread(-12, 6),
-        gk: clampStat(14 + Math.round(rng() * 14)),
+        def: spread(5, 4),
+        pas: spread(-4, 5),
+        dri: spread(-10, 5),
+        atk: spread(-15, 5),
+        gk: clampStat(12 + Math.round(rng() * 14)),
       };
       break;
-    case 'MED':
+    case 'LI':
+    case 'LD':
       stats = {
-        pas: spread(3, 4),
-        dri: spread(2, 4),
-        atk: spread(-3, 6),
-        def: spread(-4, 6),
+        def: spread(2, 4),
+        pas: spread(0, 5),
+        dri: spread(-1, 5),
+        atk: spread(-8, 5),
         gk: clampStat(12 + Math.round(rng() * 12)),
       };
       break;
-    case 'DEL':
+    case 'MCD':
       stats = {
-        atk: spread(4, 4),
-        dri: spread(1, 5),
-        pas: spread(-4, 5),
-        def: spread(-14, 6),
+        def: spread(3, 4),
+        pas: spread(2, 4),
+        dri: spread(-3, 5),
+        atk: spread(-9, 5),
+        gk: clampStat(12 + Math.round(rng() * 12)),
+      };
+      break;
+    case 'MC':
+      stats = {
+        pas: spread(3, 4),
+        dri: spread(2, 4),
+        def: spread(-2, 5),
+        atk: spread(-3, 5),
+        gk: clampStat(12 + Math.round(rng() * 12)),
+      };
+      break;
+    case 'MCO':
+      stats = {
+        pas: spread(4, 4),
+        dri: spread(3, 4),
+        atk: spread(2, 5),
+        def: spread(-12, 5),
+        gk: clampStat(10 + Math.round(rng() * 12)),
+      };
+      break;
+    case 'MI':
+    case 'MD':
+      stats = {
+        dri: spread(4, 4),
+        pas: spread(2, 4),
+        atk: spread(0, 5),
+        def: spread(-8, 5),
+        gk: clampStat(10 + Math.round(rng() * 12)),
+      };
+      break;
+    case 'EI':
+    case 'ED':
+      stats = {
+        dri: spread(4, 4),
+        atk: spread(3, 4),
+        pas: spread(-2, 5),
+        def: spread(-15, 5),
+        gk: clampStat(10 + Math.round(rng() * 12)),
+      };
+      break;
+    case 'DC':
+      stats = {
+        atk: spread(5, 4),
+        dri: spread(0, 5),
+        pas: spread(-6, 5),
+        def: spread(-16, 5),
         gk: clampStat(10 + Math.round(rng() * 12)),
       };
       break;
   }
 
-  // Fine-tune primary stat so actual OVR lands right on targetOvr
+  // Fine-tune primary & secondary stat so actual OVR lands right on targetOvr
   const primaryKey: keyof PlayerStats =
-    position === 'POR' ? 'gk' : position === 'DEF' ? 'def' : position === 'DEL' ? 'atk' : 'pas';
+    position === 'POR'
+      ? 'gk'
+      : position === 'DFC' || position === 'LI' || position === 'LD' || position === 'MCD'
+        ? 'def'
+        : position === 'MC' || position === 'MCO'
+          ? 'pas'
+          : position === 'MI' || position === 'MD'
+            ? 'dri'
+            : 'atk';
+  const secondaryKey: keyof PlayerStats | null =
+    position === 'MCD' || position === 'LI' || position === 'LD'
+      ? 'pas'
+      : position === 'MC' || position === 'MCO'
+        ? 'dri'
+        : position === 'MI' || position === 'MD'
+          ? 'pas'
+          : position === 'EI' || position === 'ED'
+            ? 'dri'
+            : null;
   let ovr = calculatePlayerOvr(position, stats);
   let guard = 0;
-  while (ovr !== targetOvr && guard < 15) {
+  while (ovr !== targetOvr && guard < 18) {
     const diff = targetOvr - ovr;
     stats[primaryKey] = clampStat(stats[primaryKey] + diff);
-    if (position === 'MED') {
-      stats.dri = clampStat(stats.dri + Math.sign(diff));
+    if (secondaryKey) {
+      stats[secondaryKey] = clampStat(stats[secondaryKey] + Math.sign(diff));
     }
     ovr = calculatePlayerOvr(position, stats);
     guard++;
@@ -213,8 +281,8 @@ export function generatePlayerForTargetOvr(
 }
 
 /**
- * PRD Requirement: Exactly 14 initial players covering POR, DEF, MED, DEL
- * with OVR strictly between 40 and 65.
+ * PRD Requirement: Exactly 14 initial players covering all 12 specific positions
+ * (2 POR, 4 DEF, 5 MED, 3 DEL) with OVR strictly between 40 and 65.
  */
 export function generateInitialSquad(
   clubId: string,
@@ -225,9 +293,9 @@ export function generateInitialSquad(
   const localUsed = usedNames ?? new Set<string>();
   const positions: Position[] = [
     'POR', 'POR',
-    'DEF', 'DEF', 'DEF', 'DEF',
-    'MED', 'MED', 'MED', 'MED', 'MED',
-    'DEL', 'DEL', 'DEL',
+    'DFC', 'DFC', 'LI', 'LD',
+    'MCD', 'MC', 'MCO', 'MI', 'MD',
+    'EI', 'ED', 'DC',
   ];
 
   return positions.map((pos, idx) => {
@@ -370,6 +438,25 @@ export function buildAutoLineup(
   return { starterIds, benchIds };
 }
 
+function shuffleWithRng<T>(items: readonly T[], rng: () => number): T[] {
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+const OUTFIELD_MARKET_POOL: readonly Position[] = [
+  'DFC', 'DFC', 'LI', 'LD',
+  'MCD', 'MC', 'MC', 'MCO', 'MI', 'MD',
+  'EI', 'ED', 'DC', 'DC',
+];
+
+/**
+ * Generates a balanced daily market rotation covering all 12 positions with realistic scarcity:
+ * - Bronce: 35% | Plata: 45% | Oro: 17% | Diamante: 3% (hard cap: max 1 Diamond per rotation)
+ */
 export function generateDailyMarketPlayers(
   count: number,
   seed: string,
@@ -378,22 +465,56 @@ export function generateDailyMarketPlayers(
   const clampedCount = Math.max(10, Math.min(50, count));
   const rng = createSeededRng(`market_${seed}`);
   const localUsed = usedNames ?? new Set<string>();
-  const posPool: Position[] = ['POR', 'DEF', 'DEF', 'DEF', 'MED', 'MED', 'MED', 'DEL', 'DEL'];
+
+  // Build balanced position schedule so every rotation spreads across the 12 roles
+  const positionQueue: Position[] = [];
+  if (clampedCount >= ALL_POSITIONS.length) {
+    positionQueue.push(...shuffleWithRng(ALL_POSITIONS, rng));
+  } else {
+    // 10 or 11 players: guarantee 1 POR + varied outfield positions from all lines
+    const outfield = shuffleWithRng(ALL_POSITIONS.filter((p) => p !== 'POR'), rng);
+    positionQueue.push('POR', ...outfield.slice(0, clampedCount - 1));
+  }
+
+  let gkCount = positionQueue.filter((p) => p === 'POR').length;
+  const maxGks = Math.max(1, Math.min(3, Math.ceil(clampedCount / 14)));
+  let extraBag = shuffleWithRng(OUTFIELD_MARKET_POOL, rng);
+  let bagIdx = 0;
+
+  while (positionQueue.length < clampedCount) {
+    if (gkCount < maxGks && positionQueue.length >= 16 && rng() < 0.08) {
+      positionQueue.push('POR');
+      gkCount++;
+      continue;
+    }
+    if (bagIdx >= extraBag.length) {
+      extraBag = shuffleWithRng(OUTFIELD_MARKET_POOL, rng);
+      bagIdx = 0;
+    }
+    positionQueue.push(extraBag[bagIdx++]);
+  }
+
+  const finalPositions = shuffleWithRng(positionQueue, rng);
   const result: Player[] = [];
+  let diamondCount = 0;
 
   for (let i = 0; i < clampedCount; i++) {
     const roll = rng();
     let targetOvr: number;
-    if (roll < 0.50) {
-      targetOvr = randInt(rng, 45, 59); // Bronce
-    } else if (roll < 0.83) {
-      targetOvr = randInt(rng, 60, 75); // Plata
-    } else if (roll < 0.96) {
-      targetOvr = randInt(rng, 76, 89); // Oro
+    if (roll < 0.35) {
+      targetOvr = randInt(rng, 45, 59); // Bronce (35%)
+    } else if (roll < 0.80) {
+      targetOvr = randInt(rng, 60, 75); // Plata (45%)
+    } else if (roll < 0.97) {
+      targetOvr = randInt(rng, 76, 90); // Oro (17%)
+    } else if (diamondCount < 1) {
+      targetOvr = randInt(rng, 91, 97); // Diamante (3%, max 1 per rotation)
+      diamondCount++;
     } else {
-      targetOvr = randInt(rng, 91, 96); // Diamante
+      targetOvr = randInt(rng, 82, 90); // Downgrade extra diamond roll to high Gold
     }
-    const pos = posPool[Math.floor(rng() * posPool.length)];
+
+    const pos = finalPositions[i];
     result.push(
       generatePlayerForTargetOvr(`mkt_${seed}_${i + 1}`, null, pos, targetOvr, rng, localUsed)
     );
@@ -406,7 +527,8 @@ export function generateBotClubsAndPlayers(
   existingClubNames: string[],
   season: number,
   seed: string,
-  usedNames?: Set<string>
+  usedNames?: Set<string>,
+  initialBudget = DEFAULT_INITIAL_BUDGET
 ): { clubs: Club[]; players: Player[] } {
   const rng = createSeededRng(`bots_${seed}`);
   const localUsed = usedNames ?? new Set<string>();
@@ -441,7 +563,7 @@ export function generateBotClubsAndPlayers(
       shortName: preset.short,
       primaryColor: preset.p,
       secondaryColor: preset.s,
-      budget: 8_000_000,
+      budget: initialBudget,
       stadiumLevel: 1,
       ticketPrice: 'normal',
       fanHappiness: 65,
@@ -601,7 +723,7 @@ export function createDemoLeagueState(
     shortName: 'FBA',
     primaryColor: '#15803D',
     secondaryColor: '#FDE047',
-    budget: 9_500_000,
+    budget: DEFAULT_INITIAL_BUDGET,
     stadiumLevel: 2,
     ticketPrice: 'normal',
     fanHappiness: 74,
@@ -640,7 +762,7 @@ export function createDemoLeagueState(
       shortName: fp.short,
       primaryColor: fp.p,
       secondaryColor: fp.s,
-      budget: 8_800_000,
+      budget: DEFAULT_INITIAL_BUDGET,
       stadiumLevel: 2,
       ticketPrice: 'normal',
       fanHappiness: 70,
@@ -661,7 +783,8 @@ export function createDemoLeagueState(
     [userClub.clubName, ...friendClubs.map((c) => c.clubName)],
     season,
     `${demoSeed}_bots`,
-    usedNames
+    usedNames,
+    DEFAULT_INITIAL_BUDGET
   );
   const clubs = [userClub, ...friendClubs, ...bots.clubs];
   allPlayers.push(...bots.players);
@@ -728,6 +851,7 @@ export function createDemoLeagueState(
     matchesPerDay: 2,
     matchHours: ['13:00', '20:00'],
     marketSize: 16,
+    initialBudget: DEFAULT_INITIAL_BUDGET,
     currentSeason: season,
     totalRounds,
     currentRound: 1,
@@ -737,6 +861,7 @@ export function createDemoLeagueState(
     minigameScores,
     marketBids: [],
     transferOffers: [],
+    transferHistory: [],
     matches,
     feed,
     champions: [],

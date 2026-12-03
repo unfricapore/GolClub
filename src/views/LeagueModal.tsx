@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Check, Copy, Play, Plus, RotateCcw, Trash2, UserPlus, X } from 'lucide-react';
 import type { LeagueState, UserProfile } from '../types/game';
+import { DEFAULT_INITIAL_BUDGET, formatExactMoney, INITIAL_BUDGET_PRESETS } from '../engine/calculations';
 import { ClubCrest } from '../components/ClubCrest';
 
 interface LeagueModalProps {
@@ -14,6 +15,7 @@ interface LeagueModalProps {
     matchesPerDay: 1 | 2;
     matchHours: string[];
     marketSize: number;
+    initialBudget: number;
     clubName: string;
     primaryColor: string;
     secondaryColor: string;
@@ -60,6 +62,7 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
   const [matchHour1, setMatchHour1] = useState('20:00');
   const [matchHour2, setMatchHour2] = useState('13:00');
   const [marketSize, setMarketSize] = useState(20);
+  const [initialBudget, setInitialBudget] = useState<number>(DEFAULT_INITIAL_BUDGET);
   const [clubName, setClubName] = useState('');
   const [kitIdx, setKitIdx] = useState(0);
   const [formError, setFormError] = useState<string | null>(null);
@@ -96,6 +99,7 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
       matchesPerDay,
       matchHours,
       marketSize,
+      initialBudget,
       clubName: clubName.trim(),
       primaryColor: kit.p,
       secondaryColor: kit.s,
@@ -452,6 +456,37 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                       </button>
                     ))}
                   </div>
+                </div>
+              </div>
+
+              {/* Initial Budget Presets */}
+              <div>
+                <span className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
+                  Presupuesto inicial por club ({formatExactMoney(initialBudget)})
+                </span>
+                <div className="grid grid-cols-3 gap-2">
+                  {INITIAL_BUDGET_PRESETS.map((preset) => {
+                    const active = initialBudget === preset.amount;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => setInitialBudget(preset.amount)}
+                        className={`p-2.5 rounded-lg border text-left transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-[var(--bg-highlight)] border-[var(--accent-primary)] text-[var(--text-primary)]'
+                            : 'bg-[var(--bg-elevated)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        <div className="text-xs font-bold text-[var(--text-primary)]">
+                          {preset.label}
+                        </div>
+                        <div className="text-[11px] font-mono tabular-nums text-[var(--accent-bright)] mt-0.5">
+                          {formatExactMoney(preset.amount)}
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 

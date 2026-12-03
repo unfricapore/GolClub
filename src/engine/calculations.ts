@@ -1,6 +1,8 @@
 import type {
   Club,
   FormationId,
+  LeagueState,
+  MarketBid,
   MatchRecord,
   MinigameDailyScore,
   MinigameType,
@@ -8,6 +10,7 @@ import type {
   PlayerStats,
   PlayerTier,
   Position,
+  PositionLine,
   SponsorContract,
   TicketPriceLevel,
 } from '../types/game';
@@ -18,26 +21,105 @@ export const TIER_THRESHOLDS = {
   goldMax: 90,
 } as const;
 
-export const POSITION_TACTICAL_ORDER: Record<Position, number> = {
-  POR: 0,
-  DEF: 1,
-  MED: 2,
-  DEL: 3,
+export const DEFAULT_INITIAL_BUDGET = 2_500_000;
+
+export const INITIAL_BUDGET_PRESETS = [
+  { id: 'low', label: 'Bajo', amount: 1_500_000, desc: '€1.500.000 · Gestión exigente' },
+  { id: 'standard', label: 'Estándar', amount: 2_500_000, desc: '€2.500.000 · Equilibrado' },
+  { id: 'high', label: 'Alto', amount: 4_000_000, desc: '€4.000.000 · Mercado activo' },
+] as const;
+
+export const ALL_POSITIONS: readonly Position[] = [
+  'POR',
+  'DFC',
+  'LI',
+  'LD',
+  'MCD',
+  'MC',
+  'MCO',
+  'MI',
+  'MD',
+  'EI',
+  'ED',
+  'DC',
+] as const;
+
+export const POSITION_META: Record<
+  Position,
+  { label: string; line: PositionLine; tacticalOrder: number }
+> = {
+  POR: { label: 'Portero', line: 'POR', tacticalOrder: 0 },
+  DFC: { label: 'Defensa Central', line: 'DEF', tacticalOrder: 1 },
+  LI: { label: 'Lateral Izquierdo', line: 'DEF', tacticalOrder: 2 },
+  LD: { label: 'Lateral Derecho', line: 'DEF', tacticalOrder: 3 },
+  MCD: { label: 'Medio Centro Defensivo', line: 'MED', tacticalOrder: 4 },
+  MC: { label: 'Medio Centro', line: 'MED', tacticalOrder: 5 },
+  MCO: { label: 'Medio Centro Ofensivo', line: 'MED', tacticalOrder: 6 },
+  MI: { label: 'Medio Izquierdo', line: 'MED', tacticalOrder: 7 },
+  MD: { label: 'Medio Derecho', line: 'MED', tacticalOrder: 8 },
+  EI: { label: 'Extremo Izquierdo', line: 'DEL', tacticalOrder: 9 },
+  ED: { label: 'Extremo Derecho', line: 'DEL', tacticalOrder: 10 },
+  DC: { label: 'Delantero Centro', line: 'DEL', tacticalOrder: 11 },
 };
 
-export type PositionPenaltySeverity = 'none' | 'mild' | 'severe' | 'critical';
+export const POSITION_TACTICAL_ORDER: Record<Position, number> = {
+  POR: 0,
+  DFC: 1,
+  LI: 2,
+  LD: 3,
+  MCD: 4,
+  MC: 5,
+  MCO: 6,
+  MI: 7,
+  MD: 8,
+  EI: 9,
+  ED: 10,
+  DC: 11,
+};
+
+export function isValidPosition(pos: string): pos is Position {
+  return Object.prototype.hasOwnProperty.call(POSITION_META, pos);
+}
+
+export function getPositionLine(pos: Position | PositionLine | string): PositionLine {
+  if (pos === 'POR' || pos === 'DEF' || pos === 'MED' || pos === 'DEL') {
+    return pos;
+  }
+  if (isValidPosition(pos)) {
+    return POSITION_META[pos].line;
+  }
+  return 'MED';
+}
+
+export function getPositionFullName(pos: Position | string): string {
+  if (isValidPosition(pos)) {
+    return POSITION_META[pos].label;
+  }
+  switch (pos) {
+    case 'DEF':
+      return 'Defensa';
+    case 'MED':
+      return 'Centrocampista';
+    case 'DEL':
+      return 'Delantero';
+    default:
+      return pos;
+  }
+}
+
+export type PositionPenaltySeverity = 'none' | 'minor' | 'mild' | 'severe' | 'critical';
 
 export interface PositionCompatibility {
   naturalPos: Position;
   slotPos: Position;
-  multiplier: number; // 1.0 | 0.90 | 0.70 | 0.50
-  penaltyPct: number; // 0 | 10 | 30 | 50
+  multiplier: number; // 1.0 | 0.95 | 0.90 | 0.70 | 0.50
+  penaltyPct: number; // 0 | 5 | 10 | 30 | 50
   isOutOfPosition: boolean;
   severity: PositionPenaltySeverity;
-  lineDistance: number; // 0 = natural, 1 = adjacent outfield, 2 = DEF<->DEL, 3 = GK mismatch
+  lineDistance: number; // 0 = same line, 1 = adjacent outfield, 2 = DEF<->DEL, 3 = GK mismatch
 }
 
-const OUTFIELD_LINE_INDEX: Record<Exclude<Position, 'POR'>, number> = {
+const OUTFIELD_LINE_INDEX: Record<Exclude<PositionLine, 'POR'>, number> = {
   DEF: 0,
   MED: 1,
   DEL: 2,
@@ -45,9 +127,10 @@ const OUTFIELD_LINE_INDEX: Record<Exclude<Position, 'POR'>, number> = {
 
 /**
  * Pure centralized rule for out-of-position compatibility and penalty multiplier:
- * - Natural position: 0% penalty (1.00)
- * - 1 line distance (DEF<->MED, MED<->DEL): -10% penalty (0.90)
- * - 2 lines distance (DEF<->DEL): -30% penalty (0.70)
+ * - Exact natural position (e.g. ED -> ED, DFC -> DFC): 0% penalty (1.00)
+ * - Different role within same line (e.g. MI -> MD, DFC -> LD, DC -> EI): -5% penalty (0.95)
+ * - 1 line distance (DEF <-> MED or MED <-> DEL): -10% penalty (0.90)
+ * - 2 lines distance (DEF <-> DEL): -30% penalty (0.70)
  * - GK as outfield or outfield as GK: -50% penalty (0.50)
  */
 export function getPositionCompatibility(
@@ -66,7 +149,10 @@ export function getPositionCompatibility(
     };
   }
 
-  if (naturalPos === 'POR' || slotPos === 'POR') {
+  const naturalLine = getPositionLine(naturalPos);
+  const slotLine = getPositionLine(slotPos);
+
+  if (naturalLine === 'POR' || slotLine === 'POR') {
     return {
       naturalPos,
       slotPos,
@@ -78,7 +164,19 @@ export function getPositionCompatibility(
     };
   }
 
-  const dist = Math.abs(OUTFIELD_LINE_INDEX[naturalPos] - OUTFIELD_LINE_INDEX[slotPos]);
+  if (naturalLine === slotLine) {
+    return {
+      naturalPos,
+      slotPos,
+      multiplier: 0.95,
+      penaltyPct: 5,
+      isOutOfPosition: true,
+      severity: 'minor',
+      lineDistance: 0,
+    };
+  }
+
+  const dist = Math.abs(OUTFIELD_LINE_INDEX[naturalLine] - OUTFIELD_LINE_INDEX[slotLine]);
   if (dist === 1) {
     return {
       naturalPos,
@@ -142,7 +240,11 @@ export function getOutOfPositionTooltip(
   const compat = getPositionCompatibility(player.position, slotPos);
   if (!compat.isOutOfPosition) return null;
   const effOvr = getEffectiveOvr(player, slotPos);
-  return `Fuera de posición (natural: ${player.position}) · Media ${player.ovr} → ${effOvr} (-${compat.penaltyPct}%)`;
+  const label =
+    compat.severity === 'minor'
+      ? `Posición secundaria (natural: ${player.position})`
+      : `Fuera de posición (natural: ${player.position})`;
+  return `${label} · Media ${player.ovr} → ${effOvr} (-${compat.penaltyPct}%)`;
 }
 
 export const FORMATIONS: Record<
@@ -153,80 +255,80 @@ export const FORMATIONS: Record<
     label: '4-4-2 Clásico',
     slots: [
       { position: 'POR', x: 50, y: 86 },
-      { position: 'DEF', x: 16, y: 72 },
-      { position: 'DEF', x: 38, y: 74 },
-      { position: 'DEF', x: 62, y: 74 },
-      { position: 'DEF', x: 84, y: 72 },
-      { position: 'MED', x: 16, y: 48 },
-      { position: 'MED', x: 38, y: 50 },
-      { position: 'MED', x: 62, y: 50 },
-      { position: 'MED', x: 84, y: 48 },
-      { position: 'DEL', x: 36, y: 20 },
-      { position: 'DEL', x: 64, y: 20 },
+      { position: 'LI', x: 16, y: 72 },
+      { position: 'DFC', x: 38, y: 74 },
+      { position: 'DFC', x: 62, y: 74 },
+      { position: 'LD', x: 84, y: 72 },
+      { position: 'MI', x: 16, y: 48 },
+      { position: 'MC', x: 38, y: 50 },
+      { position: 'MC', x: 62, y: 50 },
+      { position: 'MD', x: 84, y: 48 },
+      { position: 'DC', x: 36, y: 20 },
+      { position: 'DC', x: 64, y: 20 },
     ],
   },
   '4-3-3': {
     label: '4-3-3 Ofensivo',
     slots: [
       { position: 'POR', x: 50, y: 86 },
-      { position: 'DEF', x: 16, y: 72 },
-      { position: 'DEF', x: 38, y: 74 },
-      { position: 'DEF', x: 62, y: 74 },
-      { position: 'DEF', x: 84, y: 72 },
-      { position: 'MED', x: 26, y: 49 },
-      { position: 'MED', x: 50, y: 52 },
-      { position: 'MED', x: 74, y: 49 },
-      { position: 'DEL', x: 20, y: 22 },
-      { position: 'DEL', x: 50, y: 16 },
-      { position: 'DEL', x: 80, y: 22 },
+      { position: 'LI', x: 16, y: 72 },
+      { position: 'DFC', x: 38, y: 74 },
+      { position: 'DFC', x: 62, y: 74 },
+      { position: 'LD', x: 84, y: 72 },
+      { position: 'MC', x: 26, y: 49 },
+      { position: 'MC', x: 50, y: 52 },
+      { position: 'MC', x: 74, y: 49 },
+      { position: 'EI', x: 20, y: 22 },
+      { position: 'DC', x: 50, y: 16 },
+      { position: 'ED', x: 80, y: 22 },
     ],
   },
   '3-5-2': {
     label: '3-5-2 Control',
     slots: [
       { position: 'POR', x: 50, y: 86 },
-      { position: 'DEF', x: 24, y: 74 },
-      { position: 'DEF', x: 50, y: 76 },
-      { position: 'DEF', x: 76, y: 74 },
-      { position: 'MED', x: 12, y: 48 },
-      { position: 'MED', x: 32, y: 52 },
-      { position: 'MED', x: 50, y: 46 },
-      { position: 'MED', x: 68, y: 52 },
-      { position: 'MED', x: 88, y: 48 },
-      { position: 'DEL', x: 36, y: 20 },
-      { position: 'DEL', x: 64, y: 20 },
+      { position: 'DFC', x: 24, y: 74 },
+      { position: 'DFC', x: 50, y: 76 },
+      { position: 'DFC', x: 76, y: 74 },
+      { position: 'MI', x: 12, y: 48 },
+      { position: 'MC', x: 32, y: 53 },
+      { position: 'MC', x: 68, y: 53 },
+      { position: 'MCO', x: 50, y: 39 },
+      { position: 'MD', x: 88, y: 48 },
+      { position: 'DC', x: 36, y: 19 },
+      { position: 'DC', x: 64, y: 19 },
     ],
   },
   '5-3-2': {
     label: '5-3-2 Cerrojazo',
     slots: [
       { position: 'POR', x: 50, y: 86 },
-      { position: 'DEF', x: 12, y: 69 },
-      { position: 'DEF', x: 31, y: 74 },
-      { position: 'DEF', x: 50, y: 76 },
-      { position: 'DEF', x: 69, y: 74 },
-      { position: 'DEF', x: 88, y: 69 },
-      { position: 'MED', x: 28, y: 48 },
-      { position: 'MED', x: 50, y: 50 },
-      { position: 'MED', x: 72, y: 48 },
-      { position: 'DEL', x: 36, y: 20 },
-      { position: 'DEL', x: 64, y: 20 },
+      { position: 'LI', x: 12, y: 69 },
+      { position: 'DFC', x: 31, y: 74 },
+      { position: 'DFC', x: 50, y: 76 },
+      { position: 'DFC', x: 69, y: 74 },
+      { position: 'LD', x: 88, y: 69 },
+      { position: 'MCD', x: 50, y: 55 },
+      { position: 'MC', x: 28, y: 46 },
+      { position: 'MC', x: 72, y: 46 },
+      { position: 'DC', x: 36, y: 20 },
+      { position: 'DC', x: 64, y: 20 },
     ],
   },
   '4-2-3-1': {
     label: '4-2-3-1 Equilibrio',
     slots: [
       { position: 'POR', x: 50, y: 86 },
-      { position: 'DEF', x: 16, y: 72 },
-      { position: 'DEF', x: 38, y: 75 },
-      { position: 'DEF', x: 62, y: 75 },
-      { position: 'DEF', x: 84, y: 72 },
-      { position: 'MED', x: 36, y: 56 },
-      { position: 'MED', x: 64, y: 56 },
-      { position: 'MED', x: 22, y: 36 },
-      { position: 'MED', x: 50, y: 35 },
-      { position: 'MED', x: 78, y: 36 },
-      { position: 'DEL', x: 50, y: 16 },
+      { position: 'LI', x: 16, y: 72 },
+      { position: 'DFC', x: 38, y: 75 },
+      { position: 'DFC', x: 62, y: 75 },
+      { position: 'LD', x: 84, y: 72 },
+      { position: 'MCD', x: 36, y: 56 },
+      { position: 'MCD', x: 64, y: 56 },
+      { position: 'MI', x: 22, y: 36 },
+      { position: 'MCO', x: 50, y: 35 },
+      { position: 'MD', x: 78, y: 36 },
+      { position: 'DC', x: 50, y: 16 },
     ],
   },
 };
@@ -237,7 +339,7 @@ export const MINIGAME_META: Record<
     name: string;
     statKey: keyof PlayerStats;
     statLabel: string;
-    mainPositions: Position[];
+    mainPositions: PositionLine[];
     shortDesc: string;
     controlsHint: string;
   }
@@ -397,36 +499,94 @@ export function calculatePlayerOvr(position: Position, stats: PlayerStats): numb
       weighted =
         stats.gk * 0.62 + stats.def * 0.16 + stats.pas * 0.14 + stats.dri * 0.04 + stats.atk * 0.04;
       break;
-    case 'DEF':
+    case 'DFC':
       weighted =
-        stats.def * 0.52 + stats.pas * 0.22 + stats.dri * 0.12 + stats.atk * 0.10 + stats.gk * 0.04;
+        stats.def * 0.58 + stats.pas * 0.20 + stats.dri * 0.09 + stats.atk * 0.09 + stats.gk * 0.04;
       break;
-    case 'MED':
+    case 'LI':
+    case 'LD':
       weighted =
-        stats.pas * 0.34 + stats.dri * 0.32 + stats.atk * 0.16 + stats.def * 0.16 + stats.gk * 0.02;
+        stats.def * 0.44 + stats.pas * 0.24 + stats.dri * 0.18 + stats.atk * 0.11 + stats.gk * 0.03;
       break;
-    case 'DEL':
+    case 'MCD':
       weighted =
-        stats.atk * 0.50 + stats.dri * 0.26 + stats.pas * 0.16 + stats.def * 0.06 + stats.gk * 0.02;
+        stats.def * 0.36 + stats.pas * 0.34 + stats.dri * 0.18 + stats.atk * 0.10 + stats.gk * 0.02;
+      break;
+    case 'MC':
+      weighted =
+        stats.pas * 0.36 + stats.dri * 0.30 + stats.def * 0.17 + stats.atk * 0.15 + stats.gk * 0.02;
+      break;
+    case 'MCO':
+      weighted =
+        stats.pas * 0.34 + stats.dri * 0.30 + stats.atk * 0.28 + stats.def * 0.06 + stats.gk * 0.02;
+      break;
+    case 'MI':
+    case 'MD':
+      weighted =
+        stats.dri * 0.34 + stats.pas * 0.32 + stats.atk * 0.20 + stats.def * 0.12 + stats.gk * 0.02;
+      break;
+    case 'EI':
+    case 'ED':
+      weighted =
+        stats.atk * 0.40 + stats.dri * 0.34 + stats.pas * 0.19 + stats.def * 0.05 + stats.gk * 0.02;
+      break;
+    case 'DC':
+      weighted =
+        stats.atk * 0.56 + stats.dri * 0.22 + stats.pas * 0.14 + stats.def * 0.06 + stats.gk * 0.02;
       break;
   }
   return clampStat(weighted);
 }
 
-export function calculateMarketValue(ovr: number): number {
-  const tier = calculatePlayerTier(ovr);
-  const base = Math.pow(Math.max(ovr - 25, 10), 2.45) * 42;
-  const tierMult =
-    tier === 'diamond' ? 2.4 : tier === 'gold' ? 1.65 : tier === 'silver' ? 1.15 : 0.85;
-  return Math.round((base * tierMult) / 10_000) * 10_000;
+function roundToStep(value: number, step: number): number {
+  return Math.round(value / step) * step;
 }
 
+function expBand(t: number, minVal: number, maxVal: number): number {
+  const clamped = Math.max(0, Math.min(1, t));
+  return minVal * Math.pow(maxVal / minVal, clamped);
+}
+
+/**
+ * Exponential market value curve calibrated per OVR tier:
+ * - Bronce   (40-59): €150.000  - €550.000
+ * - Plata    (60-75): €650.000  - €2.400.000
+ * - Oro      (76-90): €3.000.000 - €9.500.000
+ * - Diamante (91-99): €11.000.000 - €24.000.000
+ */
+export function calculateMarketValue(ovr: number): number {
+  const c = clampStat(ovr);
+  if (c < 40) {
+    return Math.max(50_000, roundToStep(expBand(c / 40, 50_000, 150_000), 10_000));
+  }
+  if (c <= 59) {
+    const raw = expBand((c - 40) / 19, 150_000, 550_000);
+    return Math.max(150_000, Math.min(550_000, roundToStep(raw, 10_000)));
+  }
+  if (c <= 75) {
+    const raw = expBand((c - 60) / 15, 650_000, 2_400_000);
+    const step = raw >= 2_000_000 ? 50_000 : 10_000;
+    return Math.max(650_000, Math.min(2_400_000, roundToStep(raw, step)));
+  }
+  if (c <= 90) {
+    const raw = expBand((c - 76) / 14, 3_000_000, 9_500_000);
+    return Math.max(3_000_000, Math.min(9_500_000, roundToStep(raw, 50_000)));
+  }
+  const raw = expBand((c - 91) / 8, 11_000_000, 24_000_000);
+  return Math.max(11_000_000, Math.min(24_000_000, roundToStep(raw, 50_000)));
+}
+
+/**
+ * Season salary proportional to market value per tier:
+ * Bronce ~15% · Plata ~18% · Oro ~22% · Diamante ~25%
+ */
 export function calculateSeasonSalary(ovr: number): number {
   const value = calculateMarketValue(ovr);
   const tier = calculatePlayerTier(ovr);
   const rate =
-    tier === 'diamond' ? 0.26 : tier === 'gold' ? 0.22 : tier === 'silver' ? 0.18 : 0.15;
-  return Math.max(90_000, Math.round((value * rate) / 10_000) * 10_000);
+    tier === 'diamond' ? 0.25 : tier === 'gold' ? 0.22 : tier === 'silver' ? 0.18 : 0.15;
+  const step = value >= 3_000_000 ? 50_000 : 10_000;
+  return Math.max(20_000, roundToStep(value * rate, step));
 }
 
 export function calculateProratedSponsorIncome(
@@ -580,7 +740,7 @@ export function applyTrainingDeltaToPlayer(
   otherDelta: number
 ): Player {
   const meta = MINIGAME_META[type];
-  const isMain = meta.mainPositions.includes(player.position);
+  const isMain = meta.mainPositions.includes(getPositionLine(player.position));
   const delta = isMain ? mainDelta : otherDelta;
   if (delta === 0) return player;
 
@@ -605,16 +765,142 @@ export function generateCpuOffer(marketValue: number, rand01: number): number {
   return Math.round((marketValue * factor) / 10_000) * 10_000;
 }
 
+/** Formats any integer with '.' thousands separators (es-ES style: 3.050.000, 650.000, 5.000). */
+export function formatThousandsDots(value: number): string {
+  const safe = Number.isFinite(value) ? Math.round(Math.abs(value)) : 0;
+  return String(safe).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+}
+
+/** Formats an exact Euro amount with '.' thousands separators (e.g. €1.450.000, -€50.000). */
+export function formatExactMoney(amount: number): string {
+  const safe = Number.isFinite(amount) ? Math.round(amount) : 0;
+  const sign = safe < 0 ? '-' : '';
+  return `${sign}€${formatThousandsDots(safe)}`;
+}
+
+/** Formats raw input digits or numeric amount for controlled currency inputs (e.g. "3.050.000"). */
+export function formatMoneyInputValue(value: number | string): string {
+  const digits =
+    typeof value === 'number'
+      ? Number.isFinite(value) && value >= 0
+        ? String(Math.round(value))
+        : ''
+      : value.replace(/\D/g, '');
+  if (!digits) return '';
+  const normalized = digits.replace(/^0+(?=\d)/, '');
+  return normalized.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+}
+
+/** Strips thousands separators and parses an integer Euro amount from a formatted input string. */
+export function parseFormattedMoneyInput(raw: string): number {
+  const digits = raw.replace(/\D/g, '');
+  if (!digits) return 0;
+  const num = Number.parseInt(digits, 10);
+  return Number.isFinite(num) ? num : 0;
+}
+
 export function formatMoney(amount: number): string {
   const sign = amount < 0 ? '-' : '';
   const abs = Math.abs(amount);
   if (abs >= 1_000_000) {
-    return `${sign}€${(abs / 1_000_000).toFixed(2)}M`;
+    return `${sign}€${(abs / 1_000_000).toFixed(2).replace('.', ',')}M`;
   }
   if (abs >= 1_000) {
-    return `${sign}€${Math.round(abs / 1_000)}K`;
+    return `${sign}€${formatThousandsDots(abs)}`;
   }
   return `${sign}€${Math.round(abs)}`;
+}
+
+export function getClubCommittedBids(
+  bids: MarketBid[],
+  clubId: string,
+  excludePlayerId?: string
+): number {
+  return bids.reduce((acc, b) => {
+    if (b.clubId !== clubId) return acc;
+    if (excludePlayerId && b.playerId === excludePlayerId) return acc;
+    return acc + b.amount;
+  }, 0);
+}
+
+export function getClubAvailableBidBudget(
+  club: Pick<Club, 'id' | 'budget'>,
+  bids: MarketBid[],
+  excludePlayerId?: string
+): number {
+  const committed = getClubCommittedBids(bids, club.id, excludePlayerId);
+  return Math.max(0, club.budget - committed);
+}
+
+function deterministicHash(str: string): number {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+const LEGACY_LINE_SUBPOSITIONS: Record<Exclude<PositionLine, 'POR'>, readonly Position[]> = {
+  DEF: ['DFC', 'DFC', 'LI', 'LD'],
+  MED: ['MCD', 'MC', 'MCO', 'MI', 'MD'],
+  DEL: ['DC', 'EI', 'ED'],
+};
+
+/**
+ * Deterministically maps legacy 4-position values ('DEF' | 'MED' | 'DEL') to a specific
+ * 12-position role of the same line using player id/seed and optional club-slot index.
+ */
+export function mapLegacyPositionDeterministic(
+  rawPosition: string,
+  seedKey: string,
+  clubLineCounter = 0
+): Position {
+  if (isValidPosition(rawPosition)) return rawPosition;
+  if (rawPosition === 'DEF' || rawPosition === 'MED' || rawPosition === 'DEL') {
+    const pool = LEGACY_LINE_SUBPOSITIONS[rawPosition];
+    const idx = (deterministicHash(seedKey) + clubLineCounter) % pool.length;
+    return pool[idx];
+  }
+  return 'MC';
+}
+
+/**
+ * Retrocompatible state migration for previously saved Demo or Firestore leagues:
+ * - Upgrades any legacy DEF/MED/DEL player positions deterministically into the 12-position system.
+ * - Ensures transferHistory array and initialBudget exist.
+ */
+export function migrateLeagueState(league: LeagueState): LeagueState {
+  let changed = false;
+  const clubLineCounters = new Map<string, number>();
+
+  const migratedPlayers = (league.players ?? []).map((p) => {
+    const rawPos = String(p.position);
+    if (isValidPosition(rawPos)) return p;
+    changed = true;
+    const lineKey = `${p.ownerClubId ?? 'free'}__${rawPos}`;
+    const counter = clubLineCounters.get(lineKey) ?? 0;
+    clubLineCounters.set(lineKey, counter + 1);
+    const mapped = mapLegacyPositionDeterministic(rawPos, `${p.id}_${p.avatarSeed}`, counter);
+    return {
+      ...p,
+      position: mapped,
+    };
+  });
+
+  const hasHistory = Array.isArray(league.transferHistory);
+  const hasInitialBudget = typeof league.initialBudget === 'number' && league.initialBudget > 0;
+
+  if (!changed && hasHistory && hasInitialBudget) {
+    return league;
+  }
+
+  return {
+    ...league,
+    initialBudget: hasInitialBudget ? league.initialBudget : DEFAULT_INITIAL_BUDGET,
+    players: changed ? migratedPlayers : league.players,
+    transferHistory: hasHistory ? league.transferHistory : [],
+  };
 }
 
 export function sortStandings(clubs: Club[]): Club[] {
@@ -695,7 +981,7 @@ export function calculateTopScorers(
             clubShortName: club.shortName,
             primaryColor: club.primaryColor,
             secondaryColor: club.secondaryColor,
-            position: matchedPlayer?.position ?? 'DEL',
+            position: matchedPlayer?.position ?? 'DC',
             tier: matchedPlayer?.tier ?? 'bronze',
             avatarSeed: matchedPlayer?.avatarSeed ?? key,
             ovr: matchedPlayer?.ovr ?? 55,

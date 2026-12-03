@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Award, BarChart3, Crown, Play, Users } from 'lucide-react';
 import type { Club, MatchPlayerRating, MatchRecord, Player } from '../types/game';
-import { formatMoney } from '../engine/calculations';
+import { formatExactMoney, getPositionFullName, getPositionLine } from '../engine/calculations';
 import { computeMatchAnalytics } from '../engine/matchSimulator';
 import { ClubCrest } from '../components/ClubCrest';
 import { PlayerAvatar } from '../components/PlayerAvatar';
@@ -33,19 +33,20 @@ function getRatingPillClass(rating: number): string {
 
 function buildMvpContributionLine(p: MatchPlayerRating, cleanSheet: boolean): string {
   const parts: string[] = [];
+  const line = getPositionLine(p.position);
   if (p.goals > 0) parts.push(`${p.goals} ${p.goals === 1 ? 'gol' : 'goles'}`);
   if (p.assists > 0) parts.push(`${p.assists} ${p.assists === 1 ? 'asistencia' : 'asistencias'}`);
   if (p.saves > 0) parts.push(`${p.saves} ${p.saves === 1 ? 'parada' : 'paradas'}`);
-  if (cleanSheet && (p.position === 'POR' || p.position === 'DEF')) {
+  if (cleanSheet && (line === 'POR' || line === 'DEF')) {
     parts.push('Portería a cero');
   }
   if (parts.length === 0) {
     parts.push(
-      p.position === 'MED'
+      line === 'MED'
         ? 'Control total del mediocampo'
-        : p.position === 'DEF'
+        : line === 'DEF'
         ? 'Muro defensivo infranqueable'
-        : p.position === 'POR'
+        : line === 'POR'
         ? 'Seguridad bajo palos'
         : 'Peligro constante en ataque'
     );
@@ -221,7 +222,12 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
                     )}
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono text-[#8DA497]">
-                    <span className="font-bold text-[#C4D4CA]">{p.position}</span>
+                    <span
+                      title={getPositionFullName(p.position)}
+                      className="font-bold text-[#C4D4CA] cursor-help"
+                    >
+                      {p.position}
+                    </span>
                     {p.goals > 0 && <span className="text-[#FDE047]">⚽×{p.goals}</span>}
                     {p.assists > 0 && <span className="text-[#86EFAC]">🅰️×{p.assists}</span>}
                     {p.position === 'POR' && p.saves > 0 && (
@@ -323,22 +329,22 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
         {myEcon && (
           <div className="mt-3 pt-3 border-t border-[#24372D] grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs font-mono tabular-nums">
             <div>
-              <div className="text-[#8DA497]">Taquilla ({myEcon.attendance.toLocaleString()} esp.)</div>
-              <div className="text-[#86EFAC] font-bold">+{formatMoney(myEcon.gateReceipts)}</div>
+              <div className="text-[#8DA497]">Taquilla ({myEcon.attendance.toLocaleString('es-ES')} esp.)</div>
+              <div className="text-[#86EFAC] font-bold">+{formatExactMoney(myEcon.gateReceipts)}</div>
             </div>
             <div>
               <div className="text-[#8DA497]">Patrocinadores</div>
-              <div className="text-[#86EFAC] font-bold">+{formatMoney(myEcon.sponsorIncome)}</div>
+              <div className="text-[#86EFAC] font-bold">+{formatExactMoney(myEcon.sponsorIncome)}</div>
             </div>
             <div>
               <div className="text-[#8DA497]">Salarios Jornada</div>
-              <div className="text-[#FCA5A5] font-bold">-{formatMoney(myEcon.salaryExpense)}</div>
+              <div className="text-[#FCA5A5] font-bold">-{formatExactMoney(myEcon.salaryExpense)}</div>
             </div>
             <div>
               <div className="text-[#8DA497]">Balance Neto</div>
               <div className={`font-bold ${myEcon.netBalance >= 0 ? 'text-[#FDE047]' : 'text-[#FCA5A5]'}`}>
                 {myEcon.netBalance >= 0 ? '+' : ''}
-                {formatMoney(myEcon.netBalance)}
+                {formatExactMoney(myEcon.netBalance)}
               </div>
             </div>
           </div>

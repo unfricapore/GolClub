@@ -8,7 +8,7 @@ import {
   calculateProratedSponsorIncome,
   calculateStadiumCapacity,
   calculateStadiumUpgradeCost,
-  formatMoney,
+  formatExactMoney,
   SPONSOR_CATALOG,
   TICKET_PRICES,
 } from '../engine/calculations';
@@ -70,7 +70,7 @@ export const StadiumTab: React.FC<StadiumTabProps> = ({
             <div className="text-right">
               <div className="text-xs text-[var(--text-muted)]">Taquilla estimada (local)</div>
               <div className="font-mono text-xl font-bold text-[var(--accent-bright)] tabular-nums">
-                +{formatMoney(gateEstimate.gateReceipts)}
+                +{formatExactMoney(gateEstimate.gateReceipts)}
               </div>
               <div className="text-xs text-[var(--text-secondary)] font-mono tabular-nums">
                 ~{gateEstimate.attendance.toLocaleString('es-ES')} asistentes
@@ -159,7 +159,7 @@ export const StadiumTab: React.FC<StadiumTabProps> = ({
                 }`}
               >
                 <ArrowUpCircle className="w-4 h-4" />
-                Ampliar Gradas ({formatMoney(upgradeCost)})
+                Ampliar Gradas ({formatExactMoney(upgradeCost)})
               </button>
             )}
           </div>
@@ -238,17 +238,17 @@ export const StadiumTab: React.FC<StadiumTabProps> = ({
           <div className="pt-4 border-t border-[var(--border-inner)] space-y-1.5 text-xs font-mono tabular-nums">
             <div className="flex justify-between text-[var(--text-secondary)]">
               <span>Patrocinadores / jornada ({totalRounds} jor.)</span>
-              <span className="text-[var(--accent-bright)] font-bold">+{formatMoney(sponsorPerRound)}</span>
+              <span className="text-[var(--accent-bright)] font-bold">+{formatExactMoney(sponsorPerRound)}</span>
             </div>
             <div className="flex justify-between text-[var(--text-secondary)]">
               <span>Salarios plantilla / jornada</span>
-              <span className="text-[var(--danger-text)] font-bold">-{formatMoney(salaryPerRound)}</span>
+              <span className="text-[var(--danger-text)] font-bold">-{formatExactMoney(salaryPerRound)}</span>
             </div>
             <div className="flex justify-between text-[var(--text-primary)] font-bold pt-1 border-t border-[var(--border-inner)]">
               <span>Balance base por jornada</span>
               <span>
                 {sponsorPerRound - salaryPerRound >= 0 ? '+' : ''}
-                {formatMoney(sponsorPerRound - salaryPerRound)}
+                {formatExactMoney(sponsorPerRound - salaryPerRound)}
               </span>
             </div>
           </div>
@@ -300,11 +300,11 @@ export const StadiumTab: React.FC<StadiumTabProps> = ({
 
                   <div className="mt-3 font-mono tabular-nums">
                     <div className="text-lg font-bold text-[var(--accent-bright)]">
-                      {formatMoney(sp.seasonPayout)}{' '}
+                      {formatExactMoney(sp.seasonPayout)}{' '}
                       <span className="text-xs font-normal text-[var(--text-secondary)]">/ temp.</span>
                     </div>
                     <div className="text-xs text-[var(--text-secondary)]">
-                      +{formatMoney(perRound)} abonados por jornada
+                      +{formatExactMoney(perRound)} abonados por jornada
                     </div>
                   </div>
                 </div>
