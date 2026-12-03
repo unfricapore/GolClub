@@ -7,7 +7,8 @@ import { ClubCrest } from '../components/ClubCrest';
 interface LeagueModalProps {
   user: UserProfile;
   leagues: LeagueState[];
-  activeLeague: LeagueState;
+  activeLeague: LeagueState | null;
+  initialMode?: 'manage' | 'create' | 'join';
   onSelectLeague: (leagueId: string) => void;
   onCreateLeague: (params: {
     leagueName: string;
@@ -42,6 +43,7 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
   user,
   leagues,
   activeLeague,
+  initialMode,
   onSelectLeague,
   onCreateLeague,
   onJoinByCode,
@@ -52,7 +54,13 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
   onResetDemoLeague,
   onClose,
 }) => {
-  const [mode, setMode] = useState<'manage' | 'create' | 'join'>('manage');
+  const [mode, setMode] = useState<'manage' | 'create' | 'join'>(
+    initialMode && (initialMode !== 'manage' || activeLeague)
+      ? initialMode
+      : activeLeague
+      ? 'manage'
+      : 'create'
+  );
   const [copied, setCopied] = useState(false);
 
   // Create form state
@@ -72,11 +80,16 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
   const [joinClubName, setJoinClubName] = useState('');
   const [joinFeedback, setJoinFeedback] = useState<string | null>(null);
 
-  const isAdmin = activeLeague.adminId === user.uid;
-  const pendingClubs = activeLeague.clubs.filter((c) => c.status === 'pending');
-  const approvedClubs = activeLeague.clubs.filter((c) => c.status === 'approved');
+  const isAdmin = activeLeague ? activeLeague.adminId === user.uid : false;
+  const pendingClubs = activeLeague
+    ? activeLeague.clubs.filter((c) => c.status === 'pending')
+    : [];
+  const approvedClubs = activeLeague
+    ? activeLeague.clubs.filter((c) => c.status === 'approved')
+    : [];
 
   const handleCopyCode = () => {
+    if (!activeLeague) return;
     void navigator.clipboard?.writeText(activeLeague.inviteCode).catch(() => {});
     setCopied(true);
     setTimeout(() => setCopied(false), 1800);
@@ -148,17 +161,19 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
 
         {/* Mode Switcher */}
         <div className="shrink-0 px-4 sm:px-5 pt-4 flex flex-wrap items-center gap-2 border-b border-[var(--border-inner)] pb-3">
-          <button
-            type="button"
-            onClick={() => setMode('manage')}
-            className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg cursor-pointer ${
-              mode === 'manage'
-                ? 'bg-[#14201A] dark:bg-[#1E3529] text-white'
-                : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-            }`}
-          >
-            Liga Actual ({activeLeague.name})
-          </button>
+          {activeLeague && (
+            <button
+              type="button"
+              onClick={() => setMode('manage')}
+              className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg cursor-pointer ${
+                mode === 'manage'
+                  ? 'bg-[#14201A] dark:bg-[#1E3529] text-white'
+                  : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              Liga Actual ({activeLeague.name})
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setMode('create')}
@@ -187,7 +202,7 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
 
         <div className="flex-1 min-h-0 p-5 overflow-y-auto app-scrollbar space-y-5">
           {/* MANAGE CURRENT LEAGUE */}
-          {mode === 'manage' && (
+          {mode === 'manage' && activeLeague && (
             <>
               {leagues.length > 1 && (
                 <div>

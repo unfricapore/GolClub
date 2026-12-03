@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeftRight, GripVertical, Info, Sparkles, X } from 'lucide-react';
+import { ArrowLeftRight, Check, GripVertical, Info, RotateCcw, Save, Sparkles, X } from 'lucide-react';
 import type {
   Club,
   FormationId,
@@ -34,12 +34,13 @@ import {
 interface SquadTabProps {
   league: LeagueState;
   myClub: Club;
+  busyAction?: string | null;
   onUpdateTactics: (
     formation: FormationId,
     mentality: Mentality,
     starterIds: string[],
     benchIds: string[]
-  ) => void;
+  ) => Promise<boolean> | boolean | void;
   onToggleForSale: (playerId: string) => void;
 }
 
@@ -145,6 +146,7 @@ function findDropTargetPlayerId(clientX: number, clientY: number, excludeId: str
 export const SquadTab: React.FC<SquadTabProps> = ({
   league,
   myClub,
+  busyAction,
   onUpdateTactics,
   onToggleForSale,
 }) => {
@@ -155,6 +157,18 @@ export const SquadTab: React.FC<SquadTabProps> = ({
   const [sortKey, setSortKey] = useState<RosterSortKey>('ovr');
   const [sortDir, setSortDir] = useState<SortDirection>('desc');
   const [showTierGuide, setShowTierGuide] = useState(false);
+
+  // Local draft for tactical changes so drag & drop, formation, mentality and Auto-11 cost 0 Firestore writes until "Guardar alineación"
+  const [draftTactics, setDraftTactics] = useState<{
+    formation: FormationId;
+    mentality: Mentality;
+    starterIds: string[];
+  }>(() => ({
+    formation: myClub.tactics.formation,
+    mentality: myClub.tactics.mentality,
+    starterIds: [...myClub.tactics.starterIds],
+  }));
+  const [justSaved, setJustSaved] = useState(false);
 
   const pendingDragRef = useRef<PendingDrag | null>(null);
   const activeDragRef = useRef<ActiveDrag | null>(null);
@@ -182,24 +196,58 @@ export const SquadTab: React.FC<SquadTabProps> = ({
     [league.players, myClub.id]
   );
   const playerMap = useMemo(() => new Map(myPlayers.map((p) => [p.id, p])), [myPlayers]);
+  const rosterIdsKey = useMemo(
+    () => myPlayers.map((p) => p.id).sort().join(','),
+    [myPlayers]
+  );
+  const serverTacticsKey = `${myClub.id}|${myClub.tactics.formation}|${myClub.tactics.mentality}|${myClub.tactics.starterIds.join(',')}`;
+
+  const hasUnsavedChanges = useMemo(() => {
+    if (draftTactics.formation !== myClub.tactics.formation) return true;
+    if (draftTactics.mentality !== myClub.tactics.mentality) return true;
+    if (draftTactics.starterIds.length !== myClub.tactics.starterIds.length) return true;
+    for (let i = 0; i < draftTactics.starterIds.length; i++) {
+      if (draftTactics.starterIds[i] !== myClub.tactics.starterIds[i]) return true;
+    }
+    return false;
+  }, [draftTactics, myClub.tactics]);
+
+  const prevClubAndRosterRef = useRef(`${myClub.id}__${rosterIdsKey}`);
+  const prevServerTacticsRef = useRef(serverTacticsKey);
+  useEffect(() => {
+    const clubAndRoster = `${myClub.id}__${rosterIdsKey}`;
+    const rosterChanged = clubAndRoster !== prevClubAndRosterRef.current;
+    const serverTacticsChanged = serverTacticsKey !== prevServerTacticsRef.current;
+    prevClubAndRosterRef.current = clubAndRoster;
+    prevServerTacticsRef.current = serverTacticsKey;
+
+    if (rosterChanged || (serverTacticsChanged && !hasUnsavedChanges)) {
+      setDraftTactics({
+        formation: myClub.tactics.formation,
+        mentality: myClub.tactics.mentality,
+        starterIds: [...myClub.tactics.starterIds],
+      });
+      setSelectedPlayerId(null);
+    }
+  }, [hasUnsavedChanges, myClub.id, myClub.tactics, rosterIdsKey, serverTacticsKey]);
 
   const starters = useMemo(
     () =>
-      myClub.tactics.starterIds
+      draftTactics.starterIds
         .map((id) => playerMap.get(id))
         .filter((p): p is Player => Boolean(p)),
-    [myClub.tactics.starterIds, playerMap]
+    [draftTactics.starterIds, playerMap]
   );
   const bench = useMemo(
-    () => myPlayers.filter((p) => !myClub.tactics.starterIds.includes(p.id)),
-    [myPlayers, myClub.tactics.starterIds]
+    () => myPlayers.filter((p) => !draftTactics.starterIds.includes(p.id)),
+    [myPlayers, draftTactics.starterIds]
   );
 
-  const slots = FORMATIONS[myClub.tactics.formation].slots;
+  const slots = FORMATIONS[draftTactics.formation].slots;
 
   const teamOvr = useMemo(
-    () => getEffectiveTeamOvr(starters, myClub.tactics.formation),
-    [starters, myClub.tactics.formation]
+    () => getEffectiveTeamOvr(starters, draftTactics.formation),
+    [starters, draftTactics.formation]
   );
 
   const outOfPosCount = useMemo(() => {
@@ -218,29 +266,30 @@ export const SquadTab: React.FC<SquadTabProps> = ({
   const swapPlayersById = useCallback(
     (idA: string, idB: string) => {
       if (idA === idB) return;
-      const sIds = [...myClub.tactics.starterIds];
-      const bIds = bench.map((p) => p.id);
+      setDraftTactics((prev) => {
+        const sIds = [...prev.starterIds];
+        const bIds = myPlayers.map((p) => p.id).filter((id) => !sIds.includes(id));
 
-      const idxAStart = sIds.indexOf(idA);
-      const idxBStart = sIds.indexOf(idB);
-      const idxABench = bIds.indexOf(idA);
-      const idxBBench = bIds.indexOf(idB);
+        const idxAStart = sIds.indexOf(idA);
+        const idxBStart = sIds.indexOf(idB);
+        const idxABench = bIds.indexOf(idA);
+        const idxBBench = bIds.indexOf(idB);
 
-      if (idxAStart >= 0 && idxBStart >= 0) {
-        [sIds[idxAStart], sIds[idxBStart]] = [sIds[idxBStart], sIds[idxAStart]];
-      } else if (idxAStart >= 0 && idxBBench >= 0) {
-        sIds[idxAStart] = idB;
-        bIds[idxBBench] = idA;
-      } else if (idxABench >= 0 && idxBStart >= 0) {
-        sIds[idxBStart] = idA;
-        bIds[idxABench] = idB;
-      } else {
-        return;
-      }
+        if (idxAStart >= 0 && idxBStart >= 0) {
+          [sIds[idxAStart], sIds[idxBStart]] = [sIds[idxBStart], sIds[idxAStart]];
+        } else if (idxAStart >= 0 && idxBBench >= 0) {
+          sIds[idxAStart] = idB;
+        } else if (idxABench >= 0 && idxBStart >= 0) {
+          sIds[idxBStart] = idA;
+        } else {
+          return prev;
+        }
 
-      onUpdateTactics(myClub.tactics.formation, myClub.tactics.mentality, sIds, bIds);
+        return { ...prev, starterIds: sIds };
+      });
+      setJustSaved(false);
     },
-    [bench, myClub.tactics.formation, myClub.tactics.mentality, myClub.tactics.starterIds, onUpdateTactics]
+    [myPlayers]
   );
 
   const swapRef = useRef(swapPlayersById);
@@ -462,19 +511,52 @@ export const SquadTab: React.FC<SquadTabProps> = ({
 
   const handleFormationChange = (formation: FormationId) => {
     const auto = buildAutoLineup(myPlayers, formation);
-    onUpdateTactics(formation, myClub.tactics.mentality, auto.starterIds, auto.benchIds);
+    setDraftTactics((prev) => ({
+      ...prev,
+      formation,
+      starterIds: auto.starterIds,
+    }));
     setSelectedPlayerId(null);
+    setJustSaved(false);
   };
 
   const handleAutoPick = () => {
-    const auto = buildAutoLineup(myPlayers, myClub.tactics.formation);
-    onUpdateTactics(
-      myClub.tactics.formation,
-      myClub.tactics.mentality,
-      auto.starterIds,
-      auto.benchIds
-    );
+    const auto = buildAutoLineup(myPlayers, draftTactics.formation);
+    setDraftTactics((prev) => ({
+      ...prev,
+      starterIds: auto.starterIds,
+    }));
     setSelectedPlayerId(null);
+    setJustSaved(false);
+  };
+
+  const handleDiscardDraft = () => {
+    setDraftTactics({
+      formation: myClub.tactics.formation,
+      mentality: myClub.tactics.mentality,
+      starterIds: [...myClub.tactics.starterIds],
+    });
+    setSelectedPlayerId(null);
+    setJustSaved(false);
+  };
+
+  const isSavingLineup = busyAction === 'save_lineup';
+
+  const handleSaveLineup = async () => {
+    if (!hasUnsavedChanges || isSavingLineup) return;
+    const benchIds = myPlayers
+      .map((p) => p.id)
+      .filter((id) => !draftTactics.starterIds.includes(id));
+    const ok = await onUpdateTactics(
+      draftTactics.formation,
+      draftTactics.mentality,
+      draftTactics.starterIds,
+      benchIds
+    );
+    if (ok !== false) {
+      setJustSaved(true);
+      window.setTimeout(() => setJustSaved(false), 3000);
+    }
   };
 
   const handleSelectForSwap = (playerId: string) => {
@@ -611,13 +693,13 @@ export const SquadTab: React.FC<SquadTabProps> = ({
               </p>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <label htmlFor="formation-select" className="sr-only">
                 Formación táctica
               </label>
               <select
                 id="formation-select"
-                value={myClub.tactics.formation}
+                value={draftTactics.formation}
                 onChange={(e) => handleFormationChange(e.target.value as FormationId)}
                 className="px-3 py-1.5 text-sm font-semibold bg-[var(--bg-elevated)] border border-[var(--border-subtle)] rounded-lg text-[var(--text-primary)] cursor-pointer"
               >
@@ -630,13 +712,56 @@ export const SquadTab: React.FC<SquadTabProps> = ({
               <button
                 type="button"
                 onClick={handleAutoPick}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#14201A] hover:bg-[#15803D] dark:bg-[#3E8E52] dark:hover:bg-[#4DA864] text-white rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--text-primary)] rounded-lg transition-colors cursor-pointer whitespace-nowrap"
               >
-                <Sparkles className="w-3.5 h-3.5" />
+                <Sparkles className="w-3.5 h-3.5 text-[var(--accent-bright)]" />
                 Auto-11
+              </button>
+              {hasUnsavedChanges && (
+                <button
+                  type="button"
+                  onClick={handleDiscardDraft}
+                  disabled={isSavingLineup}
+                  title="Descartar cambios sin guardar"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  Descartar
+                </button>
+              )}
+              <button
+                type="button"
+                data-testid="save-lineup-btn"
+                disabled={!hasUnsavedChanges || isSavingLineup}
+                onClick={() => void handleSaveLineup()}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                  hasUnsavedChanges && !isSavingLineup
+                    ? 'bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white shadow-sm cursor-pointer'
+                    : 'bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-muted)] opacity-65 cursor-not-allowed'
+                }`}
+              >
+                {justSaved && !hasUnsavedChanges ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-[var(--accent-bright)]" />
+                    Guardada
+                  </>
+                ) : (
+                  <>
+                    <Save className="w-3.5 h-3.5" />
+                    {isSavingLineup ? 'Guardando...' : 'Guardar alineación'}
+                  </>
+                )}
               </button>
             </div>
           </div>
+
+          {hasUnsavedChanges && (
+            <div className="mb-3 px-3 py-2 rounded-lg bg-[rgba(234,179,8,0.12)] border border-[#EAB308]/45 flex flex-wrap items-center justify-between gap-2 text-xs text-[#92400E] dark:text-[#FDE68A]">
+              <span>
+                Tienes cambios tácticos sin guardar. Pulsa <strong>Guardar alineación</strong> para aplicarlos.
+              </span>
+            </div>
+          )}
 
           {/* Interactive 2D Mowed-Grass Pitch */}
           <div className="relative w-full aspect-[4/3] sm:aspect-[16/11] pitch-stripes rounded-lg border-2 border-[#14532D] overflow-visible select-none">
@@ -775,19 +900,15 @@ export const SquadTab: React.FC<SquadTabProps> = ({
             </h3>
             <div className="mt-3 grid grid-cols-3 gap-2">
               {MENTALITIES.map((m) => {
-                const active = myClub.tactics.mentality === m.id;
+                const active = draftTactics.mentality === m.id;
                 return (
                   <button
                     key={m.id}
                     type="button"
-                    onClick={() =>
-                      onUpdateTactics(
-                        myClub.tactics.formation,
-                        m.id,
-                        myClub.tactics.starterIds,
-                        bench.map((p) => p.id)
-                      )
-                    }
+                    onClick={() => {
+                      setDraftTactics((prev) => ({ ...prev, mentality: m.id }));
+                      setJustSaved(false);
+                    }}
                     className={`p-2.5 rounded-lg border text-left transition-colors cursor-pointer ${
                       active
                         ? 'bg-[var(--bg-highlight)] border-[var(--accent-primary)] text-[var(--text-primary)]'
@@ -1006,7 +1127,7 @@ export const SquadTab: React.FC<SquadTabProps> = ({
             </thead>
             <tbody className="divide-y divide-[var(--border-inner)]">
               {filteredRoster.map((p) => {
-                const isStarter = myClub.tactics.starterIds.includes(p.id);
+                const isStarter = draftTactics.starterIds.includes(p.id);
                 const tier = getTierFromOvr(p.ovr);
                 const tierTheme = TIER_STYLES[tier];
                 return (

@@ -21,9 +21,12 @@ import {
 } from '../engine/calculations';
 import {
   extractStateVersion,
+  isNonRetryableFirestoreError,
   packStateSnapshot,
   resolveOptimisticVersionUpdate,
   unpackStateSnapshot,
+  WriteCircuitBreakerError,
+  WriteRateCircuitBreaker,
   type MutationConflictMode,
   type PackedStateSnapshotV2,
 } from '../engine/syncCodec';
@@ -31,14 +34,41 @@ import { db, handleFirestoreError, OperationType } from './firebase';
 
 export {
   extractStateVersion,
+  isNonRetryableFirestoreError,
   packStateSnapshot,
   resolveOptimisticVersionUpdate,
   unpackStateSnapshot,
+  WriteCircuitBreakerError,
+  WriteRateCircuitBreaker,
   type MutationConflictMode,
   type PackedStateSnapshotV2,
 };
 
 const DEMO_STORAGE_KEY = 'golclub_demo_leagues_v1';
+const PROFILE_SYNC_SESSION_KEY = 'golclub_profile_synced_v1';
+const IS_DEV = Boolean(import.meta.env?.DEV);
+
+// Global client-side write circuit breaker: max 10 writes per 10 seconds
+const writeCircuitBreaker = new WriteRateCircuitBreaker(10, 10_000, 60_000);
+
+function guardFirestoreWrite(reason: string): void {
+  try {
+    writeCircuitBreaker.recordOrThrow(reason, Date.now(), (info) => {
+      if (IS_DEV) {
+        console.debug(
+          `[FirestoreWrite] reason=${info.reason} | last10s=${info.writesLast10s}/10 | last60s=${info.writesLast60s}`
+        );
+      }
+    });
+  } catch (err) {
+    console.error('[FirestoreWrite][CIRCUIT_BREAKER_TRIPPED]', err);
+    throw err;
+  }
+}
+
+export function getClientWriteStats(): { writesLast10s: number; writesLast60s: number } {
+  return writeCircuitBreaker.getStats();
+}
 
 export interface CloudCommitResult {
   ok: boolean;
@@ -89,38 +119,69 @@ export async function syncUserProfileToFirestore(user: UserProfile): Promise<voi
 
   const safeUsername =
     user.username.trim().length >= 2 ? user.username.trim().slice(0, 40) : 'Mánager';
+  const safeSeed = user.avatarSeed.slice(0, 64);
+  const safeEmail = user.email ? user.email.slice(0, 160) : '';
+  const profileFingerprint = `${user.uid}|${safeUsername}|${safeSeed}|${safeEmail}`;
+
+  // Skip repeated Firestore reads/writes when this exact profile was already synced in this tab session
+  try {
+    if (sessionStorage.getItem(PROFILE_SYNC_SESSION_KEY) === profileFingerprint) {
+      return;
+    }
+  } catch {
+    // sessionStorage unavailable
+  }
 
   try {
-    await setDoc(
-      doc(db, 'users', user.uid),
-      {
-        uid: user.uid,
-        username: safeUsername,
-        avatarSeed: user.avatarSeed.slice(0, 64),
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
+    const publicRef = doc(db, 'users', user.uid);
+    const existingPub = await getDoc(publicRef);
+    const pubData = existingPub.exists() ? existingPub.data() : null;
+    const needsPublicWrite =
+      !pubData || pubData.username !== safeUsername || pubData.avatarSeed !== safeSeed;
+
+    if (needsPublicWrite) {
+      guardFirestoreWrite('sync_user_profile');
+      await setDoc(
+        publicRef,
+        {
+          uid: user.uid,
+          username: safeUsername,
+          avatarSeed: safeSeed,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+    }
   } catch (error) {
+    if (error instanceof WriteCircuitBreakerError) throw error;
     handleFirestoreError(error, OperationType.WRITE, publicPath);
   }
 
-  if (user.email) {
+  if (safeEmail) {
     try {
       const privRef = doc(db, 'users', user.uid, 'private', 'info');
       const snap = await getDoc(privRef);
       if (!snap.exists()) {
+        guardFirestoreWrite('sync_user_private_email_create');
         await setDoc(privRef, {
           uid: user.uid,
-          email: user.email.slice(0, 160),
+          email: safeEmail,
           createdAt: serverTimestamp(),
         });
-      } else if (snap.data()?.email !== user.email) {
-        await updateDoc(privRef, { email: user.email.slice(0, 160) });
+      } else if (snap.data()?.email !== safeEmail) {
+        guardFirestoreWrite('sync_user_private_email_update');
+        await updateDoc(privRef, { email: safeEmail });
       }
     } catch (error) {
+      if (error instanceof WriteCircuitBreakerError) throw error;
       handleFirestoreError(error, OperationType.WRITE, privatePath);
     }
+  }
+
+  try {
+    sessionStorage.setItem(PROFILE_SYNC_SESSION_KEY, profileFingerprint);
+  } catch {
+    // Ignore storage quota errors
   }
 }
 
@@ -303,7 +364,8 @@ function mergeKnownPendingClubsSync(
 export function subscribeUserCloudLeagues(
   uid: string,
   onUpdate: (leagues: LeagueState[]) => void,
-  onConnectionError?: (message: string) => void
+  onConnectionError?: (message: string) => void,
+  onListenerDisconnected?: () => void
 ): Unsubscribe {
   const path = 'leagues';
   const q = query(collection(db, path), where('memberUids', 'array-contains', uid));
@@ -341,8 +403,13 @@ export function subscribeUserCloudLeagues(
       (error) => {
         console.error('Firestore Realtime listener interrupted, scheduling reconnect:', error);
         if (disposed) return;
+        onListenerDisconnected?.();
         activeUnsub?.();
         activeUnsub = null;
+        if (isNonRetryableFirestoreError(error)) {
+          onConnectionError?.('Sincronización en tiempo real pausada por límite o permisos de Firestore.');
+          return;
+        }
         retryAttempt++;
         const delayMs = Math.min(15_000, 2_000 * Math.pow(2, retryAttempt - 1));
         if (retryAttempt === 1) {
@@ -414,6 +481,7 @@ export async function createCloudLeague(league: LeagueState): Promise<void> {
   const packed = packStateSnapshot({ ...league, stateVersion: league.stateVersion || 1 });
 
   try {
+    guardFirestoreWrite('create_cloud_league');
     await setDoc(doc(db, 'leagues', league.id), {
       id: league.id,
       name: league.name.slice(0, 60),
@@ -433,10 +501,12 @@ export async function createCloudLeague(league: LeagueState): Promise<void> {
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
+    if (error instanceof WriteCircuitBreakerError) throw error;
     handleFirestoreError(error, OperationType.CREATE, leaguePath);
   }
 
   try {
+    guardFirestoreWrite('create_invite_code');
     await setDoc(doc(db, 'inviteCodes', league.inviteCode), {
       code: league.inviteCode,
       leagueId: league.id,
@@ -445,20 +515,18 @@ export async function createCloudLeague(league: LeagueState): Promise<void> {
       status: league.status,
     });
   } catch (error) {
+    if (error instanceof WriteCircuitBreakerError) throw error;
     handleFirestoreError(error, OperationType.CREATE, codePath);
   }
 }
 
 /**
  * Atomic transactional cloud league update with optimistic concurrency (`stateVersion`):
- * - Uses Firestore `runTransaction` to read the latest server state atomically before writing.
- * - `strict_conflict`: aborts if another manager changed `stateVersion`, returning the fresh server
- *   state so the client syncs without overwriting.
- * - `merge_retry`: re-applies `updater` onto the latest server state inside the transaction so
- *   concurrent individual actions (bids, tactics, training) merge cleanly without clobbering.
- * - Enforces `requireAdmin` against `data.adminId === currentUid` inside the transaction.
- * - Packs the updated state in compact v2 format (6 index entries total) so writes never hit
- *   Firestore's 40,000 index-entry limit or 1 MiB blob limit.
+ * - Uses Firestore `runTransaction` with `maxAttempts: 2` (never retries quota/permission/network errors).
+ * - Guarded by client-side WriteRateCircuitBreaker (max 10 writes / 10s).
+ * - Guarantees 1 single Firestore write per user action; only touches `inviteCodes/{code}` when
+ *   league `status` or `name` actually changed.
+ * - Packs the updated state in compact v3 format (6 index entries total, < 70 KiB for 10-team league).
  */
 export async function commitCloudLeagueMutation(params: {
   leagueId: string;
@@ -467,6 +535,7 @@ export async function commitCloudLeagueMutation(params: {
   knownLocalClubs: Club[];
   conflictMode: MutationConflictMode;
   requireAdmin?: boolean;
+  actionName?: string;
   updater: (current: LeagueState) => LeagueState;
 }): Promise<CloudCommitResult> {
   const {
@@ -476,103 +545,127 @@ export async function commitCloudLeagueMutation(params: {
     knownLocalClubs,
     conflictMode,
     requireAdmin = false,
+    actionName = 'mutate_league',
     updater,
   } = params;
   const leagueRef = doc(db, 'leagues', leagueId);
 
   try {
+    guardFirestoreWrite(actionName);
+
     let committedLeague: LeagueState | null = null;
     let inviteCodeToSync: { code: string; status: string; name: string } | null = null;
+    let txAttempts = 0;
 
-    await runTransaction(db, async (tx) => {
-      const snap = await tx.get(leagueRef);
-      if (!snap.exists()) {
-        throw new Error('La liga no existe en el servidor.');
-      }
-      const data = snap.data();
-      const isAdmin = data.adminId === currentUid;
+    await runTransaction(
+      db,
+      async (tx) => {
+        txAttempts += 1;
+        if (txAttempts > 2) {
+          throw new Error('Máximo de reintentos de transacción alcanzado.');
+        }
 
-      if (requireAdmin && !isAdmin) {
-        throw new LeaguePermissionError('Solo el administrador de la liga puede realizar esta acción.');
-      }
+        const snap = await tx.get(leagueRef);
+        if (!snap.exists()) {
+          throw new Error('La liga no existe en el servidor.');
+        }
+        const data = snap.data();
+        const isAdmin = data.adminId === currentUid;
 
-      if (!isAdmin && data.status !== 'active') {
-        throw new LeaguePermissionError(
-          'Solo el administrador puede modificar la liga mientras está en pretemporada.'
+        if (requireAdmin && !isAdmin) {
+          throw new LeaguePermissionError(
+            'Solo el administrador de la liga puede realizar esta acción.'
+          );
+        }
+
+        if (!isAdmin && data.status !== 'active') {
+          throw new LeaguePermissionError(
+            'Solo el administrador puede modificar la liga mientras está en pretemporada.'
+          );
+        }
+
+        const rawServerLeague = unpackStateSnapshot(data.stateSnapshot);
+        if (!rawServerLeague) {
+          throw new Error('No se pudo leer el estado actual de la liga en el servidor.');
+        }
+
+        const docPendingUids: string[] = Array.isArray(data.pendingUids)
+          ? data.pendingUids.filter((id): id is string => typeof id === 'string' && id.length > 0)
+          : [];
+        const serverLeague = mergeKnownPendingClubsSync(
+          rawServerLeague,
+          docPendingUids,
+          knownLocalClubs
         );
-      }
 
-      const rawServerLeague = unpackStateSnapshot(data.stateSnapshot);
-      if (!rawServerLeague) {
-        throw new Error('No se pudo leer el estado actual de la liga en el servidor.');
-      }
+        const resolution = resolveOptimisticVersionUpdate(
+          serverLeague,
+          expectedVersion,
+          conflictMode,
+          updater
+        );
 
-      const docPendingUids: string[] = Array.isArray(data.pendingUids)
-        ? data.pendingUids.filter((id): id is string => typeof id === 'string' && id.length > 0)
-        : [];
-      const serverLeague = mergeKnownPendingClubsSync(
-        rawServerLeague,
-        docPendingUids,
-        knownLocalClubs
-      );
+        if (resolution.conflict) {
+          throw new LeagueVersionConflictError(resolution.serverLeague);
+        }
 
-      const resolution = resolveOptimisticVersionUpdate(
-        serverLeague,
-        expectedVersion,
-        conflictMode,
-        updater
-      );
+        const nextLeague = resolution.nextLeague;
+        const packed = packStateSnapshot(nextLeague);
+        const safeName = nextLeague.name.slice(0, 60);
 
-      if (resolution.conflict) {
-        throw new LeagueVersionConflictError(resolution.serverLeague);
-      }
+        if (isAdmin) {
+          const memberUids = nextLeague.clubs
+            .filter((c) => !c.isBot && c.status === 'approved' && c.userId)
+            .map((c) => c.userId!)
+            .slice(0, 20);
+          const pendingUids = nextLeague.clubs
+            .filter((c) => !c.isBot && c.status === 'pending' && c.userId)
+            .map((c) => c.userId!)
+            .slice(0, 20);
 
-      const nextLeague = resolution.nextLeague;
-      const packed = packStateSnapshot(nextLeague);
+          tx.update(leagueRef, {
+            name: safeName,
+            status: nextLeague.status,
+            maxTeams: nextLeague.maxTeams,
+            matchesPerDay: nextLeague.matchesPerDay,
+            marketSize: nextLeague.marketSize,
+            currentSeason: nextLeague.currentSeason,
+            totalRounds: nextLeague.totalRounds,
+            currentRound: nextLeague.currentRound,
+            memberUids,
+            pendingUids,
+            stateSnapshot: packed,
+            updatedAt: serverTimestamp(),
+          });
 
-      if (isAdmin) {
-        const memberUids = nextLeague.clubs
-          .filter((c) => !c.isBot && c.status === 'approved' && c.userId)
-          .map((c) => c.userId!)
-          .slice(0, 20);
-        const pendingUids = nextLeague.clubs
-          .filter((c) => !c.isBot && c.status === 'pending' && c.userId)
-          .map((c) => c.userId!)
-          .slice(0, 20);
+          // ONLY update inviteCodes doc if status or name actually changed (saves 1 full write on 99% of admin actions!)
+          const statusChanged = data.status !== nextLeague.status;
+          const nameChanged = data.name !== safeName;
+          if (statusChanged || nameChanged) {
+            inviteCodeToSync = {
+              code: nextLeague.inviteCode,
+              status: nextLeague.status,
+              name: safeName,
+            };
+          } else {
+            inviteCodeToSync = null;
+          }
+        } else {
+          tx.update(leagueRef, {
+            stateSnapshot: packed,
+            currentRound: nextLeague.currentRound,
+            updatedAt: serverTimestamp(),
+          });
+        }
 
-        tx.update(leagueRef, {
-          name: nextLeague.name.slice(0, 60),
-          status: nextLeague.status,
-          maxTeams: nextLeague.maxTeams,
-          matchesPerDay: nextLeague.matchesPerDay,
-          marketSize: nextLeague.marketSize,
-          currentSeason: nextLeague.currentSeason,
-          totalRounds: nextLeague.totalRounds,
-          currentRound: nextLeague.currentRound,
-          memberUids,
-          pendingUids,
-          stateSnapshot: packed,
-          updatedAt: serverTimestamp(),
-        });
-
-        inviteCodeToSync = {
-          code: nextLeague.inviteCode,
-          status: nextLeague.status,
-          name: nextLeague.name.slice(0, 60),
-        };
-      } else {
-        tx.update(leagueRef, {
-          stateSnapshot: packed,
-          currentRound: nextLeague.currentRound,
-          updatedAt: serverTimestamp(),
-        });
-      }
-
-      committedLeague = nextLeague;
-    });
+        committedLeague = nextLeague;
+      },
+      { maxAttempts: 2 }
+    );
 
     if (inviteCodeToSync) {
       const { code, status, name } = inviteCodeToSync;
+      guardFirestoreWrite('sync_invite_code_status');
       void updateDoc(doc(db, 'inviteCodes', code), {
         status,
         leagueName: name,
@@ -593,14 +686,31 @@ export async function commitCloudLeagueMutation(params: {
           'La liga se actualizó por otro mánager, estado sincronizado. Vuelve a intentarlo si es necesario.',
       };
     }
-    if (error instanceof LeaguePermissionError) {
-      console.error('Permission blocked on league mutation:', error);
+    if (error instanceof LeaguePermissionError || error instanceof WriteCircuitBreakerError) {
+      console.error('Blocked league mutation:', error);
       return {
         ok: false,
         errorMessage: error.message,
       };
     }
     console.error('Firestore transactional write FAILED (rolling back client state):', error);
+    if (isNonRetryableFirestoreError(error)) {
+      const msgLower = (error instanceof Error ? error.message : String(error)).toLowerCase();
+      if (msgLower.includes('quota') || msgLower.includes('resource-exhausted')) {
+        return {
+          ok: false,
+          errorMessage:
+            'Límite diario de escrituras de Firestore alcanzado. Se ha restaurado el último estado confirmado.',
+        };
+      }
+      if (msgLower.includes('permission')) {
+        return {
+          ok: false,
+          errorMessage:
+            'Permiso denegado por Firestore al guardar el cambio. Se ha restaurado el último estado confirmado.',
+        };
+      }
+    }
     const detail = error instanceof Error ? error.message : String(error);
     return {
       ok: false,
@@ -611,6 +721,7 @@ export async function commitCloudLeagueMutation(params: {
 
 export async function cleanupPendingMemberDoc(leagueId: string, pendingUid: string): Promise<void> {
   try {
+    guardFirestoreWrite('cleanup_pending_member');
     await deleteDoc(doc(db, 'leagues', leagueId, 'members', `pending_${pendingUid}`));
     pendingMemberCache.delete(`${leagueId}__${pendingUid}`);
   } catch {
@@ -659,11 +770,13 @@ export async function lookupAndJoinCloudLeague(
 
     let alreadyPending = false;
     try {
+      guardFirestoreWrite('join_league_request');
       await updateDoc(doc(db, 'leagues', info.leagueId), {
         pendingUids: arrayUnion(user.uid),
         updatedAt: serverTimestamp(),
       });
     } catch (updateErr) {
+      if (updateErr instanceof WriteCircuitBreakerError) throw updateErr;
       const existingSnap = await getDoc(doc(db, 'leagues', info.leagueId)).catch(() => null);
       const existingData = existingSnap?.data();
       if (Array.isArray(existingData?.memberUids) && existingData.memberUids.includes(user.uid)) {
@@ -684,6 +797,7 @@ export async function lookupAndJoinCloudLeague(
     const safeClubName = rawName.length >= 2 ? rawName.slice(0, 40) : `Club ${rawName}`.slice(0, 40);
     const pendingDocId = `pending_${user.uid}`;
     try {
+      guardFirestoreWrite('join_league_pending_doc');
       await setDoc(doc(db, 'leagues', info.leagueId, 'members', pendingDocId), {
         id: pendingDocId,
         leagueId: info.leagueId,

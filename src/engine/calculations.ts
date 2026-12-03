@@ -882,11 +882,13 @@ const KEY_HISTORY_EVENT_KINDS = new Set([
  * across multiple seasons):
  * - Removes minute-by-minute filler ('possession', 'foul', 'shot_missed', 'shot_saved') from
  *   finished matches while preserving goals, cards, penalties, injuries, halftime & fulltime
- *   (and full analytics stats/ratings + economics for the most recent 2 rounds).
- * - For older rounds (> 2 rounds behind currentRound), keeps only compact goal events (for
+ * - For the most recent finished round (<= 1 round behind currentRound), retains key events,
+ *   economics, homeStats/awayStats, and the MVP card (MatchSummaryView rebuilds all 22 player
+ *   ratings on demand).
+ * - For older rounds (> 1 round behind currentRound), keeps only compact goal events (for
  *   Pichichi & goalscorer strip), omitting redundant commentary text, already-settled match
- *   economics, and analytics (which MatchSummaryView reconstructs on demand).
- * - Bounds feed (45), transferHistory (150), resolved transferOffers (20), and minigameScores
+ *   economics, and analytics (reconstructed on demand).
+ * - Bounds feed (45), transferHistory (100), resolved transferOffers (20), and minigameScores
  *   (last 7 active dates).
  */
 export function compactLeagueForStorage(league: LeagueState): LeagueState {
@@ -897,58 +899,69 @@ export function compactLeagueForStorage(league: LeagueState): LeagueState {
     if (m.status !== 'finished') return m;
 
     const isOldMatch =
-      m.season < currentSeason || (m.season === currentSeason && currentRound - m.round > 2);
+    m.season < currentSeason || (m.season === currentSeason && currentRound - m.round > 1);
 
     const prunedTimeline =
       m.timeline.length > 0
-          ? isOldMatch
-            ? m.timeline
-              .filter((ev) => ev.kind === 'goal' || ev.kind === 'penalty_goal')
-              .map((ev) => ({
-                minute: ev.minute,
-                kind: ev.kind,
-                team: ev.team,
-                playerId: ev.playerId,
-                playerName: ev.playerName,
-                assistPlayerId: ev.assistPlayerId,
-                assistPlayerName: ev.assistPlayerName,
-                isPenalty: ev.isPenalty,
-                homeScore: ev.homeScore,
-                awayScore: ev.awayScore,
-                ballZone: 0,
-                ballY: 0.5,
-                text: '',
-              }))
-            : m.timeline.filter((ev) => KEY_HISTORY_EVENT_KINDS.has(ev.kind))
-          : m.timeline;
+            ? isOldMatch
+              ? m.timeline
+                .filter((ev) => ev.kind === 'goal' || ev.kind === 'penalty_goal')
+                .map((ev) => ({
+                  minute: ev.minute,
+                  kind: ev.kind,
+                  team: ev.team,
+                  playerId: ev.playerId,
+                  playerName: ev.playerName,
+                  assistPlayerId: ev.assistPlayerId,
+                  assistPlayerName: ev.assistPlayerName,
+                  isPenalty: ev.isPenalty,
+                  homeScore: ev.homeScore,
+                  awayScore: ev.awayScore,
+                  ballZone: 0,
+                  ballY: 0.5,
+                  text: '',
+                }))
+          : m.timeline.filter((ev) => KEY_HISTORY_EVENT_KINDS.has(ev.kind))
+        : m.timeline;
 
-    return {
-      ...m,
-      timeline: prunedTimeline,
-      analytics: isOldMatch ? undefined : m.analytics,
-      economics: isOldMatch ? undefined : m.economics,
+  let compactedAnalytics = isOldMatch ? undefined : m.analytics;
+  if (!isOldMatch && m.analytics && m.analytics.playerRatings.length > 1) {
+    const mvpEntry = m.analytics.playerRatings.find(
+      (r) => r.playerId === m.analytics!.mvpPlayerId
+    );
+    compactedAnalytics = {
+      ...m.analytics,
+      playerRatings: mvpEntry ? [mvpEntry] : [],
     };
-  });
-
-  // Bound minigameScores to the most recent 7 distinct dates to avoid unbounded multi-season growth
-  const allScores = league.minigameScores ?? [];
-  const uniqueDates = Array.from(new Set(allScores.map((s) => s.date))).sort().slice(-7);
-  const allowedDates = new Set(uniqueDates);
-  const boundedMinigameScores = allScores.filter((s) => allowedDates.has(s.date));
-
-  // Keep all pending transfer offers + at most 20 most recent resolved offers
-  const allOffers = league.transferOffers ?? [];
-  const pendingOffers = allOffers.filter((o) => o.status === 'pending');
-  const resolvedOffers = allOffers.filter((o) => o.status !== 'pending').slice(0, 20);
+  }
 
   return {
-    ...league,
-    matches: compactedMatches,
-    feed: (league.feed ?? []).slice(0, 45),
-    transferHistory: (league.transferHistory ?? []).slice(0, 150),
-    transferOffers: [...pendingOffers, ...resolvedOffers],
-    minigameScores: boundedMinigameScores,
+    ...m,
+    timeline: prunedTimeline,
+    analytics: compactedAnalytics,
+    economics: isOldMatch ? undefined : m.economics,
   };
+});
+
+// Bound minigameScores to the most recent 7 distinct dates to avoid unbounded multi-season growth
+const allScores = league.minigameScores ?? [];
+const uniqueDates = Array.from(new Set(allScores.map((s) => s.date))).sort().slice(-7);
+const allowedDates = new Set(uniqueDates);
+const boundedMinigameScores = allScores.filter((s) => allowedDates.has(s.date));
+
+// Keep all pending transfer offers + at most 20 most recent resolved offers
+const allOffers = league.transferOffers ?? [];
+const pendingOffers = allOffers.filter((o) => o.status === 'pending');
+const resolvedOffers = allOffers.filter((o) => o.status !== 'pending').slice(0, 20);
+
+return {
+  ...league,
+  matches: compactedMatches,
+  feed: (league.feed ?? []).slice(0, 45),
+  transferHistory: (league.transferHistory ?? []).slice(0, 100),
+  transferOffers: [...pendingOffers, ...resolvedOffers],
+  minigameScores: boundedMinigameScores,
+};
 }
 
 /**

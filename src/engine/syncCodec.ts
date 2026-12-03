@@ -1,19 +1,219 @@
-import type { LeagueState } from '../types/game';
-import { compactLeagueForStorage, migrateLeagueState } from './calculations';
+import type { LeagueState, MatchEvent, MatchRecord, Player, Position } from '../types/game';
+import {
+  calculateMarketValue,
+  calculatePlayerTier,
+  calculateSeasonSalary,
+  compactLeagueForStorage,
+  migrateLeagueState,
+} from './calculations';
 
 export interface PackedStateSnapshotV2 {
-  v: 2;
+  v: 2 | 3;
   stateVersion: number;
   json: string;
 }
 
 export type MutationConflictMode = 'merge_retry' | 'strict_conflict';
 
+// Compact tuple formats used inside v3 JSON payloads to minimize Firestore Enterprise Write Units (1 unit / KiB)
+type CompactPlayerTuple =
+  | [
+      string, // 0: id
+      string, // 1: ownerClubId ('' => null)
+      string, // 2: name
+      Position, // 3: position
+      string, // 4: avatarSeed
+      number, // 5: gk
+      number, // 6: def
+      number, // 7: pas
+      number, // 8: dri
+      number, // 9: atk
+      number, // 10: ovr
+      number, // 11: stamina
+    ]
+  | [
+      string,
+      string,
+      string,
+      Position,
+      string,
+      number,
+      number,
+      number,
+      number,
+      number,
+      number,
+      number,
+      0 | 1, // 12: isForSale
+      number | null, // 13: cpuOfferAmount
+    ];
+
+type CompactGoalTuple =
+  | [number, 0 | 1, 0 | 1, string, string] // minute, isPenalty, isAway, playerId, playerName
+  | [number, 0 | 1, 0 | 1, string, string, string]; // + assistPlayerName
+
+type CompactMatchEntry =
+  | ['s', string, number, number, string, string, number] // scheduled match
+  | [
+      'f',
+      string,
+      number,
+      number,
+      string,
+      string,
+      number,
+      number,
+      number,
+      CompactGoalTuple[],
+    ] // old finished match (goals + score; analytics reconstructed on demand)
+  | ['o', MatchRecord]; // live or recent finished match (full timeline/analytics/economics)
+
+interface CompactLeagueWireV3 extends Omit<LeagueState, 'players' | 'matches'> {
+  _p: CompactPlayerTuple[];
+  _m: CompactMatchEntry[];
+}
+
+function encodePlayer(p: Player): CompactPlayerTuple {
+  const base: CompactPlayerTuple = [
+    p.id,
+    p.ownerClubId ?? '',
+    p.name,
+    p.position,
+    p.avatarSeed,
+    p.stats.gk,
+    p.stats.def,
+    p.stats.pas,
+    p.stats.dri,
+    p.stats.atk,
+    p.ovr,
+    p.stamina,
+  ];
+  if (p.isForSale || p.cpuOfferAmount !== null) {
+    return [...base, p.isForSale ? 1 : 0, p.cpuOfferAmount ?? null];
+  }
+  return base;
+}
+
+function decodePlayer(t: CompactPlayerTuple): Player {
+  const ovr = t[10];
+  return {
+    id: t[0],
+    ownerClubId: t[1] || null,
+    name: t[2],
+    position: t[3],
+    avatarSeed: t[4],
+    stats: {
+      gk: t[5],
+      def: t[6],
+      pas: t[7],
+      dri: t[8],
+      atk: t[9],
+    },
+    ovr,
+    tier: calculatePlayerTier(ovr),
+    marketValue: calculateMarketValue(ovr),
+    seasonSalary: calculateSeasonSalary(ovr),
+    stamina: t[11],
+    isForSale: t.length > 12 ? t[12] === 1 : false,
+    cpuOfferAmount: t.length > 13 && typeof t[13] === 'number' ? t[13] : null,
+  };
+}
+
+function encodeMatch(m: MatchRecord): CompactMatchEntry {
+  if (m.status === 'scheduled' && m.timeline.length === 0 && !m.analytics && !m.economics) {
+    return ['s', m.id, m.season, m.round, m.homeClubId, m.awayClubId, m.scheduledAt];
+  }
+  if (m.status === 'finished' && !m.analytics && !m.economics) {
+    const goals: CompactGoalTuple[] = m.timeline
+      .filter((ev) => ev.kind === 'goal' || ev.kind === 'penalty_goal')
+      .map((ev) => {
+        const isPen: 0 | 1 = ev.kind === 'penalty_goal' || ev.isPenalty ? 1 : 0;
+        const isAway: 0 | 1 = ev.team === 'away' ? 1 : 0;
+        const pId = ev.playerId ?? '';
+        const pName = ev.playerName ?? '';
+        if (ev.assistPlayerName) {
+          return [ev.minute, isPen, isAway, pId, pName, ev.assistPlayerName];
+        }
+        return [ev.minute, isPen, isAway, pId, pName];
+      });
+    return [
+      'f',
+      m.id,
+      m.season,
+      m.round,
+      m.homeClubId,
+      m.awayClubId,
+      m.scheduledAt,
+      m.homeScore,
+      m.awayScore,
+      goals,
+    ];
+  }
+  return ['o', m];
+}
+
+function decodeMatch(entry: CompactMatchEntry): MatchRecord {
+  if (entry[0] === 's') {
+    return {
+      id: entry[1],
+      season: entry[2],
+      round: entry[3],
+      homeClubId: entry[4],
+      awayClubId: entry[5],
+      scheduledAt: entry[6],
+      status: 'scheduled',
+      homeScore: 0,
+      awayScore: 0,
+      timeline: [],
+    };
+  }
+  if (entry[0] === 'f') {
+    let runningHome = 0;
+    let runningAway = 0;
+    const timeline: MatchEvent[] = entry[9].map((g) => {
+      const isPen = g[1] === 1;
+      const team: 'home' | 'away' = g[2] === 1 ? 'away' : 'home';
+      if (team === 'home') runningHome += 1;
+      else runningAway += 1;
+      const ev: MatchEvent = {
+        minute: g[0],
+        kind: isPen ? 'penalty_goal' : 'goal',
+        team,
+        ballZone: 0,
+        ballY: 0.5,
+        playerId: g[3] || undefined,
+        playerName: g[4] || undefined,
+        isPenalty: isPen || undefined,
+        text: '',
+        homeScore: runningHome,
+        awayScore: runningAway,
+      };
+      if (g.length > 5 && g[5]) {
+        ev.assistPlayerName = g[5];
+      }
+      return ev;
+    });
+    return {
+      id: entry[1],
+      season: entry[2],
+      round: entry[3],
+      homeClubId: entry[4],
+      awayClubId: entry[5],
+      scheduledAt: entry[6],
+      status: 'finished',
+      homeScore: entry[7],
+      awayScore: entry[8],
+      timeline,
+    };
+  }
+  return entry[1];
+}
+
 /**
- * Packs a LeagueState into a compact v2 Firestore map ({ v: 2, stateVersion, json }).
- * Keeping the JSON inside a single string field reduces Firestore index entries from
- * 40,000+ (hard limit hit at Round 3) down to just 6 index entries total while remaining
- * a valid `map` under firestore.rules.
+ * Packs a LeagueState into a compact v3 Firestore map ({ v: 3, stateVersion, json }).
+ * - Keeps the JSON inside a single string field -> only 6 Firestore index entries total.
+ * - Encodes players and scheduled/old-finished matches as compact tuples without derived fields,
+ *   reducing a 10-team league payload below 60 KiB (< 80 KiB target) and a 20x38 league below 180 KiB.
  */
 export function packStateSnapshot(league: LeagueState): PackedStateSnapshotV2 {
   const compacted = compactLeagueForStorage(league);
@@ -21,11 +221,17 @@ export function packStateSnapshot(league: LeagueState): PackedStateSnapshotV2 {
     typeof compacted.stateVersion === 'number' && compacted.stateVersion >= 1
       ? Math.floor(compacted.stateVersion)
       : 1;
-  const normalized: LeagueState = { ...compacted, stateVersion };
-  return {
-    v: 2,
+  const { players, matches, ...rest } = compacted;
+  const wire: CompactLeagueWireV3 = {
+    ...rest,
     stateVersion,
-    json: JSON.stringify(normalized),
+    _p: players.map(encodePlayer),
+    _m: matches.map(encodeMatch),
+  };
+  return {
+    v: 3,
+    stateVersion,
+    json: JSON.stringify(wire),
   };
 }
 
@@ -46,12 +252,34 @@ export function extractStateVersion(raw: unknown): number {
 }
 
 /**
- * Retrocompatibly unpacks either a v2 compact envelope ({ v: 2, stateVersion, json })
- * or a legacy raw LeagueState map already saved in Firestore.
+ * Retrocompatibly unpacks v3 (compact tuple JSON), v2 (plain JSON envelope),
+ * or legacy raw v1 LeagueState maps already saved in Firestore.
  */
 export function unpackStateSnapshot(raw: unknown): LeagueState | null {
   if (!raw || typeof raw !== 'object') return null;
   const rec = raw as Record<string, unknown>;
+
+  if (rec.v === 3 && typeof rec.json === 'string') {
+    try {
+      const wire = JSON.parse(rec.json) as CompactLeagueWireV3;
+      const { _p, _m, ...rest } = wire;
+      const inflated: LeagueState = {
+        ...rest,
+        players: Array.isArray(_p) ? _p.map(decodePlayer) : [],
+        matches: Array.isArray(_m) ? _m.map(decodeMatch) : [],
+      };
+      const migrated = migrateLeagueState(inflated);
+      const version = extractStateVersion(rec);
+      return {
+        ...migrated,
+        stateVersion: Math.max(migrated.stateVersion, version),
+      };
+    } catch (err) {
+      console.error('Error unpacking v3 stateSnapshot JSON:', err);
+      return null;
+    }
+  }
+
   if (rec.v === 2 && typeof rec.json === 'string') {
     try {
       const parsed = JSON.parse(rec.json) as LeagueState;
@@ -66,6 +294,12 @@ export function unpackStateSnapshot(raw: unknown): LeagueState | null {
       return null;
     }
   }
+
+  if (typeof rec.v === 'number') {
+    // Unknown future envelope version
+    return null;
+  }
+
   return migrateLeagueState(raw as LeagueState);
 }
 
@@ -99,4 +333,108 @@ export function resolveOptimisticVersionUpdate(
       stateVersion: serverVersion + 1,
     },
   };
+}
+
+export class WriteCircuitBreakerError extends Error {
+  readonly writesLast10s: number;
+  readonly writesLast60s: number;
+  readonly reason: string;
+
+  constructor(reason: string, writesLast10s: number, writesLast60s: number) {
+    super(
+      `Protección anti-cuota activada: demasiadas escrituras (${writesLast10s} en 10s) al ejecutar "${reason}".`
+    );
+    this.name = 'WriteCircuitBreakerError';
+    this.reason = reason;
+    this.writesLast10s = writesLast10s;
+    this.writesLast60s = writesLast60s;
+  }
+}
+
+/**
+ * In-memory client-side write rate circuit breaker:
+ * - Tracks Firestore write bursts in a rolling 10s window and 60s window.
+ * - Blocks immediately if more than `maxPerWindow` writes (default 10) are attempted within
+ *   `windowMs` (default 10,000 ms), preventing any future bug from exhausting daily write quota.
+ */
+export class WriteRateCircuitBreaker {
+  private timestamps: number[] = [];
+  private readonly maxPerWindow: number;
+  private readonly windowMs: number;
+  private readonly minuteMs: number;
+
+  constructor(maxPerWindow = 10, windowMs = 10_000, minuteMs = 60_000) {
+    this.maxPerWindow = maxPerWindow;
+    this.windowMs = windowMs;
+    this.minuteMs = minuteMs;
+  }
+
+  recordOrThrow(
+    reason: string,
+    nowMs = Date.now(),
+    debugLog?: (info: { reason: string; writesLast10s: number; writesLast60s: number }) => void
+  ): { writesLast10s: number; writesLast60s: number } {
+    this.timestamps = this.timestamps.filter((t) => nowMs - t < this.minuteMs);
+    const writesLast10s = this.timestamps.filter((t) => nowMs - t < this.windowMs).length;
+    const writesLast60s = this.timestamps.length;
+
+    if (writesLast10s >= this.maxPerWindow) {
+      throw new WriteCircuitBreakerError(reason, writesLast10s + 1, writesLast60s + 1);
+    }
+
+    this.timestamps.push(nowMs);
+    const snapshot = {
+      reason,
+      writesLast10s: writesLast10s + 1,
+      writesLast60s: writesLast60s + 1,
+    };
+    debugLog?.(snapshot);
+    return {
+      writesLast10s: snapshot.writesLast10s,
+      writesLast60s: snapshot.writesLast60s,
+    };
+  }
+
+  getStats(nowMs = Date.now()): { writesLast10s: number; writesLast60s: number } {
+    this.timestamps = this.timestamps.filter((t) => nowMs - t < this.minuteMs);
+    return {
+      writesLast10s: this.timestamps.filter((t) => nowMs - t < this.windowMs).length,
+      writesLast60s: this.timestamps.length,
+    };
+  }
+
+  reset(): void {
+    this.timestamps = [];
+  }
+}
+
+/**
+ * Identifies fatal/non-retryable Firestore error codes (quota, permissions, auth, network)
+ * that must NEVER be retried automatically.
+ */
+export function isNonRetryableFirestoreError(error: unknown): boolean {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code ?? '').toLowerCase()
+      : '';
+  const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+
+  if (
+    code.includes('resource-exhausted') ||
+    code.includes('permission-denied') ||
+    code.includes('unauthenticated') ||
+    code.includes('unavailable') ||
+    code.includes('invalid-argument') ||
+    code.includes('failed-precondition')
+  ) {
+    return true;
+  }
+
+  return (
+    msg.includes('quota') ||
+    msg.includes('resource-exhausted') ||
+    msg.includes('permission') ||
+    msg.includes('network') ||
+    msg.includes('offline')
+  );
 }

@@ -99,7 +99,10 @@ interface MutateOptions {
   conflictMode?: MutationConflictMode;
   requireAdmin?: boolean;
   actionKey?: string;
+  actionName?: string;
 }
+
+const FOCUS_RESYNC_COOLDOWN_MS = 120_000; // 2 minutes minimum cooldown while onSnapshot is healthy
 
 export default function App() {
   const { isDark, toggleTheme } = useTheme();
@@ -109,10 +112,12 @@ export default function App() {
   const [authError, setAuthError] = useState<string | null>(null);
 
   const [leagues, setLeagues] = useState<LeagueState[]>([]);
+  const [cloudLeaguesLoaded, setCloudLeaguesLoaded] = useState(false);
   const [activeLeagueId, setActiveLeagueId] = useState<string>('');
   const [activeTab, setActiveTab] = useState<TabId>('dashboard');
 
   const [showLeagueModal, setShowLeagueModal] = useState(false);
+  const [leagueModalInitialMode, setLeagueModalInitialMode] = useState<'manage' | 'create' | 'join'>('manage');
   const [activeMinigame, setActiveMinigame] = useState<MinigameType | null>(null);
   const [activeMatchId, setActiveMatchId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(Date.now());
@@ -123,6 +128,7 @@ export default function App() {
   const confirmedLeaguesRef = useRef<Map<string, LeagueState>>(new Map());
   const busyActionRef = useRef<string | null>(null);
   const lastSyncCheckRef = useRef<number>(0);
+  const listenerDisconnectedRef = useRef<boolean>(false);
 
   const showToast = useCallback((kind: 'error' | 'info', message: string) => {
     setSyncToast({ id: Date.now(), kind, message });
@@ -194,58 +200,32 @@ export default function App() {
     return () => unsub();
   }, []);
 
-  const userNameRef = useRef('Mánager');
-  if (user?.username) {
-    userNameRef.current = user.username;
-  }
-  const bootstrappedUidRef = useRef<string | null>(null);
-
   // Subscribe to cloud leagues when logged into Google (Firestore is the ONLY source of truth)
+  // Strict zero-auto-write rule: never trigger Firestore writes from onSnapshot callbacks.
   useEffect(() => {
     if (!user?.uid || user.isDemo) return;
     const uid = user.uid;
+    setCloudLeaguesLoaded(false);
+    listenerDisconnectedRef.current = false;
+
     const unsub = subscribeUserCloudLeagues(
       uid,
       (cloudList) => {
-        if (cloudList.length === 0) {
-          // Guard: bootstrap at most ONCE per signed-in user to prevent any rollback loop
-          if (bootstrappedUidRef.current === uid) return;
-          bootstrappedUidRef.current = uid;
-
-          const cleanManager =
-            userNameRef.current.trim().length >= 2
-              ? userNameRef.current.trim().slice(0, 30)
-              : 'Mánager';
-          const starter = createNewLeagueLobby({
-            leagueName: `Liga de ${cleanManager}`.slice(0, 56),
-            maxTeams: 10,
-            matchesPerDay: 1,
-            matchHours: ['20:00'],
-            marketSize: 20,
-            adminId: uid,
-            managerName: cleanManager,
-            clubName: `FC ${cleanManager}`.slice(0, 36),
-            primaryColor: '#15803D',
-            secondaryColor: '#FDE047',
-          });
-          confirmedLeaguesRef.current.set(starter.id, starter);
-          setLeagues([starter]);
-          setActiveLeagueId(starter.id);
-          void createCloudLeague(starter).catch((err) => {
-            console.error('Error creating starter cloud league:', err);
-            showToast('error', 'No se pudo inicializar tu liga en la nube. Recarga la página.');
-          });
-        } else {
-          for (const lg of cloudList) {
-            confirmedLeaguesRef.current.set(lg.id, lg);
-          }
-          setLeagues(cloudList);
-          setActiveLeagueId((prev) =>
-            cloudList.some((l) => l.id === prev) ? prev : cloudList[0].id
-          );
+        listenerDisconnectedRef.current = false;
+        setCloudLeaguesLoaded(true);
+        for (const lg of cloudList) {
+          confirmedLeaguesRef.current.set(lg.id, lg);
         }
+        setLeagues(cloudList);
+        setActiveLeagueId((prev) => {
+          if (cloudList.length === 0) return '';
+          return cloudList.some((l) => l.id === prev) ? prev : cloudList[0].id;
+        });
       },
-      (msg) => showToast('info', msg)
+      (msg) => showToast('info', msg),
+      () => {
+        listenerDisconnectedRef.current = true;
+      }
     );
     return () => unsub();
   }, [user?.uid, user?.isDemo, showToast]);
@@ -267,13 +247,16 @@ export default function App() {
     activeLeague && user && (user.isDemo || activeLeague.adminId === user.uid)
   );
 
-  // Re-sync on focus / visibilitychange / network reconnect only (no periodic polling while onSnapshot is active)
+  // Re-sync ONLY on disconnect/online or after >= 2 min cooldown on focus/visibilitychange (no polling)
   const syncActiveLeagueFromServer = useCallback(async (force = false) => {
     if (!user || user.isDemo) return;
     const lg = activeLeagueRef.current;
     if (!lg) return;
     const now = Date.now();
-    if (!force && now - lastSyncCheckRef.current < 5_000) return;
+    const listenerWasDisconnected = listenerDisconnectedRef.current;
+    if (!force && !listenerWasDisconnected && now - lastSyncCheckRef.current < FOCUS_RESYNC_COOLDOWN_MS) {
+      return;
+    }
     lastSyncCheckRef.current = now;
 
     const pendingCount = lg.clubs.filter((c) => c.status === 'pending').length;
@@ -341,8 +324,9 @@ export default function App() {
     if (user && !user.isDemo) {
       await signOut(auth).catch(() => {});
     }
-    bootstrappedUidRef.current = null;
     confirmedLeaguesRef.current.clear();
+    listenerDisconnectedRef.current = false;
+    setCloudLeaguesLoaded(false);
     setUser(null);
     setLeagues([]);
     setActiveLeagueId('');
@@ -380,6 +364,7 @@ export default function App() {
       const conflictMode: MutationConflictMode = options?.conflictMode ?? 'merge_retry';
       const requireAdmin = options?.requireAdmin ?? false;
       const actionKey = options?.actionKey;
+      const actionName = options?.actionName ?? actionKey ?? 'mutate_league';
 
       if (user.isDemo) {
         const next = compactLeagueForStorage(updater(currentLeague));
@@ -430,6 +415,7 @@ export default function App() {
           knownLocalClubs: currentLeague.clubs,
           conflictMode,
           requireAdmin,
+          actionName,
           updater,
         });
 
@@ -512,6 +498,7 @@ export default function App() {
       confirmedLeaguesRef.current.set(created.id, created);
       setLeagues((prev) => [created, ...prev.filter((l) => l.id !== created.id)]);
       setActiveLeagueId(created.id);
+      setShowLeagueModal(false);
     } catch (err) {
       console.error('Error creating cloud league:', err);
       showToast('error', 'No se pudo crear la liga en Firestore. Inténtalo de nuevo.');
@@ -677,7 +664,7 @@ export default function App() {
   }
 
   // Landing / Auth screen
-  if (!user || !activeLeague || !myClub) {
+  if (!user) {
     return (
       <AuthLanding
         onGoogleLogin={handleGoogleLogin}
@@ -685,6 +672,114 @@ export default function App() {
         authLoading={authLoading}
         authError={authError}
       />
+    );
+  }
+
+  // Waiting for first cloud snapshot after Google sign-in
+  if (!user.isDemo && !cloudLeaguesLoaded && leagues.length === 0) {
+    return (
+      <div className="min-h-screen bg-[#0D1A14] flex items-center justify-center text-[#9BB0A4] text-sm">
+        Cargando tus ligas desde Firestore...
+      </div>
+    );
+  }
+
+  // Signed-in Google user with no approved leagues yet (zero automatic writes!)
+  if (!activeLeague || !myClub) {
+    return (
+      <div className="min-h-screen bg-[var(--bg-app)] text-[var(--text-primary)] flex flex-col">
+        <header className="sticky top-0 z-30 bg-[var(--bg-card)] border-b border-[var(--border-subtle)]">
+          <div className="max-w-4xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between">
+            <span className="font-display text-2xl font-extrabold tracking-wide text-[var(--text-primary)]">
+              GolClub
+            </span>
+            <button
+              type="button"
+              onClick={() => void handleSignOut()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+            >
+              <LogOut className="w-4 h-4" />
+              Salir
+            </button>
+          </div>
+        </header>
+
+        <main className="flex-1 flex items-center justify-center p-4">
+          <div className="w-full max-w-lg bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-2xl p-6 sm:p-8 text-center space-y-5 shadow-xl">
+            <div className="w-12 h-12 mx-auto rounded-xl bg-[var(--accent-primary)]/15 border border-[var(--accent-primary)]/40 flex items-center justify-center text-[var(--accent-bright)]">
+              <Trophy className="w-6 h-6" />
+            </div>
+            <div className="space-y-1.5">
+              <h1 className="font-display text-2xl sm:text-3xl font-bold text-[var(--text-primary)]">
+                Bienvenido, {user.username}
+              </h1>
+              <p className="text-sm text-[var(--text-secondary)]">
+                Todavía no estás en ninguna liga activa. Crea una liga privada para tus amigos o
+                únete con un código de invitación.
+              </p>
+            </div>
+            <div className="flex flex-col sm:flex-row gap-3 justify-center pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setLeagueModalInitialMode('create');
+                  setShowLeagueModal(true);
+                }}
+                className="px-5 py-2.5 bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white text-sm font-semibold rounded-xl transition-colors cursor-pointer"
+              >
+                Crear Nueva Liga
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setLeagueModalInitialMode('join');
+                  setShowLeagueModal(true);
+                }}
+                className="px-5 py-2.5 bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--text-primary)] text-sm font-semibold rounded-xl transition-colors cursor-pointer"
+              >
+                Unirse con Código
+              </button>
+            </div>
+          </div>
+        </main>
+
+        {showLeagueModal && (
+          <LeagueModal
+            user={user}
+            leagues={leagues}
+            activeLeague={null}
+            initialMode={leagueModalInitialMode}
+            onSelectLeague={(id) => setActiveLeagueId(id)}
+            onCreateLeague={(params) => void handleCreateLeague(params)}
+            onJoinByCode={handleJoinByCode}
+            onApproveMember={() => {}}
+            onRemoveMember={() => {}}
+            onStartSeason={() => {}}
+            onClose={() => setShowLeagueModal(false)}
+          />
+        )}
+
+        {syncToast && (
+          <div
+            role="alert"
+            className={`fixed right-4 bottom-5 z-50 max-w-md w-[calc(100%-2rem)] px-4 py-3 rounded-xl border shadow-2xl flex items-start gap-3 text-xs sm:text-sm ${
+              syncToast.kind === 'error'
+                ? 'bg-[#7F1D1D]/95 border-[#EF4444] text-[#FEE2E2]'
+                : 'bg-[#10261B]/95 border-[#3E8E52] text-[#E6F4EC]'
+            }`}
+          >
+            <span className="flex-1 leading-snug">{syncToast.message}</span>
+            <button
+              type="button"
+              onClick={() => setSyncToast(null)}
+              aria-label="Cerrar notificación"
+              className="p-0.5 rounded hover:bg-white/10 shrink-0 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+      </div>
     );
   }
 
@@ -757,7 +852,10 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => setShowLeagueModal(true)}
+              onClick={() => {
+                setLeagueModalInitialMode('manage');
+                setShowLeagueModal(true);
+              }}
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Trophy className="w-3.5 h-3.5" />
@@ -859,16 +957,19 @@ export default function App() {
             onUpgradeStadium={() =>
               void mutateActiveLeague((lg) => upgradeClubStadium(lg, myClub.id), {
                 conflictMode: 'merge_retry',
+                actionName: 'upgrade_stadium',
               })
             }
             onChangeTicketPrice={(lvl: TicketPriceLevel) =>
               void mutateActiveLeague((lg) => setClubTicketPrice(lg, myClub.id, lvl), {
                 conflictMode: 'merge_retry',
+                actionName: 'set_ticket_price',
               })
             }
             onSignSponsor={(spId: string) =>
               void mutateActiveLeague((lg) => signClubSponsor(lg, myClub.id, spId), {
                 conflictMode: 'merge_retry',
+                actionName: 'sign_sponsor',
               })
             }
           />
@@ -878,21 +979,27 @@ export default function App() {
           <SquadTab
             league={activeLeague}
             myClub={myClub}
+            busyAction={busyAction}
             onUpdateTactics={(
               formation: FormationId,
               mentality: Mentality,
               starterIds: string[],
               benchIds: string[]
             ) =>
-              void mutateActiveLeague(
+              mutateActiveLeague(
                 (lg) =>
                   updateClubTactics(lg, myClub.id, formation, mentality, starterIds, benchIds),
-                { conflictMode: 'merge_retry' }
+                {
+                  conflictMode: 'merge_retry',
+                  actionKey: 'save_lineup',
+                  actionName: 'save_lineup',
+                }
               )
             }
             onToggleForSale={(playerId: string) =>
               void mutateActiveLeague((lg) => togglePlayerForSale(lg, myClub.id, playerId), {
                 conflictMode: 'merge_retry',
+                actionName: 'toggle_for_sale',
               })
             }
           />
@@ -911,6 +1018,7 @@ export default function App() {
                 conflictMode: 'strict_conflict',
                 requireAdmin: true,
                 actionKey: 'resolve_training',
+                actionName: 'resolve_training',
               })
             }
           />
@@ -926,11 +1034,13 @@ export default function App() {
             onPlaceBid={(playerId, amount) =>
               void mutateActiveLeague((lg) => placeBlindMarketBid(lg, myClub.id, playerId, amount), {
                 conflictMode: 'merge_retry',
+                actionName: 'place_bid',
               })
             }
             onCancelBid={(bidId) =>
               void mutateActiveLeague((lg) => cancelMarketBid(lg, bidId, myClub.id), {
                 conflictMode: 'merge_retry',
+                actionName: 'cancel_bid',
               })
             }
             onResolveMarket={async () =>
@@ -938,27 +1048,31 @@ export default function App() {
                 conflictMode: 'strict_conflict',
                 requireAdmin: true,
                 actionKey: 'resolve_market',
+                actionName: 'resolve_market',
               })
             }
             onToggleForSale={(playerId) =>
               void mutateActiveLeague((lg) => togglePlayerForSale(lg, myClub.id, playerId), {
                 conflictMode: 'merge_retry',
+                actionName: 'toggle_for_sale',
               })
             }
             onRespondCpuOffer={(playerId, accept) =>
               void mutateActiveLeague((lg) => respondCpuOffer(lg, myClub.id, playerId, accept), {
                 conflictMode: 'merge_retry',
+                actionName: 'respond_cpu_offer',
               })
             }
             onSendDirectOffer={(toClubId, playerId, amount) =>
               void mutateActiveLeague(
                 (lg) => sendDirectTransferOffer(lg, myClub.id, toClubId, playerId, amount),
-                { conflictMode: 'merge_retry' }
+                { conflictMode: 'merge_retry', actionName: 'send_direct_offer' }
               )
             }
             onRespondDirectOffer={(offerId, accept) =>
               void mutateActiveLeague((lg) => respondDirectTransferOffer(lg, offerId, accept), {
                 conflictMode: 'merge_retry',
+                actionName: 'respond_direct_offer',
               })
             }
           />
@@ -1023,6 +1137,7 @@ export default function App() {
           user={user}
           leagues={leagues}
           activeLeague={activeLeague}
+          initialMode={leagueModalInitialMode}
           onSelectLeague={(id) => {
             setActiveLeagueId(id);
             if (!user.isDemo) {
@@ -1095,7 +1210,7 @@ export default function App() {
           onComplete={(score) =>
             void mutateActiveLeague(
               (lg) => recordMinigameAttempt(lg, myClub.id, activeMinigame, score),
-              { conflictMode: 'merge_retry' }
+              { conflictMode: 'merge_retry', actionName: `minigame_${activeMinigame}` }
             )
           }
           onClose={() => setActiveMinigame(null)}

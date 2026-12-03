@@ -59,9 +59,12 @@ import {
 } from './matchSimulator';
 import {
   extractStateVersion,
+  isNonRetryableFirestoreError,
   packStateSnapshot,
   resolveOptimisticVersionUpdate,
   unpackStateSnapshot,
+  WriteCircuitBreakerError,
+  WriteRateCircuitBreaker,
 } from './syncCodec';
 import type { LeagueState, Position } from '../types/game';
 
@@ -510,7 +513,7 @@ test('Accumulated bid locking, Bot AI market bidding, transferHistory logging, o
   assert.equal(rr.length, 12);
 });
 
-test('Full 18-round season compaction & v2 snapshot packing keeps payload compact (< 300KB) and Firestore index entries at 6', () => {
+test('Full 18-round season compaction & v3 snapshot packing keeps 10-team payload < 80 KiB and Firestore index entries at 6', () => {
   let league = createDemoLeagueState('u_sync', 'Rubén', 'full_season_pack');
 
   // Simulate all 18 rounds (90 matches)
@@ -520,26 +523,36 @@ test('Full 18-round season compaction & v2 snapshot packing keeps payload compac
   }
 
   const packed = packStateSnapshot(league);
-  assert.equal(packed.v, 2);
+  assert.equal(packed.v, 3);
   assert.equal(Object.keys(packed).length, 3); // v, stateVersion, json => only 6 Firestore index entries!
   const packedBytes = Buffer.byteLength(packed.json, 'utf8');
   assert.ok(
-    packedBytes < 300_000,
-    `Expected compacted 18-round league under 300KB, got ${packedBytes} bytes`
+    packedBytes < 81_920,
+    `Expected compacted 18-round 10-team league under 80 KiB (81920 bytes), got ${packedBytes} bytes`
   );
 
-  // Round-trip unpack preserves all scores, standings, champions and stateVersion
+  // Round-trip unpack preserves all players, scores, standings, champions and stateVersion
   const unpacked = unpackStateSnapshot(packed)!;
   assert.ok(unpacked);
   assert.equal(unpacked.stateVersion, packed.stateVersion);
   assert.equal(unpacked.status, 'offseason');
   assert.equal(unpacked.champions.length, 1);
+  assert.equal(unpacked.players.length, league.players.length);
   assert.equal(unpacked.matches.filter((m) => m.status === 'finished').length, 90);
-  // Old matches retain key goal/card events without possession filler
+  // Spot-check player fidelity after tuple decode
+  const sampleOrig = league.players[0];
+  const sampleUnpacked = unpacked.players.find((p) => p.id === sampleOrig.id)!;
+  assert.equal(sampleUnpacked.name, sampleOrig.name);
+  assert.equal(sampleUnpacked.ovr, sampleOrig.ovr);
+  assert.equal(sampleUnpacked.marketValue, sampleOrig.marketValue);
+  assert.equal(sampleUnpacked.seasonSalary, sampleOrig.seasonSalary);
+  // Old matches retain compact goal events without possession filler
   const round1Match = unpacked.matches.find((m) => m.round === 1)!;
   assert.ok(round1Match.timeline.every((ev) => ev.kind !== 'possession'));
 
-  // Retrocompatible unpack of legacy raw LeagueState map (without v2 envelope)
+  // Retrocompatible unpack of v2 JSON envelope AND legacy v1 raw LeagueState map
+  const v2Envelope = { v: 2, stateVersion: packed.stateVersion, json: JSON.stringify(league) };
+  assert.equal(unpackStateSnapshot(v2Envelope)!.id, league.id);
   const legacyRaw = { ...league };
   const unpackedLegacy = unpackStateSnapshot(legacyRaw)!;
   assert.equal(unpackedLegacy.id, league.id);
@@ -636,18 +649,18 @@ test('Stress test: 20-team × 38-round season (380 matches) + market rotations +
   const bytesSeason1End = Buffer.byteLength(packedSeason1End.json, 'utf8');
   const FIRESTORE_1_MIB = 1_048_576;
 
-  assert.equal(packedSeason1End.v, 2);
+  assert.equal(packedSeason1End.v, 3);
   assert.equal(Object.keys(packedSeason1End).length, 3);
   assert.ok(
-    bytesSeason1End < 650_000,
-    `20-team × 38-round league (${bytesSeason1End} bytes) must stay well under Firestore 1 MiB (${FIRESTORE_1_MIB} bytes)`
+    bytesSeason1End < 220_000,
+    `20-team × 38-round league (${bytesSeason1End} bytes) must stay compact (< 220KB, limit ${FIRESTORE_1_MIB} bytes)`
   );
 
   const unpackedS1 = unpackStateSnapshot(packedSeason1End)!;
   assert.equal(unpackedS1.matches.filter((m) => m.status === 'finished').length, 380);
   assert.ok(unpackedS1.feed.length <= 45, `Feed must be bounded (got ${unpackedS1.feed.length})`);
   assert.ok(
-    unpackedS1.transferHistory.length <= 150,
+    unpackedS1.transferHistory.length <= 100,
     `transferHistory must be bounded (got ${unpackedS1.transferHistory.length})`
   );
   const distinctScoreDates = new Set(unpackedS1.minigameScores.map((s) => s.date));
@@ -668,7 +681,37 @@ test('Stress test: 20-team × 38-round season (380 matches) + market rotations +
   const packedS2 = packStateSnapshot(season2);
   const bytesS2 = Buffer.byteLength(packedS2.json, 'utf8');
   assert.ok(
-    bytesS2 < 650_000,
-    `Season 2 (20-team league) must remain bounded under 650KB, got ${bytesS2} bytes`
+    bytesS2 < 220_000,
+    `Season 2 (20-team league) must remain bounded under 220KB, got ${bytesS2} bytes`
   );
+});
+
+test('Client WriteRateCircuitBreaker blocks bursts > 10 writes / 10s and classifies non-retryable Firestore errors', () => {
+  const breaker = new WriteRateCircuitBreaker(10, 10_000, 60_000);
+  const traced: string[] = [];
+  const t0 = 1_700_000_000_000;
+
+  for (let i = 1; i <= 10; i++) {
+    const res = breaker.recordOrThrow(`action_${i}`, t0 + i * 500, (info) =>
+      traced.push(`${info.reason}:${info.writesLast10s}`)
+    );
+    assert.equal(res.writesLast10s, i);
+  }
+  assert.equal(traced.length, 10);
+
+  // 11th write inside the same 10-second window MUST trip the circuit breaker
+  assert.throws(
+    () => breaker.recordOrThrow('runaway_loop', t0 + 6_000),
+    (err: unknown) => err instanceof WriteCircuitBreakerError && err.reason === 'runaway_loop'
+  );
+
+  // After the 10-second sliding window passes, normal writes resume cleanly
+  const afterWindow = breaker.recordOrThrow('normal_after_cooldown', t0 + 11_000);
+  assert.ok(afterWindow.writesLast10s <= 10);
+
+  // Fatal/non-retryable error detection
+  assert.equal(isNonRetryableFirestoreError({ code: 'resource-exhausted', message: 'Quota exceeded' }), true);
+  assert.equal(isNonRetryableFirestoreError({ code: 'permission-denied', message: 'Missing permissions' }), true);
+  assert.equal(isNonRetryableFirestoreError(new Error('Free daily write units per project quota exceeded')), true);
+  assert.equal(isNonRetryableFirestoreError({ code: 'aborted', message: 'Transaction contention' }), false);
 });
