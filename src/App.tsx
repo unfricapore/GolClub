@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
 import {
   Building2,
@@ -53,6 +53,7 @@ import {
 } from './engine/leagueActions';
 import { auth, googleProvider } from './services/firebase';
 import {
+  cleanupPendingMemberDoc,
   createCloudLeague,
   loadDemoLeagues,
   lookupAndJoinCloudLeague,
@@ -154,18 +155,42 @@ export default function App() {
     return () => unsub();
   }, []);
 
-  // Subscribe to cloud leagues when logged into Google
+  const userNameRef = useRef('Mánager');
+  if (user?.username) {
+    userNameRef.current = user.username;
+  }
+  const bootstrappedUidRef = useRef<string | null>(null);
+
+  // Subscribe to cloud leagues when logged into Google (keyed strictly by uid + isDemo)
   useEffect(() => {
-    if (!user || user.isDemo) return;
-    const unsub = subscribeUserCloudLeagues(user.uid, (cloudList) => {
+    if (!user?.uid || user.isDemo) return;
+    const uid = user.uid;
+    const unsub = subscribeUserCloudLeagues(uid, (cloudList) => {
       if (cloudList.length === 0) {
-        // Bootstrap an initial ready-to-play league in Firestore for new Google users
-        const starter = createDemoLeagueState(user.uid, user.username);
-        starter.id = `lg_${user.uid.slice(0, 10)}_s1`;
-        starter.adminId = user.uid;
-        void createCloudLeague(starter).catch(() => {});
+        // Guard: bootstrap at most ONCE per signed-in user to prevent any rollback loop
+        if (bootstrappedUidRef.current === uid) return;
+        bootstrappedUidRef.current = uid;
+
+        const cleanManager =
+          userNameRef.current.trim().length >= 2 ? userNameRef.current.trim().slice(0, 30) : 'Mánager';
+        // Must create with status: 'lobby' and a unique inviteCode to satisfy firestore.rules allow create
+        const starter = createNewLeagueLobby({
+          leagueName: `Liga de ${cleanManager}`.slice(0, 56),
+          maxTeams: 10,
+          matchesPerDay: 1,
+          matchHours: ['20:00'],
+          marketSize: 20,
+          adminId: uid,
+          managerName: cleanManager,
+          clubName: `FC ${cleanManager}`.slice(0, 36),
+          primaryColor: '#15803D',
+          secondaryColor: '#FDE047',
+        });
         setLeagues([starter]);
         setActiveLeagueId(starter.id);
+        void createCloudLeague(starter).catch((err) => {
+          console.error('Error creating starter cloud league:', err);
+        });
       } else {
         setLeagues(cloudList);
         setActiveLeagueId((prev) =>
@@ -174,7 +199,7 @@ export default function App() {
       }
     });
     return () => unsub();
-  }, [user]);
+  }, [user?.uid, user?.isDemo]);
 
   // Mirror state on body for testability
   useEffect(() => {
@@ -202,6 +227,7 @@ export default function App() {
     if (user && !user.isDemo) {
       await signOut(auth).catch(() => {});
     }
+    bootstrappedUidRef.current = null;
     setUser(null);
     setLeagues([]);
     setActiveLeagueId('');
@@ -306,7 +332,11 @@ export default function App() {
       });
       return `Solicitud enviada a "${found.name}".`;
     }
-    const res = await lookupAndJoinCloudLeague(code, user);
+    const res = await lookupAndJoinCloudLeague(code, user, {
+      clubName,
+      primaryColor,
+      secondaryColor,
+    });
     return res.message;
   };
 
@@ -480,7 +510,7 @@ export default function App() {
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Trophy className="w-3.5 h-3.5" />
-              Ligas
+              {leagues.length > 1 ? `Ligas (${leagues.length})` : 'Ligas'}
             </button>
             <button
               type="button"
@@ -670,12 +700,20 @@ export default function App() {
           onSelectLeague={(id) => setActiveLeagueId(id)}
           onCreateLeague={handleCreateLeague}
           onJoinByCode={handleJoinByCode}
-          onApproveMember={(clubId) =>
-            mutateActiveLeague((lg) => approvePendingMember(lg, clubId))
-          }
-          onRemoveMember={(clubId) =>
-            mutateActiveLeague((lg) => rejectOrRemoveMember(lg, clubId))
-          }
+          onApproveMember={(clubId) => {
+            const pendingClub = activeLeague.clubs.find((c) => c.id === clubId);
+            if (!user.isDemo && pendingClub?.userId) {
+              void cleanupPendingMemberDoc(activeLeague.id, pendingClub.userId);
+            }
+            mutateActiveLeague((lg) => approvePendingMember(lg, clubId));
+          }}
+          onRemoveMember={(clubId) => {
+            const targetClub = activeLeague.clubs.find((c) => c.id === clubId);
+            if (!user.isDemo && targetClub?.userId && targetClub.status === 'pending') {
+              void cleanupPendingMemberDoc(activeLeague.id, targetClub.userId);
+            }
+            mutateActiveLeague((lg) => rejectOrRemoveMember(lg, clubId));
+          }}
           onStartSeason={() => mutateActiveLeague((lg) => startLeagueSeason(lg))}
           onSimulateJoinRequestDemo={
             user.isDemo
