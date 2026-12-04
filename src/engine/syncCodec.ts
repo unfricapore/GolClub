@@ -1,4 +1,11 @@
-import type { LeagueState, MatchEvent, MatchRecord, Player, Position } from '../types/game';
+import type {
+  CountryCode,
+  LeagueState,
+  MatchEvent,
+  MatchRecord,
+  Player,
+  Position,
+} from '../types/game';
 import {
   calculateMarketValue,
   calculatePlayerTier,
@@ -8,15 +15,15 @@ import {
 } from './calculations';
 
 export interface PackedStateSnapshotV2 {
-  v: 2 | 3;
+  v: 2 | 3 | 4;
   stateVersion: number;
   json: string;
 }
 
 export type MutationConflictMode = 'merge_retry' | 'strict_conflict';
 
-// Compact tuple formats used inside v3 JSON payloads to minimize Firestore Enterprise Write Units (1 unit / KiB)
-type CompactPlayerTuple =
+// Legacy v3 tuple (pre-nationality/age): kept strictly for retrocompatible unpacking of existing Firestore docs
+type CompactPlayerTupleV3 =
   | [
       string, // 0: id
       string, // 1: ownerClubId ('' => null)
@@ -48,6 +55,43 @@ type CompactPlayerTuple =
       number | null, // 13: cpuOfferAmount
     ];
 
+// Compact v4 tuple: persists nationality & age alongside stats to minimize Firestore Enterprise Write Units (1 unit / KiB)
+type CompactPlayerTupleV4 =
+  | [
+      string, // 0: id
+      string, // 1: ownerClubId ('' => null)
+      string, // 2: name
+      Position, // 3: position
+      string, // 4: avatarSeed
+      number, // 5: gk
+      number, // 6: def
+      number, // 7: pas
+      number, // 8: dri
+      number, // 9: atk
+      number, // 10: ovr
+      number, // 11: stamina
+      CountryCode, // 12: nationality
+      number, // 13: age
+    ]
+  | [
+      string,
+      string,
+      string,
+      Position,
+      string,
+      number,
+      number,
+      number,
+      number,
+      number,
+      number,
+      number,
+      CountryCode, // 12: nationality
+      number, // 13: age
+      0 | 1, // 14: isForSale
+      number | null, // 15: cpuOfferAmount
+    ];
+
 type CompactGoalTuple =
   | [number, 0 | 1, 0 | 1, string, string] // minute, isPenalty, isAway, playerId, playerName
   | [number, 0 | 1, 0 | 1, string, string, string]; // + assistPlayerName
@@ -69,12 +113,17 @@ type CompactMatchEntry =
   | ['o', MatchRecord]; // live or recent finished match (full timeline/analytics/economics)
 
 interface CompactLeagueWireV3 extends Omit<LeagueState, 'players' | 'matches'> {
-  _p: CompactPlayerTuple[];
+  _p: CompactPlayerTupleV3[];
   _m: CompactMatchEntry[];
 }
 
-function encodePlayer(p: Player): CompactPlayerTuple {
-  const base: CompactPlayerTuple = [
+interface CompactLeagueWireV4 extends Omit<LeagueState, 'players' | 'matches'> {
+  _p: CompactPlayerTupleV4[];
+  _m: CompactMatchEntry[];
+}
+
+function encodePlayerV4(p: Player): CompactPlayerTupleV4 {
+  const base: CompactPlayerTupleV4 = [
     p.id,
     p.ownerClubId ?? '',
     p.name,
@@ -87,6 +136,8 @@ function encodePlayer(p: Player): CompactPlayerTuple {
     p.stats.atk,
     p.ovr,
     p.stamina,
+    p.nationality,
+    p.age,
   ];
   if (p.isForSale || p.cpuOfferAmount !== null) {
     return [...base, p.isForSale ? 1 : 0, p.cpuOfferAmount ?? null];
@@ -94,7 +145,7 @@ function encodePlayer(p: Player): CompactPlayerTuple {
   return base;
 }
 
-function decodePlayer(t: CompactPlayerTuple): Player {
+function decodePlayerV4(t: CompactPlayerTupleV4): Player {
   const ovr = t[10];
   return {
     id: t[0],
@@ -114,6 +165,36 @@ function decodePlayer(t: CompactPlayerTuple): Player {
     marketValue: calculateMarketValue(ovr),
     seasonSalary: calculateSeasonSalary(ovr),
     stamina: t[11],
+    nationality: t[12],
+    age: t[13],
+    isForSale: t.length > 14 ? t[14] === 1 : false,
+    cpuOfferAmount: t.length > 15 && typeof t[15] === 'number' ? t[15] : null,
+  };
+}
+
+function decodePlayerV3Legacy(t: CompactPlayerTupleV3): Player {
+  const ovr = t[10];
+  return {
+    id: t[0],
+    ownerClubId: t[1] || null,
+    name: t[2],
+    position: t[3],
+    avatarSeed: t[4],
+    stats: {
+      gk: t[5],
+      def: t[6],
+      pas: t[7],
+      dri: t[8],
+      atk: t[9],
+    },
+    ovr,
+    tier: calculatePlayerTier(ovr),
+    marketValue: calculateMarketValue(ovr),
+    seasonSalary: calculateSeasonSalary(ovr),
+    stamina: t[11],
+    // Sentinel invalid values intentionally backfilled deterministically by migrateLeagueState
+    nationality: '' as CountryCode,
+    age: Number.NaN,
     isForSale: t.length > 12 ? t[12] === 1 : false,
     cpuOfferAmount: t.length > 13 && typeof t[13] === 'number' ? t[13] : null,
   };
@@ -210,10 +291,10 @@ function decodeMatch(entry: CompactMatchEntry): MatchRecord {
 }
 
 /**
- * Packs a LeagueState into a compact v3 Firestore map ({ v: 3, stateVersion, json }).
+ * Packs a LeagueState into a compact v4 Firestore map ({ v: 4, stateVersion, json }).
  * - Keeps the JSON inside a single string field -> only 6 Firestore index entries total.
- * - Encodes players and scheduled/old-finished matches as compact tuples without derived fields,
- *   reducing a 10-team league payload below 60 KiB (< 80 KiB target) and a 20x38 league below 180 KiB.
+ * - Encodes players (including nationality & age) and scheduled/old-finished matches as compact
+ *   tuples without derived fields, keeping a 10-team league well below 80 KiB and 20x38 below 220 KiB.
  */
 export function packStateSnapshot(league: LeagueState): PackedStateSnapshotV2 {
   const compacted = compactLeagueForStorage(league);
@@ -222,14 +303,14 @@ export function packStateSnapshot(league: LeagueState): PackedStateSnapshotV2 {
       ? Math.floor(compacted.stateVersion)
       : 1;
   const { players, matches, ...rest } = compacted;
-  const wire: CompactLeagueWireV3 = {
+  const wire: CompactLeagueWireV4 = {
     ...rest,
     stateVersion,
-    _p: players.map(encodePlayer),
+    _p: players.map(encodePlayerV4),
     _m: matches.map(encodeMatch),
   };
   return {
-    v: 3,
+    v: 4,
     stateVersion,
     json: JSON.stringify(wire),
   };
@@ -252,12 +333,34 @@ export function extractStateVersion(raw: unknown): number {
 }
 
 /**
- * Retrocompatibly unpacks v3 (compact tuple JSON), v2 (plain JSON envelope),
+ * Retrocompatibly unpacks v4 (compact tuple JSON with nationality & age),
+ * v3 (pre-nationality/age tuple JSON), v2 (plain JSON envelope),
  * or legacy raw v1 LeagueState maps already saved in Firestore.
  */
 export function unpackStateSnapshot(raw: unknown): LeagueState | null {
   if (!raw || typeof raw !== 'object') return null;
   const rec = raw as Record<string, unknown>;
+
+  if (rec.v === 4 && typeof rec.json === 'string') {
+    try {
+      const wire = JSON.parse(rec.json) as CompactLeagueWireV4;
+      const { _p, _m, ...rest } = wire;
+      const inflated: LeagueState = {
+        ...rest,
+        players: Array.isArray(_p) ? _p.map(decodePlayerV4) : [],
+        matches: Array.isArray(_m) ? _m.map(decodeMatch) : [],
+      };
+      const migrated = migrateLeagueState(inflated);
+      const version = extractStateVersion(rec);
+      return {
+        ...migrated,
+        stateVersion: Math.max(migrated.stateVersion, version),
+      };
+    } catch (err) {
+      console.error('Error unpacking v4 stateSnapshot JSON:', err);
+      return null;
+    }
+  }
 
   if (rec.v === 3 && typeof rec.json === 'string') {
     try {
@@ -265,7 +368,7 @@ export function unpackStateSnapshot(raw: unknown): LeagueState | null {
       const { _p, _m, ...rest } = wire;
       const inflated: LeagueState = {
         ...rest,
-        players: Array.isArray(_p) ? _p.map(decodePlayer) : [],
+        players: Array.isArray(_p) ? _p.map(decodePlayerV3Legacy) : [],
         matches: Array.isArray(_m) ? _m.map(decodeMatch) : [],
       };
       const migrated = migrateLeagueState(inflated);

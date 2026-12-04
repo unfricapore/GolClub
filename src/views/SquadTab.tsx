@@ -16,13 +16,16 @@ import {
   getEffectiveOvr,
   getEffectiveTeamOvr,
   getOutOfPositionTooltip,
+  getPlayerAgeStage,
   getPositionCompatibility,
   getPositionFullName,
   getPositionLine,
   getTierLabel,
   POSITION_TACTICAL_ORDER,
 } from '../engine/calculations';
+import { getCountryInfo } from '../engine/nationalities';
 import { buildAutoLineup } from '../engine/generators';
+import { CountryFlag } from '../components/CountryFlag';
 import {
   getOvrBadgeClass,
   getStatBadgeClass,
@@ -92,6 +95,7 @@ const TIER_GUIDE_ITEMS: {
 type RosterSortKey =
   | 'name'
   | 'position'
+  | 'age'
   | 'tier'
   | 'ovr'
   | 'atk'
@@ -104,7 +108,7 @@ type RosterSortKey =
 type SortDirection = 'asc' | 'desc';
 
 function getDefaultSortDirection(key: RosterSortKey): SortDirection {
-  if (key === 'name' || key === 'position') return 'asc';
+  if (key === 'name' || key === 'position' || key === 'age') return 'asc';
   return 'desc';
 }
 
@@ -262,6 +266,11 @@ export const SquadTab: React.FC<SquadTabProps> = ({
 
   const totalSeasonSalary = myPlayers.reduce((acc, p) => acc + p.seasonSalary, 0);
   const salaryPerRound = calculateProratedSalaryExpense(myPlayers, league.totalRounds || 18);
+  const averageSquadAge = useMemo(() => {
+    if (myPlayers.length === 0) return null;
+    const sum = myPlayers.reduce((acc, p) => acc + (p.age || 24), 0);
+    return (sum / myPlayers.length).toFixed(1).replace('.', ',');
+  }, [myPlayers]);
 
   const swapPlayersById = useCallback(
     (idA: string, idB: string) => {
@@ -599,6 +608,8 @@ export const SquadTab: React.FC<SquadTabProps> = ({
           const diff = POSITION_TACTICAL_ORDER[a.position] - POSITION_TACTICAL_ORDER[b.position];
           return diff !== 0 ? diff * dir : b.ovr - a.ovr;
         }
+        case 'age':
+          return ((a.age ?? 24) - (b.age ?? 24)) * dir || b.ovr - a.ovr;
         case 'tier': {
           const tierA = TIER_RANK[getTierFromOvr(a.ovr)];
           const tierB = TIER_RANK[getTierFromOvr(b.ovr)];
@@ -814,6 +825,8 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                   ? 'bg-[rgba(245,158,11,0.22)] border border-[#FBBF24]/80 text-[#FEF3C7] shadow-[0_1px_4px_rgba(245,158,11,0.28)]'
                   : 'bg-[rgba(217,119,6,0.34)] border border-[#F59E0B] text-[#FEF3C7] shadow-[0_1px_6px_rgba(217,119,6,0.4)]';
 
+              const countryName = getCountryInfo(player.nationality).name;
+
               return (
                 <button
                   key={`${slot.position}_${idx}`}
@@ -825,11 +838,14 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                     if (activeDragRef.current || pendingDragRef.current) e.preventDefault();
                   }}
                   onClick={() => handleSelectForSwap(player.id)}
-                  title={tooltip ?? `${player.name} · ${slot.position} (${slotFullName})`}
+                  title={
+                    tooltip ??
+                    `${player.name} (${countryName}, ${player.age} años) · ${slot.position} (${slotFullName})`
+                  }
                   aria-label={
                     tooltip
-                      ? `${player.name}. ${tooltip}`
-                      : `${player.name} (${slot.position} - ${slotFullName}, OVR ${effOvr})`
+                      ? `${player.name} (${countryName}, ${player.age} años). ${tooltip}`
+                      : `${player.name} (${countryName}, ${player.age} años, ${slot.position} - ${slotFullName}, OVR ${effOvr})`
                   }
                   style={{ left: `${slot.x}%`, top: `${slot.y}%` }}
                   className={`absolute -translate-x-1/2 -translate-y-1/2 flex flex-col items-center group cursor-grab active:cursor-grabbing touch-pan-y select-none transition-transform ${
@@ -867,8 +883,11 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                     </span>
                   </div>
 
-                  <div className="mt-0.5 px-1.5 py-0.5 bg-[#0B1410]/85 rounded text-[10px] font-semibold text-white whitespace-nowrap max-w-[92px] truncate">
-                    {player.name.split(' ')[1] || player.name}
+                  <div className="mt-0.5 inline-flex items-center gap-1 px-1.5 py-0.5 bg-[#0B1410]/85 rounded text-[10px] font-semibold text-white whitespace-nowrap max-w-[104px]">
+                    <CountryFlag code={player.nationality} size={12} showTooltip={false} />
+                    <span className="truncate">
+                      {player.name.split(' ').slice(1).join(' ') || player.name}
+                    </span>
                   </div>
 
                   {outOfPos ? (
@@ -987,8 +1006,9 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                         size={36}
                       />
                       <div className="min-w-0">
-                        <div className="text-sm font-semibold text-[var(--text-primary)] truncate">
-                          {p.name}
+                        <div className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)] min-w-0">
+                          <CountryFlag code={p.nationality} size={15} />
+                          <span className="truncate">{p.name}</span>
                         </div>
                         <div className="text-xs text-[var(--text-secondary)] font-mono tabular-nums">
                           <span
@@ -997,7 +1017,7 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                           >
                             {p.position}
                           </span>{' '}
-                          ·{' '}
+                          · {p.age} años ·{' '}
                           <span className={`font-semibold ${tierTheme.badgeText}`}>
                             {getTierLabel(tier)}
                           </span>{' '}
@@ -1075,6 +1095,7 @@ export const SquadTab: React.FC<SquadTabProps> = ({
               </h2>
               <span className="text-sm font-normal text-[var(--text-secondary)] tabular-nums">
                 {myPlayers.length} jugadores
+                {averageSquadAge ? ` · Edad media ${averageSquadAge}` : ''}
               </span>
             </div>
 
@@ -1114,6 +1135,7 @@ export const SquadTab: React.FC<SquadTabProps> = ({
               <tr className="border-b border-[var(--border-inner)] bg-[var(--bg-elevated)] text-[11px] font-semibold text-[var(--text-muted)]">
                 {renderSortHeader('name', 'Jugador', 'left', 'py-2.5 px-4')}
                 {renderSortHeader('position', 'Posición', 'left', 'py-2.5 px-2')}
+                {renderSortHeader('age', 'Edad', 'right', 'py-2.5 px-2')}
                 {renderSortHeader('tier', 'Rango', 'left', 'py-2.5 px-2')}
                 {renderSortHeader('ovr', 'OVR', 'right', 'py-2.5 px-2')}
                 {renderSortHeader('atk', 'ATK', 'right', 'py-2.5 px-1.5')}
@@ -1130,6 +1152,8 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                 const isStarter = draftTactics.starterIds.includes(p.id);
                 const tier = getTierFromOvr(p.ovr);
                 const tierTheme = TIER_STYLES[tier];
+                const ageStage = getPlayerAgeStage(p.age);
+                const country = getCountryInfo(p.nationality);
                 return (
                   <tr key={p.id} className={`${tierTheme.rowBg} transition-colors`}>
                     <td className="py-2.5 px-4">
@@ -1142,11 +1166,12 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                           size={38}
                         />
                         <div className="min-w-0">
-                          <div className="font-semibold text-[var(--text-primary)] whitespace-nowrap">
-                            {p.name}
+                          <div className="flex items-center gap-1.5 font-semibold text-[var(--text-primary)] whitespace-nowrap">
+                            <CountryFlag code={p.nationality} size={16} />
+                            <span>{p.name}</span>
                           </div>
                           <div className="text-[11px] text-[var(--text-secondary)]">
-                            {isStarter ? 'Titular' : 'Suplente'} · Energía {p.stamina}%
+                            {country.name} · {isStarter ? 'Titular' : 'Suplente'} · Energía {p.stamina}%
                           </div>
                         </div>
                       </div>
@@ -1157,6 +1182,20 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                         className="inline-block px-2 py-0.5 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-inner)] font-mono text-xs font-bold text-[var(--text-primary)] cursor-help"
                       >
                         {p.position}
+                      </span>
+                    </td>
+                    <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums whitespace-nowrap">
+                      <span
+                        title={`${p.age} años · ${ageStage.label}`}
+                        className={`inline-block px-1.5 py-0.5 rounded font-semibold cursor-help ${
+                          ageStage.stage === 'prospect'
+                            ? 'bg-[#DCFCE7] text-[#166534] dark:bg-[#15803D]/25 dark:text-[#86EFAC]'
+                            : ageStage.stage === 'legend'
+                              ? 'bg-[#FEF3C7] text-[#92400E] dark:bg-[#B45309]/25 dark:text-[#FDE68A]'
+                              : 'text-[var(--text-primary)]'
+                        }`}
+                      >
+                        {p.age}
                       </span>
                     </td>
                     <td className="py-2.5 px-2 whitespace-nowrap">

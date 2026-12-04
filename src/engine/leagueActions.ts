@@ -13,6 +13,7 @@ import type {
   TransferKind,
 } from '../types/game';
 import {
+  agePlayerForNewSeason,
   applyTrainingDeltaToPlayer,
   calculateAttendanceAndGateReceipts,
   calculateDailyTrainingRanking,
@@ -82,6 +83,8 @@ function makeTransferEntry(params: {
     amount: Math.round(amount),
     playerId: player.id,
     playerName: player.name,
+    playerNationality: player.nationality,
+    playerAge: player.age,
     playerPosition: player.position,
     playerOvr: player.ovr,
     playerTier: getTierFromOvr(player.ovr),
@@ -1331,6 +1334,9 @@ export function completeCurrentRound(league: LeagueState): LeagueState {
         `¡Fin de la Temporada ${league.currentSeason}! Campeón: ${champion?.clubName ?? '—'} (${champion?.standing.points ?? 0} pts). Premios repartidos y pretemporada abierta.`
       )
     );
+
+    // Advance age (+1 year) for all owned players at the close of the season
+    players = players.map((p) => (p.ownerClubId ? agePlayerForNewSeason(p) : p));
 
     return {
       ...league,

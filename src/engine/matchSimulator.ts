@@ -323,6 +323,8 @@ export function computeMatchAnalytics(
         playerId: p.id,
         clubId: club.id,
         name: p.name,
+        nationality: p.nationality,
+        age: p.age,
         position: p.position,
         avatarSeed: p.avatarSeed,
         ovr: p.ovr,

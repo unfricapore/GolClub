@@ -1,5 +1,6 @@
 import type {
   Club,
+  CountryCode,
   FormationId,
   LeagueState,
   MatchRecord,
@@ -16,10 +17,16 @@ import {
   clampStat,
   DEFAULT_INITIAL_BUDGET,
   FORMATIONS,
+  generatePlayerAge,
   getEffectiveOvr,
   getPositionCompatibility,
   SPONSOR_CATALOG,
 } from './calculations';
+import {
+  ALL_COUNTRY_CODES,
+  COUNTRY_CATALOG,
+  pickWeightedCountryCode,
+} from './nationalities';
 
 export function createSeededRng(seedStr: string): () => number {
   let h = 2166136261 >>> 0;
@@ -37,72 +44,52 @@ export function createSeededRng(seedStr: string): () => number {
   };
 }
 
-const FIRST_NAMES = [
-  // Españoles, vascos, catalanes y gallegos
-  'Mateo', 'Lucas', 'Hugo', 'Iker', 'Nico', 'Gael', 'Bruno', 'Marco', 'Leo', 'Diego',
-  'Santi', 'Rafa', 'Tomi', 'Dani', 'Javi', 'Alex', 'Biel', 'Pol', 'Pau', 'Raúl',
-  'Saúl', 'Iván', 'Oier', 'Unai', 'Yeray', 'Mikel', 'Gabi', 'Aitor', 'Iñaki', 'Asier',
-  'Jon', 'Ander', 'Xabi', 'Marc', 'Oriol', 'Arnau', 'Ferran', 'Aleix', 'Guille', 'Quique',
-  'Borja', 'Álvaro', 'Adrián', 'Rubén', 'Óscar', 'Víctor', 'Héctor', 'César', 'Darío', 'Fabián',
-  'Gonzalo', 'Ignacio', 'Jorge', 'Manu', 'Mario', 'Martín', 'Miguel', 'Pablo', 'Rodrigo', 'Samuel',
-  'Sergio', 'Brais', 'Iago', 'Antón', 'Yago', 'Curro', 'Fran', 'Ismael', 'Néstor', 'Tadeo',
-  // Latinos y portugueses
-  'Enzo', 'Thiago', 'Vitor', 'Diogo', 'Sandro', 'Matías', 'Joaquín', 'Bautista', 'Franco', 'Facundo',
-  'Emiliano', 'Nahuel', 'Lautaro', 'Ramiro', 'Agustín', 'Esteban', 'Camilo', 'Andrés', 'Sebastián', 'Renato',
-  'Caio', 'Murilo', 'Henrique', 'Gustavo', 'Duarte', 'Gonçalo', 'Tiago', 'Afonso', 'Filipe', 'Tomás',
-  // Europeos e internacionales habituales en fútbol
-  'Luka', 'Elias', 'Tariq', 'Sami', 'Nabil', 'Filip', 'Milan', 'Stefan', 'Dorian', 'Léon',
-  'Théo', 'Jules', 'Bastien', 'Matteo', 'Lorenzo', 'Davide', 'Simone', 'Niccolò', 'Jonas', 'Niklas',
-  'Lukas', 'Timo', 'Bram', 'Daan', 'Sven', 'Kasper', 'Mikkel', 'Callum', 'Owen', 'Kieran',
-];
+function pickUniquePlayerIdentity(
+  rng: () => number,
+  usedNames?: Set<string>
+): { name: string; nationality: CountryCode } {
+  const initialCountry = pickWeightedCountryCode(rng);
+  const countryStartIdx = ALL_COUNTRY_CODES.indexOf(initialCountry);
 
-const LAST_NAMES = [
-  // Españoles y latinos
-  'Vega', 'Rojas', 'Molina', 'Navarro', 'Torres', 'Vidal', 'Castro', 'Silva', 'Mendes', 'Soria',
-  'Lozano', 'Pardo', 'Blanco', 'Mora', 'Cano', 'Ibarra', 'Rivas', 'Salas', 'Prado', 'Duarte',
-  'Bravo', 'Ortega', 'Cortés', 'Campos', 'Báez', 'Vargas', 'Luna', 'Ramos', 'Aguilar', 'Gómez',
-  'Núñez', 'Peña', 'Suárez', 'Herrera', 'Garrido', 'Bello', 'Sanz', 'Acosta', 'Alonso', 'Álvarez',
-  'Arias', 'Arroyo', 'Benítez', 'Bermúdez', 'Cabrera', 'Calvo', 'Cárdenas', 'Carmona', 'Carrasco', 'Castillo',
-  'Cervantes', 'Chávez', 'Cordero', 'Crespo', 'Cruz', 'Delgado', 'Díaz', 'Domínguez', 'Durán', 'Escobar',
-  'Espinosa', 'Estévez', 'Expósito', 'Falcón', 'Fernández', 'Flores', 'Fuentes', 'Gallego', 'García', 'Giménez',
-  'Guerra', 'Guerrero', 'Gutiérrez', 'Hidalgo', 'Iglesias', 'Jiménez', 'Juárez', 'Lara', 'León', 'Linares',
-  'López', 'Macías', 'Marín', 'Márquez', 'Martínez', 'Medina', 'Mendoza', 'Merino', 'Miranda', 'Montes',
-  'Morales', 'Moreno', 'Muñoz', 'Nieto', 'Ochoa', 'Olivares', 'Orozco', 'Palacios', 'Paredes', 'Pastor',
-  'Peralta', 'Pérez', 'Pineda', 'Ponce', 'Prieto', 'Quintero', 'Ramírez', 'Reyes', 'Robles', 'Romero',
-  'Rubio', 'Ruiz', 'Salazar', 'Sánchez', 'Santana', 'Santos', 'Serrano', 'Solís', 'Soto', 'Tapia',
-  'Valdés', 'Valencia', 'Valverde', 'Vázquez', 'Velasco', 'Vera', 'Villalba', 'Zamora', 'Zárate', 'Zúñiga',
-  // Europeos
-  'Ferreira', 'Moretti', 'Kovacic', 'Bianchi', 'Conti', 'Ricci', 'Marchetti', 'Bellini', 'Lombardi', 'Gallo',
-  'Laurent', 'Morel', 'Girard', 'Mercier', 'Lefevre', 'Rousseau', 'Fontaine', 'Chevalier', 'Vogel', 'Keller',
-  'Weber', 'Richter', 'Bauer', 'Brandt', 'De Vries', 'Bakker', 'Jansen', 'Lindqvist', 'Nyman', 'Novak',
-  'Horvat', 'Petrovic', 'Babic', 'Fletcher', 'Bennett', 'Walsh', 'Byrne', 'McAllister', 'Carvalho', 'Tavares',
-];
+  const tryPickForCountry = (countryCode: CountryCode): string | null => {
+    const { firstNames, lastNames } = COUNTRY_CATALOG[countryCode];
+    const fCount = firstNames.length;
+    const lCount = lastNames.length;
+    const startF = Math.floor(rng() * fCount);
+    const startL = Math.floor(rng() * lCount);
 
-function pickUniquePlayerName(rng: () => number, usedNames?: Set<string>): string {
-  const fCount = FIRST_NAMES.length;
-  const lCount = LAST_NAMES.length;
-  const startF = Math.floor(rng() * fCount);
-  const startL = Math.floor(rng() * lCount);
+    if (!usedNames) {
+      return `${firstNames[startF]} ${lastNames[startL]}`;
+    }
 
-  if (!usedNames) {
-    return `${FIRST_NAMES[startF]} ${LAST_NAMES[startL]}`;
-  }
+    const maxAttempts = Math.min(250, fCount * lCount);
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const fi = (startF + attempt * 7) % fCount;
+      const li = (startL + attempt * 13 + Math.floor(attempt / fCount)) % lCount;
+      const candidate = `${firstNames[fi]} ${lastNames[li]}`;
+      const key = candidate.toLowerCase();
+      if (!usedNames.has(key)) {
+        usedNames.add(key);
+        return candidate;
+      }
+    }
+    return null;
+  };
 
-  for (let attempt = 0; attempt < 500; attempt++) {
-    const fi = (startF + attempt * 7) % fCount;
-    const li = (startL + attempt * 13 + Math.floor(attempt / fCount)) % lCount;
-    const candidate = `${FIRST_NAMES[fi]} ${LAST_NAMES[li]}`;
-    const key = candidate.toLowerCase();
-    if (!usedNames.has(key)) {
-      usedNames.add(key);
-      return candidate;
+  // Try the chosen country first, then cycle through remaining countries if exhausted
+  for (let offset = 0; offset < ALL_COUNTRY_CODES.length; offset++) {
+    const code = ALL_COUNTRY_CODES[(countryStartIdx + offset) % ALL_COUNTRY_CODES.length];
+    const picked = tryPickForCountry(code);
+    if (picked) {
+      return { name: picked, nationality: code };
     }
   }
 
-  // Fallback if somehow exhausted (unreachable for <15,000 players)
-  const fallback = `${FIRST_NAMES[startF]} ${LAST_NAMES[startL]} Jr.`;
-  usedNames.add(fallback.toLowerCase());
-  return fallback;
+  // Fallback if all country combinations are somehow exhausted
+  const fallbackPool = COUNTRY_CATALOG[initialCountry];
+  const fallbackName = `${fallbackPool.firstNames[Math.floor(rng() * fallbackPool.firstNames.length)]} ${fallbackPool.lastNames[Math.floor(rng() * fallbackPool.lastNames.length)]} Jr.`;
+  usedNames?.add(fallbackName.toLowerCase());
+  return { name: fallbackName, nationality: initialCountry };
 }
 
 const BOT_CLUBS = [
@@ -136,7 +123,8 @@ export function generatePlayerForTargetOvr(
   rng: () => number,
   usedNames?: Set<string>
 ): Player {
-  const fullName = pickUniquePlayerName(rng, usedNames);
+  const { name: fullName, nationality } = pickUniquePlayerIdentity(rng, usedNames);
+  const age = generatePlayerAge(position, targetOvr, rng);
 
   const spread = (offset: number, jitter = 6) =>
     clampStat(targetOvr + offset + Math.round((rng() * 2 - 1) * jitter));
@@ -267,6 +255,8 @@ export function generatePlayerForTargetOvr(
     id,
     ownerClubId,
     name: fullName,
+    nationality,
+    age,
     position,
     avatarSeed: `${id}_${Math.floor(rng() * 99999)}`,
     stats,

@@ -4,6 +4,7 @@ import type { Club, MatchRecord, Mentality, Player } from '../types/game';
 import { getOutOfPositionTooltip, getPositionFullName } from '../engine/calculations';
 import { getClubStartingXISlots, type StartingXISlot } from '../engine/matchSimulator';
 import { ClubCrest } from '../components/ClubCrest';
+import { CountryFlag } from '../components/CountryFlag';
 import {
   getOvrBadgeClass,
   getTierFromOvr,
@@ -177,6 +178,7 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
                   </div>
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5 min-w-0">
+                      <CountryFlag code={p.nationality} size={14} />
                       <span className="text-xs font-semibold text-white truncate">{p.name}</span>
                       {outOfPos && (
                         <span
@@ -194,6 +196,8 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
                       >
                         {p.position}
                       </span>
+                      {' · '}
+                      <span>{p.age}a</span>
                       {' · '}
                       <span className={tier === 'gold' ? 'text-[#FDE047]' : tier === 'diamond' ? 'text-[#7DD3FC]' : tier === 'silver' ? 'text-[#CBD5E1]' : 'text-[#FDBA74]'}>
                         {tier === 'diamond' ? 'Diamante' : tier === 'gold' ? 'Oro' : tier === 'silver' ? 'Plata' : 'Bronce'}

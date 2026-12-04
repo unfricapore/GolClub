@@ -7,6 +7,7 @@ import {
   TOTAL_MATCH_MINUTES,
 } from '../engine/matchSimulator';
 import { ClubCrest } from '../components/ClubCrest';
+import { CountryFlag } from '../components/CountryFlag';
 import { getTierFromOvr, PlayerAvatar } from '../components/PlayerAvatar';
 import { isAudioMuted, setAudioMuted, sfx } from '../components/AudioFx';
 import { MatchPitchCanvas } from './MatchPitchCanvas';
@@ -547,8 +548,11 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
                                   />
                                 )}
                                 <div className="text-left">
-                                  <div className="font-display text-xl sm:text-2xl font-bold text-white leading-tight">
-                                    {goalOverlayData.ev.playerName}
+                                  <div className="flex items-center gap-2 font-display text-xl sm:text-2xl font-bold text-white leading-tight">
+                                    {goalOverlayData.scorer && (
+                                      <CountryFlag code={goalOverlayData.scorer.nationality} size={18} />
+                                    )}
+                                    <span>{goalOverlayData.ev.playerName}</span>
                                   </div>
                                   <div className="text-xs text-[#E2ECE6]">
                                     {goalOverlayData.club.clubName}

@@ -1,5 +1,6 @@
 import type {
   Club,
+  CountryCode,
   FormationId,
   LeagueState,
   MarketBid,
@@ -14,6 +15,10 @@ import type {
   SponsorContract,
   TicketPriceLevel,
 } from '../types/game';
+import {
+  inferCountryFromPlayerName,
+  isValidCountryCode,
+} from './nationalities';
 
 export const TIER_THRESHOLDS = {
   bronzeMax: 59,
@@ -467,6 +472,129 @@ export const SPONSOR_CATALOG: Omit<SponsorContract, 'signedSeason'>[] = [
 
 export function clampStat(val: number): number {
   return Math.max(1, Math.min(99, Math.round(val)));
+}
+
+export const MIN_PLAYER_AGE = 17;
+export const MAX_PLAYER_AGE = 42;
+
+export type AgeStage = 'prospect' | 'prime' | 'veteran' | 'legend';
+
+export function clampPlayerAge(age: number): number {
+  if (!Number.isFinite(age)) return 24;
+  return Math.max(MIN_PLAYER_AGE, Math.min(MAX_PLAYER_AGE, Math.round(age)));
+}
+
+export function getPlayerAgeStage(age: number): {
+  stage: AgeStage;
+  label: string;
+  shortLabel: string;
+} {
+  const safeAge = clampPlayerAge(age);
+  if (safeAge <= 21) {
+    return { stage: 'prospect', label: 'Promesa', shortLabel: 'Joven' };
+  }
+  if (safeAge <= 29) {
+    return { stage: 'prime', label: 'Plenitud', shortLabel: 'Plenitud' };
+  }
+  if (safeAge <= 33) {
+    return { stage: 'veteran', label: 'Veterano', shortLabel: 'Vet.' };
+  }
+  return { stage: 'legend', label: 'Leyenda', shortLabel: 'Leyenda' };
+}
+
+/**
+ * Generates a realistic football player age (17..36 outfield, 18..37 GK)
+ * shaped by position and OVR tier using a smooth triangular bell distribution.
+ */
+export function generatePlayerAge(
+  position: Position,
+  targetOvr: number,
+  rng: () => number
+): number {
+  const isGk = position === 'POR';
+  const tier = calculatePlayerTier(targetOvr);
+
+  let minAge: number;
+  let maxAge: number;
+  let modeAge: number;
+
+  if (tier === 'diamond') {
+    minAge = isGk ? 21 : 19;
+    maxAge = isGk ? 36 : 34;
+    modeAge = isGk ? 28 : 26;
+  } else if (tier === 'gold') {
+    minAge = isGk ? 20 : 18;
+    maxAge = isGk ? 36 : 35;
+    modeAge = isGk ? 28 : 26;
+  } else if (tier === 'silver') {
+    minAge = isGk ? 19 : 18;
+    maxAge = isGk ? 37 : 35;
+    modeAge = isGk ? 27 : 25;
+  } else {
+    // Bronze: realistic mix of young academy prospects and experienced journeymen
+    minAge = isGk ? 18 : 17;
+    maxAge = isGk ? 37 : 36;
+    modeAge = isGk ? 25 : 23;
+  }
+
+  // Inverse-CDF triangular distribution centered on modeAge
+  const u = Math.max(0, Math.min(0.999999, rng()));
+  const fc = (modeAge - minAge) / (maxAge - minAge);
+  const raw =
+    u < fc
+      ? minAge + Math.sqrt(u * (maxAge - minAge) * (modeAge - minAge))
+      : maxAge - Math.sqrt((1 - u) * (maxAge - minAge) * (maxAge - modeAge));
+
+  return Math.max(minAge, Math.min(maxAge, Math.round(raw)));
+}
+
+export function getPrimaryStatKeyForPosition(position: Position): keyof PlayerStats {
+  if (position === 'POR') return 'gk';
+  if (position === 'DFC' || position === 'LI' || position === 'LD' || position === 'MCD') return 'def';
+  if (position === 'MC' || position === 'MCO') return 'pas';
+  if (position === 'MI' || position === 'MD') return 'dri';
+  return 'atk';
+}
+
+/**
+ * Advances a player by +1 year at season end with natural career progression:
+ * - Prospects (new age <= 21): +1 natural development in primary stat (up to 99)
+ * - Prime (22..33): steady physical peak
+ * - Late career (new age >= 35, or >= 36 for GKs): -1 gradual decline in primary stat (floor 40)
+ */
+export function agePlayerForNewSeason(player: Player): Player {
+  const nextAge = clampPlayerAge((player.age || 24) + 1);
+  const primaryKey = getPrimaryStatKeyForPosition(player.position);
+  const declineThreshold = player.position === 'POR' ? 36 : 35;
+
+  let statDelta = 0;
+  if (nextAge <= 21 && player.stats[primaryKey] < 99) {
+    statDelta = 1;
+  } else if (nextAge >= declineThreshold && player.stats[primaryKey] > 40) {
+    statDelta = -1;
+  }
+
+  if (statDelta === 0) {
+    return {
+      ...player,
+      age: nextAge,
+    };
+  }
+
+  const updatedStats: PlayerStats = {
+    ...player.stats,
+    [primaryKey]: clampStat(player.stats[primaryKey] + statDelta),
+  };
+  const ovr = calculatePlayerOvr(player.position, updatedStats);
+  return {
+    ...player,
+    age: nextAge,
+    stats: updatedStats,
+    ovr,
+    tier: calculatePlayerTier(ovr),
+    marketValue: calculateMarketValue(ovr),
+    seasonSalary: calculateSeasonSalary(ovr),
+  };
 }
 
 export function calculatePlayerTier(ovr: number): PlayerTier {
@@ -967,6 +1095,7 @@ return {
 /**
  * Retrocompatible state migration for previously saved Demo or Firestore leagues:
  * - Upgrades any legacy DEF/MED/DEL player positions deterministically into the 12-position system.
+ * - Backfills missing player nationality (inferred from COUNTRY_CATALOG by player name) and age.
  * - Ensures transferHistory array, initialBudget, and stateVersion exist.
  */
 export function migrateLeagueState(league: LeagueState): LeagueState {
@@ -975,15 +1104,41 @@ export function migrateLeagueState(league: LeagueState): LeagueState {
 
   const migratedPlayers = (league.players ?? []).map((p) => {
     const rawPos = String(p.position);
-    if (isValidPosition(rawPos)) return p;
+    let nextPos: Position = p.position;
+    let playerChanged = false;
+
+    if (!isValidPosition(rawPos)) {
+      playerChanged = true;
+      const lineKey = `${p.ownerClubId ?? 'free'}__${rawPos}`;
+      const counter = clubLineCounters.get(lineKey) ?? 0;
+      clubLineCounters.set(lineKey, counter + 1);
+      nextPos = mapLegacyPositionDeterministic(rawPos, `${p.id}_${p.avatarSeed}`, counter);
+    }
+
+    let nextNationality: CountryCode = p.nationality;
+    if (String(nextNationality) === 'GB') {
+      playerChanged = true;
+      nextNationality = 'EN';
+    } else if (!isValidCountryCode(nextNationality)) {
+      playerChanged = true;
+      nextNationality = inferCountryFromPlayerName(p.name, `${p.id}_${p.avatarSeed}`);
+    }
+
+    let nextAge: number = p.age;
+    if (typeof nextAge !== 'number' || !Number.isFinite(nextAge) || nextAge < MIN_PLAYER_AGE || nextAge > MAX_PLAYER_AGE) {
+      playerChanged = true;
+      const h = deterministicHash(`age_${p.id}_${p.avatarSeed}_${p.name}`);
+      const pseudoRng = () => (h % 10000) / 10000;
+      nextAge = generatePlayerAge(nextPos, p.ovr, pseudoRng);
+    }
+
+    if (!playerChanged) return p;
     changed = true;
-    const lineKey = `${p.ownerClubId ?? 'free'}__${rawPos}`;
-    const counter = clubLineCounters.get(lineKey) ?? 0;
-    clubLineCounters.set(lineKey, counter + 1);
-    const mapped = mapLegacyPositionDeterministic(rawPos, `${p.id}_${p.avatarSeed}`, counter);
     return {
       ...p,
-      position: mapped,
+      position: nextPos,
+      nationality: nextNationality,
+      age: nextAge,
     };
   });
 
@@ -1024,6 +1179,8 @@ export interface TopScorerEntry {
   key: string;
   playerId?: string;
   playerName: string;
+  nationality?: CountryCode;
+  age?: number;
   clubId: string;
   clubName: string;
   clubShortName: string;
@@ -1080,6 +1237,8 @@ export function calculateTopScorers(
             key,
             playerId: matchedPlayer?.id,
             playerName: name,
+            nationality: matchedPlayer?.nationality,
+            age: matchedPlayer?.age,
             clubId: club.id,
             clubName: club.clubName,
             clubShortName: club.shortName,

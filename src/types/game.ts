@@ -19,6 +19,31 @@ export type TicketPriceLevel = 'low' | 'normal' | 'high' | 'abusive';
 export type MinigameType = 'regate' | 'ataque' | 'defensa' | 'pases' | 'porteria';
 export type LeagueStatus = 'lobby' | 'active' | 'offseason';
 export type TabId = 'dashboard' | 'league' | 'stadium' | 'squad' | 'training' | 'market';
+export type CountryCode =
+  | 'ES'
+  | 'AR'
+  | 'BR'
+  | 'PT'
+  | 'FR'
+  | 'IT'
+  | 'DE'
+  | 'EN'
+  | 'NL'
+  | 'CO'
+  | 'UY'
+  | 'MX'
+  | 'CL'
+  | 'HR'
+  | 'BE'
+  | 'MA'
+  | 'SE'
+  | 'DK'
+  | 'JP'
+  | 'US'
+  | 'NG'
+  | 'SN'
+  | 'PL'
+  | 'CH';
 
 export interface PlayerStats {
   atk: number; // Ataque (1-99)
@@ -32,6 +57,8 @@ export interface Player {
   id: string;
   ownerClubId: string | null;
   name: string;
+  nationality: CountryCode;
+  age: number;
   position: Position;
   avatarSeed: string;
   stats: PlayerStats;
@@ -127,6 +154,8 @@ export interface TransferHistoryEntry {
   amount: number;
   playerId: string;
   playerName: string;
+  playerNationality?: CountryCode;
+  playerAge?: number;
   playerPosition: Position;
   playerOvr: number;
   playerTier: PlayerTier;
@@ -193,6 +222,8 @@ export interface MatchPlayerRating {
   playerId: string;
   clubId: string;
   name: string;
+  nationality?: CountryCode;
+  age?: number;
   position: Position;
   avatarSeed: string;
   ovr: number;

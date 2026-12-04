@@ -13,11 +13,13 @@ import {
   formatMoneyInputValue,
   getClubAvailableBidBudget,
   getClubCommittedBids,
+  getPlayerAgeStage,
   getPositionFullName,
   getPositionLine,
   getTierLabel,
   parseFormattedMoneyInput,
 } from '../engine/calculations';
+import { getCountryInfo } from '../engine/nationalities';
 import {
   getOvrBadgeClass,
   getStatBadgeClass,
@@ -26,6 +28,7 @@ import {
   TIER_STYLES,
 } from '../components/PlayerAvatar';
 import { ClubCrest } from '../components/ClubCrest';
+import { CountryFlag } from '../components/CountryFlag';
 import { CurrencyInput } from '../components/CurrencyInput';
 
 interface MarketTabProps {
@@ -365,6 +368,7 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                       >
                         {pl.position}
                       </span>
+                      <CountryFlag code={pl.nationality} size={14} />
                       <span className="font-semibold text-[var(--text-primary)]">{pl.name}</span>
                       <span className="font-mono font-bold text-[var(--accent-bright)] tabular-nums">
                         {formatExactMoney(bid.amount)}
@@ -449,8 +453,9 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                           size={48}
                         />
                         <div className="min-w-0">
-                          <h3 className="font-semibold text-[var(--text-primary)] truncate">
-                            {p.name}
+                          <h3 className="flex items-center gap-1.5 font-semibold text-[var(--text-primary)] min-w-0">
+                            <CountryFlag code={p.nationality} size={16} />
+                            <span className="truncate">{p.name}</span>
                           </h3>
                           <div className="text-xs text-[var(--text-secondary)] flex items-center gap-1.5 flex-wrap">
                             <span
@@ -458,6 +463,13 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                               className="font-mono font-bold text-[var(--text-primary)] underline decoration-dotted underline-offset-2 cursor-help"
                             >
                               {p.position}
+                            </span>
+                            <span>·</span>
+                            <span
+                              title={`${getCountryInfo(p.nationality).name} · ${getPlayerAgeStage(p.age).label}`}
+                              className="font-mono tabular-nums cursor-help"
+                            >
+                              {p.age} años
                             </span>
                             <span>·</span>
                             <span className={`font-semibold ${tierTheme.badgeText}`}>
@@ -574,8 +586,9 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                         size={40}
                       />
                       <div>
-                        <div className="font-semibold text-sm text-[var(--text-primary)]">
-                          {p.name}
+                        <div className="flex items-center gap-1.5 font-semibold text-sm text-[var(--text-primary)]">
+                          <CountryFlag code={p.nationality} size={15} />
+                          <span>{p.name}</span>
                         </div>
                         <div className="text-xs text-[var(--text-secondary)] font-mono tabular-nums">
                           <span
@@ -584,7 +597,7 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                           >
                             {p.position}
                           </span>{' '}
-                          · {p.ovr} OVR · Valor {formatExactMoney(p.marketValue)}
+                          · {p.age} años · {p.ovr} OVR · Valor {formatExactMoney(p.marketValue)}
                         </div>
                       </div>
                     </div>
@@ -746,8 +759,9 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                           size={38}
                         />
                         <div>
-                          <div className="font-semibold text-sm text-[var(--text-primary)]">
-                            {p.name}
+                          <div className="flex items-center gap-1.5 font-semibold text-sm text-[var(--text-primary)]">
+                            <CountryFlag code={p.nationality} size={15} />
+                            <span>{p.name}</span>
                           </div>
                           <div className="text-xs text-[var(--text-secondary)] font-mono tabular-nums">
                             <span
@@ -756,7 +770,7 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                             >
                               {p.position}
                             </span>{' '}
-                            · {p.ovr} OVR ({getTierLabel(tier)}) · Valor{' '}
+                            · {p.age} años · {p.ovr} OVR ({getTierLabel(tier)}) · Valor{' '}
                             {formatExactMoney(p.marketValue)}
                           </div>
                         </div>
@@ -976,9 +990,17 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                       />
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
+                          {entry.playerNationality && (
+                            <CountryFlag code={entry.playerNationality} size={14} />
+                          )}
                           <span className="font-semibold text-sm text-[var(--text-primary)] truncate">
                             {entry.playerName}
                           </span>
+                          {typeof entry.playerAge === 'number' && (
+                            <span className="text-[11px] font-mono text-[var(--text-secondary)] tabular-nums">
+                              {entry.playerAge}a
+                            </span>
+                          )}
                           <span
                             title={getPositionFullName(entry.playerPosition)}
                             className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-inner)] font-mono text-[10px] font-bold text-[var(--text-primary)] cursor-help"

@@ -19,6 +19,7 @@ import {
   sortStandings,
 } from '../engine/calculations';
 import { ClubCrest } from '../components/ClubCrest';
+import { CountryFlag } from '../components/CountryFlag';
 import {
   getOvrBadgeClass,
   getTierFromOvr,
@@ -550,8 +551,9 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
                               size={36}
                             />
                             <div className="min-w-0">
-                              <div className="font-semibold text-[var(--text-primary)] truncate">
-                                {sc.playerName}
+                              <div className="flex items-center gap-1.5 font-semibold text-[var(--text-primary)] min-w-0">
+                                {sc.nationality && <CountryFlag code={sc.nationality} size={15} />}
+                                <span className="truncate">{sc.playerName}</span>
                               </div>
                               <div className="text-[11px] text-[var(--text-secondary)]">
                                 <span
@@ -560,6 +562,7 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
                                 >
                                   {sc.position}
                                 </span>
+                                {typeof sc.age === 'number' ? ` · ${sc.age} años` : ''}
                                 {' · '}
                                 <span className={`font-semibold ${tierTheme.badgeText}`}>
                                   {getTierLabel(tier)}

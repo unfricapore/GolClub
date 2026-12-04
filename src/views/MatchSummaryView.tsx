@@ -4,6 +4,7 @@ import type { Club, MatchPlayerRating, MatchRecord, Player } from '../types/game
 import { formatExactMoney, getPositionFullName, getPositionLine } from '../engine/calculations';
 import { computeMatchAnalytics } from '../engine/matchSimulator';
 import { ClubCrest } from '../components/ClubCrest';
+import { CountryFlag } from '../components/CountryFlag';
 import { PlayerAvatar } from '../components/PlayerAvatar';
 
 interface MatchSummaryViewProps {
@@ -226,6 +227,7 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
                 />
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5 min-w-0">
+                    {p.nationality && <CountryFlag code={p.nationality} size={14} />}
                     <span className="text-xs font-semibold text-white truncate">{p.name}</span>
                     {isMvp && (
                       <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-[#FEF3C7] text-[#854D0E] text-[9px] font-bold shrink-0">
@@ -241,6 +243,7 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
                     >
                       {p.position}
                     </span>
+                    {typeof p.age === 'number' && <span>· {p.age}a</span>}
                     {p.goals > 0 && <span className="text-[#FDE047]">⚽×{p.goals}</span>}
                     {p.assists > 0 && <span className="text-[#86EFAC]">🅰️×{p.assists}</span>}
                     {p.position === 'POR' && p.saves > 0 && (
@@ -416,6 +419,7 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
                     MVP DEL PARTIDO
                   </div>
                   <div className="mt-1 flex items-center gap-2 min-w-0">
+                    {mvp.nationality && <CountryFlag code={mvp.nationality} size={18} />}
                     <span className="font-display text-2xl font-bold text-white truncate leading-none">
                       {mvp.name}
                     </span>
@@ -427,7 +431,8 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
                     />
                   </div>
                   <div className="mt-0.5 text-xs text-[#D5E2DA]">
-                    {mvpClub.clubName} · {mvp.position} ·{' '}
+                    {mvpClub.clubName} · {mvp.position}
+                    {typeof mvp.age === 'number' ? ` · ${mvp.age} años` : ''} ·{' '}
                     <span className="text-[#FDE047] font-medium">
                       {buildMvpContributionLine(mvp, mvpCleanSheet)}
                     </span>

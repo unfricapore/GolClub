@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  agePlayerForNewSeason,
   ALL_POSITIONS,
   applyTrainingDeltaToPlayer,
   calculateDailyTrainingRanking,
@@ -14,17 +15,27 @@ import {
   formatExactMoney,
   formatMoneyInputValue,
   generateCpuOffer,
+  generatePlayerAge,
   getClubAvailableBidBudget,
   getEffectiveOvr,
   getEffectiveTeamOvr,
   getOutOfPositionTooltip,
+  getPlayerAgeStage,
   getPositionCompatibility,
   getPositionLine,
   isValidPosition,
+  MAX_PLAYER_AGE,
   migrateLeagueState,
+  MIN_PLAYER_AGE,
   parseFormattedMoneyInput,
   POSITION_TACTICAL_ORDER,
 } from './calculations';
+import {
+  ALL_COUNTRY_CODES,
+  COUNTRY_CATALOG,
+  inferCountryFromPlayerName,
+  isValidCountryCode,
+} from './nationalities';
 import {
   buildAutoLineup,
   createDemoLeagueState,
@@ -513,7 +524,7 @@ test('Accumulated bid locking, Bot AI market bidding, transferHistory logging, o
   assert.equal(rr.length, 12);
 });
 
-test('Full 18-round season compaction & v3 snapshot packing keeps 10-team payload < 80 KiB and Firestore index entries at 6', () => {
+test('Full 18-round season compaction & v4 snapshot packing keeps 10-team payload < 80 KiB, preserves nationality/age and Firestore index entries at 6', () => {
   let league = createDemoLeagueState('u_sync', 'Rubén', 'full_season_pack');
 
   // Simulate all 18 rounds (90 matches)
@@ -523,7 +534,7 @@ test('Full 18-round season compaction & v3 snapshot packing keeps 10-team payloa
   }
 
   const packed = packStateSnapshot(league);
-  assert.equal(packed.v, 3);
+  assert.equal(packed.v, 4);
   assert.equal(Object.keys(packed).length, 3); // v, stateVersion, json => only 6 Firestore index entries!
   const packedBytes = Buffer.byteLength(packed.json, 'utf8');
   assert.ok(
@@ -531,7 +542,7 @@ test('Full 18-round season compaction & v3 snapshot packing keeps 10-team payloa
     `Expected compacted 18-round 10-team league under 80 KiB (81920 bytes), got ${packedBytes} bytes`
   );
 
-  // Round-trip unpack preserves all players, scores, standings, champions and stateVersion
+  // Round-trip unpack preserves all players (including nationality & aged age), scores, standings, champions and stateVersion
   const unpacked = unpackStateSnapshot(packed)!;
   assert.ok(unpacked);
   assert.equal(unpacked.stateVersion, packed.stateVersion);
@@ -539,18 +550,37 @@ test('Full 18-round season compaction & v3 snapshot packing keeps 10-team payloa
   assert.equal(unpacked.champions.length, 1);
   assert.equal(unpacked.players.length, league.players.length);
   assert.equal(unpacked.matches.filter((m) => m.status === 'finished').length, 90);
-  // Spot-check player fidelity after tuple decode
-  const sampleOrig = league.players[0];
-  const sampleUnpacked = unpacked.players.find((p) => p.id === sampleOrig.id)!;
-  assert.equal(sampleUnpacked.name, sampleOrig.name);
-  assert.equal(sampleUnpacked.ovr, sampleOrig.ovr);
-  assert.equal(sampleUnpacked.marketValue, sampleOrig.marketValue);
-  assert.equal(sampleUnpacked.seasonSalary, sampleOrig.seasonSalary);
+  // Full player fidelity check across EVERY player (0 age or nationality drift across Firestore serialization!)
+  for (const orig of league.players) {
+    const restored = unpacked.players.find((p) => p.id === orig.id)!;
+    assert.equal(restored.name, orig.name);
+    assert.equal(restored.nationality, orig.nationality);
+    assert.equal(restored.age, orig.age);
+    assert.equal(restored.ovr, orig.ovr);
+    assert.equal(restored.marketValue, orig.marketValue);
+    assert.equal(restored.seasonSalary, orig.seasonSalary);
+  }
   // Old matches retain compact goal events without possession filler
   const round1Match = unpacked.matches.find((m) => m.round === 1)!;
   assert.ok(round1Match.timeline.every((ev) => ev.kind !== 'possession'));
 
-  // Retrocompatible unpack of v2 JSON envelope AND legacy v1 raw LeagueState map
+  // Retrocompatible unpack of legacy v3 tuple envelope (without nationality/age), v2 JSON envelope AND legacy v1 raw map
+  const parsedWire = JSON.parse(packed.json) as Record<string, unknown> & { _p: unknown[][] };
+  const legacyV3Wire = {
+    ...parsedWire,
+    _p: parsedWire._p.map((row) =>
+      row.length > 14 ? [...row.slice(0, 12), row[14], row[15]] : row.slice(0, 12)
+    ),
+  };
+  const v3Envelope = { v: 3, stateVersion: packed.stateVersion, json: JSON.stringify(legacyV3Wire) };
+  const unpackedV3 = unpackStateSnapshot(v3Envelope)!;
+  assert.equal(unpackedV3.id, league.id);
+  assert.equal(unpackedV3.players.length, league.players.length);
+  for (const p of unpackedV3.players) {
+    assert.ok(isValidCountryCode(p.nationality));
+    assert.ok(p.age >= MIN_PLAYER_AGE && p.age <= MAX_PLAYER_AGE);
+  }
+
   const v2Envelope = { v: 2, stateVersion: packed.stateVersion, json: JSON.stringify(league) };
   assert.equal(unpackStateSnapshot(v2Envelope)!.id, league.id);
   const legacyRaw = { ...league };
@@ -649,7 +679,7 @@ test('Stress test: 20-team × 38-round season (380 matches) + market rotations +
   const bytesSeason1End = Buffer.byteLength(packedSeason1End.json, 'utf8');
   const FIRESTORE_1_MIB = 1_048_576;
 
-  assert.equal(packedSeason1End.v, 3);
+  assert.equal(packedSeason1End.v, 4);
   assert.equal(Object.keys(packedSeason1End).length, 3);
   assert.ok(
     bytesSeason1End < 220_000,
@@ -714,4 +744,141 @@ test('Client WriteRateCircuitBreaker blocks bursts > 10 writes / 10s and classif
   assert.equal(isNonRetryableFirestoreError({ code: 'permission-denied', message: 'Missing permissions' }), true);
   assert.equal(isNonRetryableFirestoreError(new Error('Free daily write units per project quota exceeded')), true);
   assert.equal(isNonRetryableFirestoreError({ code: 'aborted', message: 'Transaction contention' }), false);
+});
+
+test('Country catalog, country-matched player names, nationality inference and realistic age logic', () => {
+  // Every country in COUNTRY_CATALOG has complete metadata & non-empty name pools
+  assert.ok(ALL_COUNTRY_CODES.length >= 20);
+  for (const code of ALL_COUNTRY_CODES) {
+    const info = COUNTRY_CATALOG[code];
+    assert.equal(info.code, code);
+    assert.ok(info.name.length > 0);
+    assert.ok(info.flag.length > 0);
+    assert.ok(info.firstNames.length >= 15, `${code} needs >= 15 firstNames`);
+    assert.ok(info.lastNames.length >= 15, `${code} needs >= 15 lastNames`);
+    assert.equal(new Set(info.firstNames).size, info.firstNames.length, `${code} has duplicate firstNames`);
+    assert.equal(new Set(info.lastNames).size, info.lastNames.length, `${code} has duplicate lastNames`);
+    for (const fn of info.firstNames) {
+      assert.ok(!fn.includes(' '), `${code} firstName "${fn}" must be a single token`);
+    }
+  }
+
+  // Every generated player has a valid nationality whose first/last name belongs to that country's object
+  const demo = createDemoLeagueState('u_nat', 'Tester', 'nat_age_seed');
+  assert.ok(demo.players.length > 100);
+  const seenCountries = new Set<string>();
+  for (const p of demo.players) {
+    assert.ok(isValidCountryCode(p.nationality), `Invalid nationality ${p.nationality}`);
+    seenCountries.add(p.nationality);
+
+    const country = COUNTRY_CATALOG[p.nationality];
+    const parts = p.name.replace(/\s+Jr\.$/, '').split(' ');
+    const firstName = parts[0];
+    const lastName = parts.slice(1).join(' ');
+    assert.ok(
+      country.firstNames.includes(firstName),
+      `First name "${firstName}" of "${p.name}" not in ${p.nationality} firstNames`
+    );
+    assert.ok(
+      country.lastNames.includes(lastName),
+      `Last name "${lastName}" of "${p.name}" not in ${p.nationality} lastNames`
+    );
+
+    const maxExpected = p.position === 'POR' ? 37 : 36;
+    assert.ok(
+      p.age >= MIN_PLAYER_AGE && p.age <= maxExpected,
+      `Player ${p.name} (${p.position}) age ${p.age} out of ${MIN_PLAYER_AGE}..${maxExpected}`
+    );
+  }
+  assert.ok(seenCountries.size >= 8, `Expected diverse nationalities, got ${seenCountries.size}`);
+
+  // Nationality inference resolves distinctive & historic football names accurately from COUNTRY_CATALOG
+  assert.equal(inferCountryFromPlayerName('Takefusa Kubo'), 'JP');
+  assert.equal(inferCountryFromPlayerName('Daan De Vries'), 'NL');
+  assert.equal(inferCountryFromPlayerName('Luka Kovacic'), 'HR');
+  assert.equal(inferCountryFromPlayerName('Robert Lewandowski'), 'PL');
+  assert.equal(inferCountryFromPlayerName('Matteo Moretti'), 'IT');
+  assert.equal(inferCountryFromPlayerName('Jonas Vogel'), 'DE');
+  assert.equal(inferCountryFromPlayerName('Finidi George'), 'NG');
+  assert.equal(inferCountryFromPlayerName('Robert Jarni'), 'HR');
+  assert.equal(inferCountryFromPlayerName('Diego Maradona'), 'AR');
+  assert.equal(inferCountryFromPlayerName('Zinedine Zidane'), 'FR');
+  assert.equal(inferCountryFromPlayerName('Johan Cruyff'), 'NL');
+  assert.equal(inferCountryFromPlayerName('Emilio Butragueño'), 'ES');
+  assert.equal(inferCountryFromPlayerName('Ronaldinho Gaúcho'), 'BR');
+  assert.equal(inferCountryFromPlayerName('Pep Guardiola'), 'ES');
+  assert.equal(inferCountryFromPlayerName('Karl-Heinz Rummenigge'), 'DE');
+  assert.equal(inferCountryFromPlayerName('Edinson Cavani'), 'UY');
+  assert.equal(inferCountryFromPlayerName('Bobby Charlton'), 'EN');
+
+  // Age generation determinism & stage labels
+  const rngA = createSeededRng('age_det_1');
+  const rngB = createSeededRng('age_det_1');
+  assert.equal(generatePlayerAge('DC', 82, rngA), generatePlayerAge('DC', 82, rngB));
+  assert.equal(getPlayerAgeStage(19).stage, 'prospect');
+  assert.equal(getPlayerAgeStage(26).stage, 'prime');
+  assert.equal(getPlayerAgeStage(31).stage, 'veteran');
+  assert.equal(getPlayerAgeStage(36).stage, 'legend');
+  assert.equal(getPlayerAgeStage(Number.NaN).stage, 'prime');
+
+  // Season rollover aging: +1 year, prospect grows (+1 primary stat), late veteran declines (-1 primary stat)
+  const rngAge = createSeededRng('season_aging');
+  const youngDc = { ...generatePlayerForTargetOvr('y1', 'c1', 'DC', 62, rngAge), age: 19 };
+  const agedYoung = agePlayerForNewSeason(youngDc);
+  assert.equal(agedYoung.age, 20);
+  assert.equal(agedYoung.stats.atk, Math.min(99, youngDc.stats.atk + 1));
+
+  const vetDc = { ...generatePlayerForTargetOvr('v1', 'c1', 'DC', 78, rngAge), age: 35 };
+  const agedVet = agePlayerForNewSeason(vetDc);
+  assert.equal(agedVet.age, 36);
+  assert.equal(agedVet.stats.atk, Math.max(40, vetDc.stats.atk - 1));
+
+  // Complete a full season and verify owned players aged by +1 year
+  let seasonLeague = createDemoLeagueState('u_age_s', 'Rubén', 'season_age_seed');
+  const firstPlayerBefore = seasonLeague.players.find((p) => p.ownerClubId !== null)!;
+  const ageBefore = firstPlayerBefore.age;
+  for (let r = 1; r <= seasonLeague.totalRounds; r++) {
+    seasonLeague = startCurrentRoundMatches(seasonLeague);
+    seasonLeague = completeCurrentRound(seasonLeague);
+  }
+  const firstPlayerAfter = seasonLeague.players.find((p) => p.id === firstPlayerBefore.id)!;
+  assert.equal(firstPlayerAfter.age, Math.min(MAX_PLAYER_AGE, ageBefore + 1));
+
+  // Verify Firestore pack/unpack preserves the +1 season aging & exact nationality without drifting back
+  const packedAged = packStateSnapshot(seasonLeague);
+  const unpackedAged = unpackStateSnapshot(packedAged)!;
+  const restoredAfterSeason = unpackedAged.players.find((p) => p.id === firstPlayerBefore.id)!;
+  assert.equal(restoredAfterSeason.age, firstPlayerAfter.age);
+  assert.equal(restoredAfterSeason.nationality, firstPlayerAfter.nationality);
+
+  // Legacy 'GB' -> 'EN' migration preserves English nationality even for shared surnames
+  const legacyGbLeague = {
+    ...demo,
+    players: demo.players.map((p, idx) =>
+      idx === 0
+        ? ({ ...p, name: 'Owen Cooper', nationality: 'GB' } as unknown as (typeof demo.players)[number])
+        : p
+    ),
+  };
+  const migratedGb = migrateLeagueState(legacyGbLeague);
+  assert.equal(migratedGb.players[0].nationality, 'EN');
+
+  // Legacy migration backfills missing nationality & age deterministically
+  const legacyNoMeta = {
+    ...demo,
+    players: demo.players.map((p) => {
+      const clone = { ...p } as Record<string, unknown>;
+      delete clone.nationality;
+      delete clone.age;
+      return clone as unknown as (typeof demo.players)[number];
+    }),
+  };
+  const mig1 = migrateLeagueState(legacyNoMeta);
+  const mig2 = migrateLeagueState(legacyNoMeta);
+  for (let i = 0; i < mig1.players.length; i++) {
+    assert.ok(isValidCountryCode(mig1.players[i].nationality));
+    assert.ok(mig1.players[i].age >= MIN_PLAYER_AGE && mig1.players[i].age <= MAX_PLAYER_AGE);
+    assert.equal(mig1.players[i].nationality, mig2.players[i].nationality);
+    assert.equal(mig1.players[i].age, mig2.players[i].age);
+  }
 });
