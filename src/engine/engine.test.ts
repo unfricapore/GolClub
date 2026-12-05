@@ -1113,3 +1113,55 @@ test('Player progression history tracks match, training, and aging deltas, caps 
   const restoredFree = unpacked.players.find((p) => p.id === untouchedFreeAgent.id)!;
   assert.equal(restoredFree.progression, undefined);
 });
+
+test('Market transfer history records detailed competing bids only when 2+ clubs bid on the same player', () => {
+  let lg = createNewLeagueLobby({
+    leagueName: 'Liga Subastas',
+    gameMode: 'arcade',
+    maxTeams: 10,
+    matchesPerDay: 1,
+    marketSize: 16,
+    adminId: 'u_a',
+    managerName: 'Rubén',
+    clubName: 'Gamba Alioli',
+    primaryColor: '#15803D',
+    secondaryColor: '#FDE047',
+  });
+  lg = requestJoinLeague(lg, 'u_b', 'Carlos', 'Unión Costera', '#1D4ED8', '#FFFFFF');
+  const c2Pending = lg.clubs.find((c) => c.userId === 'u_b')!;
+  lg = approvePendingMember(lg, c2Pending.id);
+  lg = startLeagueSeason(lg);
+
+  const [c1, c2] = getArcadeRequiredReadyClubs(lg);
+  const affordable = lg.players
+    .filter((p) => p.ownerClubId === null && p.marketValue + 200_000 <= Math.min(c1.budget, c2.budget))
+    .sort((a, b) => a.marketValue - b.marketValue);
+  assert.ok(affordable.length >= 2);
+
+  const contested = affordable[0];
+  const uncontested = affordable[1];
+
+  // 2 clubs bid on `contested`, only 1 club bids on `uncontested`
+  lg = placeBlindMarketBid(lg, c1.id, contested.id, contested.marketValue + 100_000);
+  lg = placeBlindMarketBid(lg, c2.id, contested.id, contested.marketValue + 180_000);
+  lg = placeBlindMarketBid(lg, c1.id, uncontested.id, uncontested.marketValue + 50_000);
+
+  lg = resolveDailyMarketAndRotate(lg);
+
+  const contestedTransfer = lg.transferHistory.find((t) => t.playerId === contested.id);
+  assert.ok(contestedTransfer, 'Contested transfer must exist in history');
+  assert.equal(contestedTransfer.toClubId, c2.id);
+  assert.ok(Array.isArray(contestedTransfer.bids) && contestedTransfer.bids.length >= 2);
+  assert.equal(contestedTransfer.bids[0].clubId, c2.id);
+  assert.equal(contestedTransfer.bids[0].won, true);
+  assert.ok(
+    contestedTransfer.bids.some(
+      (b) => b.clubId === c1.id && b.won === false && b.amount === contested.marketValue + 100_000
+    )
+  );
+
+  // Verify pack/unpack preserves transfer bids breakdown
+  const unpacked = unpackStateSnapshot(packStateSnapshot(lg))!;
+  const restoredTransfer = unpacked.transferHistory.find((t) => t.playerId === contested.id);
+  assert.deepEqual(restoredTransfer?.bids, contestedTransfer.bids);
+});

@@ -167,6 +167,16 @@ export interface TransferOffer {
 
 export type TransferKind = 'market_buy' | 'cpu_sale' | 'direct_transfer';
 
+export interface TransferBidSummary {
+  clubId: string;
+  clubName: string;
+  managerName?: string;
+  isBot?: boolean;
+  amount: number;
+  won: boolean;
+  insufficientFunds?: boolean;
+}
+
 export interface TransferHistoryEntry {
   id: string;
   kind: TransferKind;
@@ -192,6 +202,7 @@ export interface TransferHistoryEntry {
   toShortName?: string;
   toPrimaryColor?: string;
   toSecondaryColor?: string;
+  bids?: TransferBidSummary[]; // Present on market_buy when 2+ clubs competed in the blind auction
 }
 
 export type MatchEventKind =

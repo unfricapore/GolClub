@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { ArrowRight, Check, History, RefreshCw, Send, Wallet, X } from 'lucide-react';
+import { ArrowRight, Check, Flame, History, RefreshCw, Send, Wallet, X } from 'lucide-react';
 import type {
   Club,
   LeagueState,
@@ -167,11 +167,21 @@ export const MarketTab: React.FC<MarketTabProps> = ({
       .sort((a, b) => b.createdAt - a.createdAt)
       .filter((entry) => {
         if (historyScope === 'mine') {
-          if (entry.fromClubId !== myClub.id && entry.toClubId !== myClub.id) return false;
+          const iCompeted = entry.bids?.some((b) => b.clubId === myClub.id) ?? false;
+          if (entry.fromClubId !== myClub.id && entry.toClubId !== myClub.id && !iCompeted) {
+            return false;
+          }
         }
         if (historyKind !== 'all' && entry.kind !== historyKind) return false;
         if (historyClubId !== 'ALL') {
-          if (entry.fromClubId !== historyClubId && entry.toClubId !== historyClubId) return false;
+          const clubCompeted = entry.bids?.some((b) => b.clubId === historyClubId) ?? false;
+          if (
+            entry.fromClubId !== historyClubId &&
+            entry.toClubId !== historyClubId &&
+            !clubCompeted
+          ) {
+            return false;
+          }
         }
         return true;
       });
@@ -1058,114 +1068,231 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                 const avatarPrimary = toLive?.primaryColor ?? entry.toPrimaryColor ?? fromLive?.primaryColor ?? entry.fromPrimaryColor ?? '#334155';
                 const avatarSecondary = toLive?.secondaryColor ?? entry.toSecondaryColor ?? fromLive?.secondaryColor ?? entry.fromSecondaryColor ?? '#F8FAFC';
 
+                const iCompeted = entry.bids?.some((b) => b.clubId === myClub.id) ?? false;
                 const isInvolvingMe =
-                  entry.fromClubId === myClub.id || entry.toClubId === myClub.id;
+                  entry.fromClubId === myClub.id || entry.toClubId === myClub.id || iCompeted;
+                const multiBids =
+                  entry.bids && entry.bids.length >= 2 ? entry.bids : null;
+                const runnerUpBid = multiBids
+                  ? multiBids.find((b) => !b.won && !b.insufficientFunds)
+                  : undefined;
+                const winningMargin =
+                  runnerUpBid && entry.amount >= runnerUpBid.amount
+                    ? entry.amount - runnerUpBid.amount
+                    : null;
 
                 return (
                   <div
                     key={entry.id}
-                    className={`px-4 sm:px-5 py-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3 transition-colors ${
+                    className={`px-4 sm:px-5 py-3.5 space-y-2.5 transition-colors ${
                       isInvolvingMe
                         ? 'bg-[var(--bg-highlight)]/65 hover:bg-[var(--bg-highlight)]'
                         : 'hover:bg-[var(--bg-hover)]/50'
                     }`}
                   >
-                    {/* Player info + movement type */}
-                    <div className="flex items-center gap-3 min-w-0">
-                      <PlayerAvatar
-                        seed={entry.playerAvatarSeed}
-                        tier={tier}
-                        primaryColor={avatarPrimary}
-                        secondaryColor={avatarSecondary}
-                        size={40}
-                      />
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                          {entry.playerNationality && (
-                            <CountryFlag code={entry.playerNationality} size={14} />
-                          )}
-                          <span className="font-semibold text-sm text-[var(--text-primary)] truncate">
-                            {entry.playerName}
-                          </span>
-                          {typeof entry.playerAge === 'number' && (
-                            <span className="text-[11px] font-mono text-[var(--text-secondary)] tabular-nums">
-                              {entry.playerAge}a
+                    <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                      {/* Player info + movement type */}
+                      <div className="flex items-center gap-3 min-w-0">
+                        <PlayerAvatar
+                          seed={entry.playerAvatarSeed}
+                          tier={tier}
+                          primaryColor={avatarPrimary}
+                          secondaryColor={avatarSecondary}
+                          size={40}
+                        />
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            {entry.playerNationality && (
+                              <CountryFlag code={entry.playerNationality} size={14} />
+                            )}
+                            <span className="font-semibold text-sm text-[var(--text-primary)] truncate">
+                              {entry.playerName}
                             </span>
-                          )}
-                          <span
-                            title={getPositionFullName(entry.playerPosition)}
-                            className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-inner)] font-mono text-[10px] font-bold text-[var(--text-primary)] cursor-help"
-                          >
-                            {entry.playerPosition}
-                          </span>
-                          <span
-                            className={`px-1.5 py-0.5 rounded font-mono text-[11px] font-bold tabular-nums ${getOvrBadgeClass(
-                              entry.playerOvr
-                            )}`}
-                          >
-                            {entry.playerOvr}
-                          </span>
-                          <span
-                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold whitespace-nowrap ${kindMeta.badgeClass}`}
-                          >
-                            {kindMeta.label}
-                          </span>
+                            {typeof entry.playerAge === 'number' && (
+                              <span className="text-[11px] font-mono text-[var(--text-secondary)] tabular-nums">
+                                {entry.playerAge}a
+                              </span>
+                            )}
+                            <span
+                              title={getPositionFullName(entry.playerPosition)}
+                              className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-inner)] font-mono text-[10px] font-bold text-[var(--text-primary)] cursor-help"
+                            >
+                              {entry.playerPosition}
+                            </span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded font-mono text-[11px] font-bold tabular-nums ${getOvrBadgeClass(
+                                entry.playerOvr
+                              )}`}
+                            >
+                              {entry.playerOvr}
+                            </span>
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold whitespace-nowrap ${kindMeta.badgeClass}`}
+                            >
+                              {kindMeta.label}
+                            </span>
+                            {multiBids && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#FEF3C7] dark:bg-[#B45309]/25 text-[#92400E] dark:text-[#FDE68A] border border-[#F5C84B] dark:border-[#D97706]/60 whitespace-nowrap">
+                                <Flame className="w-2.5 h-2.5" />
+                                {multiBids.length} pujas
+                              </span>
+                            )}
+                          </div>
+
+                          {/* Origin -> Destination */}
+                          <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-[var(--text-secondary)]">
+                            <span className="inline-flex items-center gap-1.5 min-w-0">
+                              {entry.fromClubId ? (
+                                <ClubCrest
+                                  primaryColor={fromLive?.primaryColor ?? entry.fromPrimaryColor ?? '#475569'}
+                                  secondaryColor={fromLive?.secondaryColor ?? entry.fromSecondaryColor ?? '#FFFFFF'}
+                                  shortName={fromLive?.shortName ?? entry.fromShortName ?? 'CLB'}
+                                  size={18}
+                                />
+                              ) : (
+                                <span className="w-2 h-2 rounded-full bg-[#22C55E]" />
+                              )}
+                              <span className="font-medium text-[var(--text-primary)] truncate max-w-[140px] sm:max-w-[180px]">
+                                {fromLive?.clubName ?? entry.fromClubName}
+                              </span>
+                            </span>
+
+                            <ArrowRight className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+
+                            <span className="inline-flex items-center gap-1.5 min-w-0">
+                              {entry.toClubId ? (
+                                <ClubCrest
+                                  primaryColor={toLive?.primaryColor ?? entry.toPrimaryColor ?? '#475569'}
+                                  secondaryColor={toLive?.secondaryColor ?? entry.toSecondaryColor ?? '#FFFFFF'}
+                                  shortName={toLive?.shortName ?? entry.toShortName ?? 'CLB'}
+                                  size={18}
+                                />
+                              ) : (
+                                <span className="w-2 h-2 rounded-full bg-[#F59E0B]" />
+                              )}
+                              <span className="font-medium text-[var(--text-primary)] truncate max-w-[140px] sm:max-w-[180px]">
+                                {toLive?.clubName ?? entry.toClubName}
+                              </span>
+                            </span>
+                          </div>
                         </div>
+                      </div>
 
-                        {/* Origin -> Destination */}
-                        <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-[var(--text-secondary)]">
-                          <span className="inline-flex items-center gap-1.5 min-w-0">
-                            {entry.fromClubId ? (
-                              <ClubCrest
-                                primaryColor={fromLive?.primaryColor ?? entry.fromPrimaryColor ?? '#475569'}
-                                secondaryColor={fromLive?.secondaryColor ?? entry.fromSecondaryColor ?? '#FFFFFF'}
-                                shortName={fromLive?.shortName ?? entry.fromShortName ?? 'CLB'}
-                                size={18}
-                              />
-                            ) : (
-                              <span className="w-2 h-2 rounded-full bg-[#22C55E]" />
-                            )}
-                            <span className="font-medium text-[var(--text-primary)] truncate max-w-[140px] sm:max-w-[180px]">
-                              {fromLive?.clubName ?? entry.fromClubName}
-                            </span>
-                          </span>
-
-                          <ArrowRight className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-
-                          <span className="inline-flex items-center gap-1.5 min-w-0">
-                            {entry.toClubId ? (
-                              <ClubCrest
-                                primaryColor={toLive?.primaryColor ?? entry.toPrimaryColor ?? '#475569'}
-                                secondaryColor={toLive?.secondaryColor ?? entry.toSecondaryColor ?? '#FFFFFF'}
-                                shortName={toLive?.shortName ?? entry.toShortName ?? 'CLB'}
-                                size={18}
-                              />
-                            ) : (
-                              <span className="w-2 h-2 rounded-full bg-[#F59E0B]" />
-                            )}
-                            <span className="font-medium text-[var(--text-primary)] truncate max-w-[140px] sm:max-w-[180px]">
-                              {toLive?.clubName ?? entry.toClubName}
-                            </span>
-                          </span>
+                      {/* Exact Amount + Round & Timestamp */}
+                      <div className="flex md:flex-col items-center md:items-end justify-between md:justify-center gap-1 shrink-0 pl-13 md:pl-0">
+                        <div className="font-mono text-sm sm:text-base font-bold text-[var(--accent-bright)] tabular-nums">
+                          {formatExactMoney(entry.amount)}
+                        </div>
+                        <div className="text-[11px] font-mono text-[var(--text-muted)] tabular-nums">
+                          J{entry.round} (T{entry.season}) ·{' '}
+                          {new Date(entry.createdAt).toLocaleString('es-ES', {
+                            day: '2-digit',
+                            month: '2-digit',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
                         </div>
                       </div>
                     </div>
 
-                    {/* Exact Amount + Round & Timestamp */}
-                    <div className="flex md:flex-col items-center md:items-end justify-between md:justify-center gap-1 shrink-0 pl-13 md:pl-0">
-                      <div className="font-mono text-sm sm:text-base font-bold text-[var(--accent-bright)] tabular-nums">
-                        {formatExactMoney(entry.amount)}
+                    {/* Detailed Competing Bids Breakdown (shown whenever 2+ clubs bid for this player) */}
+                    {multiBids && (
+                      <div className="md:ml-[52px] rounded-lg bg-[var(--bg-elevated)]/90 border border-[var(--border-inner)] px-3 py-2 space-y-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+                          <span>Detalle de la subasta ({multiBids.length} clubes)</span>
+                          {winningMargin !== null && (
+                            <span className="font-mono normal-case text-[#B45309] dark:text-[#FDE68A]">
+                              Ganó por +{formatExactMoney(winningMargin)}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="divide-y divide-[var(--border-inner)]/70">
+                          {multiBids.map((b, bIdx) => {
+                            const bClub = clubMap.get(b.clubId);
+                            const isMe = b.clubId === myClub.id;
+                            const diffFromWin = b.amount - entry.amount;
+                            return (
+                              <div
+                                key={`${entry.id}_bid_${b.clubId}_${bIdx}`}
+                                className="py-1.5 first:pt-0.5 last:pb-0.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <span
+                                    className={`font-mono text-[10px] font-bold w-5 text-center rounded py-0.5 shrink-0 ${
+                                      b.won
+                                        ? 'bg-[#DCFCE7] dark:bg-[#15803D]/35 text-[#166534] dark:text-[#86EFAC]'
+                                        : 'bg-[var(--bg-card)] text-[var(--text-muted)]'
+                                    }`}
+                                  >
+                                    {bIdx + 1}º
+                                  </span>
+                                  {bClub ? (
+                                    <ClubCrest
+                                      primaryColor={bClub.primaryColor}
+                                      secondaryColor={bClub.secondaryColor}
+                                      shortName={bClub.shortName}
+                                      size={16}
+                                    />
+                                  ) : (
+                                    <span className="w-2 h-2 rounded-full bg-[var(--text-muted)] shrink-0" />
+                                  )}
+                                  <span
+                                    className={`truncate ${
+                                      b.won || isMe
+                                        ? 'font-semibold text-[var(--text-primary)]'
+                                        : 'text-[var(--text-secondary)]'
+                                    }`}
+                                  >
+                                    {bClub?.clubName ?? b.clubName}
+                                  </span>
+                                  <span className="text-[11px] text-[var(--text-muted)] truncate">
+                                    {b.isBot
+                                      ? '(Bot IA)'
+                                      : b.managerName
+                                        ? `(${b.managerName})`
+                                        : ''}
+                                  </span>
+                                  {isMe && (
+                                    <span className="px-1.5 py-0.2 rounded bg-[var(--bg-highlight)] border border-[var(--accent-primary)]/40 text-[10px] font-bold text-[var(--accent-bright)]">
+                                      Tú
+                                    </span>
+                                  )}
+                                </div>
+
+                                <div className="flex items-center gap-2 font-mono tabular-nums shrink-0">
+                                  {b.won ? (
+                                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[#DCFCE7] dark:bg-[#15803D]/30 text-[#166534] dark:text-[#86EFAC] text-[10px] font-bold">
+                                      <Check className="w-2.5 h-2.5" />
+                                      Ganadora
+                                    </span>
+                                  ) : b.insufficientFunds ? (
+                                    <span className="px-1.5 py-0.5 rounded bg-[#FEF3C7] dark:bg-[#B45309]/30 text-[#92400E] dark:text-[#FDE68A] text-[10px] font-semibold">
+                                      Sin fondos
+                                    </span>
+                                  ) : (
+                                    <span className="text-[11px] text-[var(--text-muted)]">
+                                      {diffFromWin < 0
+                                        ? formatExactMoney(diffFromWin)
+                                        : 'Empate (desempate por hora)'}
+                                    </span>
+                                  )}
+                                  <span
+                                    className={`text-xs font-bold ${
+                                      b.won
+                                        ? 'text-[var(--accent-bright)]'
+                                        : 'text-[var(--text-primary)]'
+                                    }`}
+                                  >
+                                    {formatExactMoney(b.amount)}
+                                  </span>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
                       </div>
-                      <div className="text-[11px] font-mono text-[var(--text-muted)] tabular-nums">
-                        J{entry.round} (T{entry.season}) ·{' '}
-                        {new Date(entry.createdAt).toLocaleString('es-ES', {
-                          day: '2-digit',
-                          month: '2-digit',
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })}
-                      </div>
-                    </div>
+                    )}
                   </div>
                 );
               })}

@@ -11,6 +11,7 @@ import type {
   Player,
   SponsorContract,
   TicketPriceLevel,
+  TransferBidSummary,
   TransferHistoryEntry,
   TransferKind,
 } from '../types/game';
@@ -75,10 +76,22 @@ function makeTransferEntry(params: {
   player: Player;
   fromClub?: Club | null;
   toClub?: Club | null;
+  bids?: TransferBidSummary[];
   createdAt?: number;
   suffix?: string;
 }): TransferHistoryEntry {
-  const { kind, season, round, amount, player, fromClub, toClub, createdAt = Date.now(), suffix = '' } = params;
+  const {
+    kind,
+    season,
+    round,
+    amount,
+    player,
+    fromClub,
+    toClub,
+    bids,
+    createdAt = Date.now(),
+    suffix = '',
+  } = params;
   return {
     id: `tr_${createdAt}_${Math.floor(Math.random() * 100000)}${suffix}`,
     kind,
@@ -104,6 +117,7 @@ function makeTransferEntry(params: {
     toShortName: toClub?.shortName,
     toPrimaryColor: toClub?.primaryColor,
     toSecondaryColor: toClub?.secondaryColor,
+    ...(bids && bids.length >= 2 ? { bids } : {}),
   };
 }
 
@@ -842,9 +856,14 @@ export function resolveDailyMarketAndRotate(league: LeagueState): LeagueState {
     const player = players.find((p) => p.id === playerId && p.ownerClubId === null);
     if (!player) continue;
     const sortedBids = [...bids].sort((a, b) => b.amount - a.amount || a.createdAt - b.createdAt);
+    const failedFundsBidIds = new Set<string>();
 
     for (const bid of sortedBids) {
       const club = clubs.find((c) => c.id === bid.clubId);
+      if (club && club.budget < bid.amount) {
+        failedFundsBidIds.add(bid.id);
+        continue;
+      }
       if (club && club.budget >= bid.amount) {
         players = players.map((p) =>
           p.id === player.id
@@ -871,6 +890,24 @@ export function resolveDailyMarketAndRotate(league: LeagueState): LeagueState {
 
         clubs = clubs.map((c) => (c.id === club.id ? updatedClub : c));
 
+        const bidBreakdown: TransferBidSummary[] | undefined =
+          sortedBids.length >= 2
+            ? sortedBids.map((b) => {
+                const bidderClub = clubs.find((c) => c.id === b.clubId);
+                return {
+                  clubId: b.clubId,
+                  clubName: bidderClub?.clubName ?? 'Club',
+                  ...(bidderClub && !bidderClub.isBot
+                    ? { managerName: bidderClub.managerName }
+                    : {}),
+                  ...(bidderClub?.isBot ? { isBot: true } : {}),
+                  amount: Math.round(b.amount),
+                  won: b.id === bid.id,
+                  ...(failedFundsBidIds.has(b.id) ? { insufficientFunds: true } : {}),
+                };
+              })
+            : undefined;
+
         newTransfers.push(
           makeTransferEntry({
             kind: 'market_buy',
@@ -880,13 +917,17 @@ export function resolveDailyMarketAndRotate(league: LeagueState): LeagueState {
             player,
             fromClub: null,
             toClub: updatedClub,
+            bids: bidBreakdown,
             suffix: `_${player.id}`,
           })
         );
+        const rivalCount = sortedBids.length - 1;
         newFeeds.push(
           makeFeed(
             'transfer',
-            `${club.isBot ? club.clubName : `${club.managerName} (${club.clubName})`} fichó a ${player.name} (${player.position} · ${player.ovr} OVR) por ${formatExactMoney(bid.amount)}.`,
+            `${club.isBot ? club.clubName : `${club.managerName} (${club.clubName})`} fichó a ${player.name} (${player.position} · ${player.ovr} OVR) por ${formatExactMoney(bid.amount)}${
+              rivalCount > 0 ? ` (ganó subasta de ${sortedBids.length} pujas)` : ''
+            }.`,
             `_${player.id}`
           )
         );
