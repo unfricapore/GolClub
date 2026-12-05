@@ -26,6 +26,7 @@ import {
 import { getCountryInfo } from '../engine/nationalities';
 import { buildAutoLineup } from '../engine/generators';
 import { CountryFlag } from '../components/CountryFlag';
+import { PlayerProgressionBadge } from '../components/PlayerProgressionBadge';
 import {
   getOvrBadgeClass,
   getStatBadgeClass,
@@ -881,6 +882,11 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                     >
                       {effOvr}
                     </span>
+                    {player.progression && (
+                      <span className="absolute -bottom-1.5 -left-1.5">
+                        <PlayerProgressionBadge player={player} compact />
+                      </span>
+                    )}
                   </div>
 
                   <div className="mt-0.5 inline-flex items-center gap-1 px-1.5 py-0.5 bg-[#0B1410]/85 rounded text-[10px] font-semibold text-white whitespace-nowrap max-w-[104px]">
@@ -1025,12 +1031,15 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                         </div>
                       </div>
                     </div>
-                    <div
-                      className={`font-mono text-sm font-bold tabular-nums shrink-0 px-2 py-0.5 rounded-md ${getOvrBadgeClass(
-                        p.ovr
-                      )}`}
-                    >
-                      {p.ovr}
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <PlayerProgressionBadge player={p} compact />
+                      <div
+                        className={`font-mono text-sm font-bold tabular-nums px-2 py-0.5 rounded-md ${getOvrBadgeClass(
+                          p.ovr
+                        )}`}
+                      >
+                        {p.ovr}
+                      </div>
                     </div>
                   </button>
                 );
@@ -1205,24 +1214,55 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                         {getTierLabel(tier)}
                       </span>
                     </td>
-                    <td className="py-2.5 px-2 text-right font-mono text-sm tabular-nums">
-                      <span className={`inline-block px-2 py-0.5 rounded ${getOvrBadgeClass(p.ovr)}`}>
-                        {p.ovr}
-                      </span>
+                    <td className="py-2.5 px-2 text-right font-mono text-sm tabular-nums whitespace-nowrap">
+                      <div className="inline-flex items-center justify-end gap-1.5">
+                        <PlayerProgressionBadge player={p} />
+                        <span className={`inline-block px-2 py-0.5 rounded ${getOvrBadgeClass(p.ovr)}`}>
+                          {p.ovr}
+                        </span>
+                      </div>
                     </td>
                     {(
-                      [p.stats.atk, p.stats.def, p.stats.gk, p.stats.pas, p.stats.dri] as const
-                    ).map((val, idx) => (
-                      <td key={idx} className="py-2.5 px-1.5 text-right font-mono text-xs tabular-nums">
-                        <span
-                          className={`inline-block min-w-[28px] text-center px-1.5 py-0.5 rounded ${getStatBadgeClass(
-                            val
-                          )}`}
+                      [
+                        ['atk', p.stats.atk],
+                        ['def', p.stats.def],
+                        ['gk', p.stats.gk],
+                        ['pas', p.stats.pas],
+                        ['dri', p.stats.dri],
+                      ] as const
+                    ).map(([statKey, val]) => {
+                      const delta = p.progression?.statDeltas[statKey] ?? 0;
+                      return (
+                        <td
+                          key={statKey}
+                          className="py-2.5 px-1.5 text-right font-mono text-xs tabular-nums whitespace-nowrap"
                         >
-                          {val}
-                        </span>
-                      </td>
-                    ))}
+                          <span
+                            title={
+                              delta !== 0
+                                ? `Evolución acumulada: ${delta > 0 ? `+${delta}` : delta}`
+                                : undefined
+                            }
+                            className={`inline-flex items-center justify-center gap-0.5 min-w-[28px] text-center px-1.5 py-0.5 rounded ${getStatBadgeClass(
+                              val
+                            )}`}
+                          >
+                            <span>{val}</span>
+                            {delta !== 0 && (
+                              <span
+                                className={`text-[9px] font-bold leading-none ${
+                                  delta > 0
+                                    ? 'text-[#15803D] dark:text-[#86EFAC]'
+                                    : 'text-[#B91C1C] dark:text-[#FCA5A5]'
+                                }`}
+                              >
+                                {delta > 0 ? `+${delta}` : delta}
+                              </span>
+                            )}
+                          </span>
+                        </td>
+                      );
+                    })}
                     <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums whitespace-nowrap">
                       <div className="font-semibold text-[var(--text-primary)]">
                         {formatExactMoney(p.marketValue)}

@@ -32,6 +32,7 @@ import {
   getEffectiveOvr,
   getTierFromOvr,
   MINIGAME_META,
+  recordPlayerProgression,
   sortStandings,
   SPONSOR_CATALOG,
   STAT_SHORT_LABELS,
@@ -578,11 +579,16 @@ export function resolveDailyTrainingCutoff(league: LeagueState): LeagueState {
 
     for (const entry of ranking) {
       if (entry.mainDelta !== 0 || entry.otherDelta !== 0) {
-        players = players.map((p) =>
-          p.ownerClubId === entry.clubId
-            ? applyTrainingDeltaToPlayer(p, type, entry.mainDelta, entry.otherDelta)
-            : p
-        );
+        players = players.map((p) => {
+          if (p.ownerClubId !== entry.clubId) return p;
+          const updated = applyTrainingDeltaToPlayer(p, type, entry.mainDelta, entry.otherDelta);
+          return recordPlayerProgression(p, updated, {
+            season: league.currentSeason,
+            round: league.currentRound || 1,
+            source: 'training',
+            statKey: meta.statKey,
+          });
+        });
       }
       const club = clubById.get(entry.clubId);
       if (!club) continue;
@@ -1512,7 +1518,7 @@ export function completeCurrentRound(league: LeagueState): LeagueState {
     );
 
     // Advance age (+1 year) for all owned players at the close of the season
-    players = players.map((p) => (p.ownerClubId ? agePlayerForNewSeason(p) : p));
+    players = players.map((p) => (p.ownerClubId ? agePlayerForNewSeason(p, league.currentSeason) : p));
 
     return {
       ...league,

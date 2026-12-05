@@ -27,10 +27,12 @@ import {
   getPositionLine,
   isValidPosition,
   MAX_PLAYER_AGE,
+  MAX_PLAYER_PROGRESSION_EVENTS,
   migrateLeagueState,
   MIN_PLAYER_AGE,
   parseFormattedMoneyInput,
   POSITION_TACTICAL_ORDER,
+  recordPlayerProgression,
 } from './calculations';
 import {
   ALL_COUNTRY_CODES,
@@ -1035,4 +1037,79 @@ test('Arcade Mode: 3-friend Ready-Check rotates market + starts 1-min matches, t
   const switchedToClassic = setLeagueGameMode(forcedLive, 'classic');
   assert.equal(switchedToClassic.gameMode, 'classic');
   assert.deepEqual(switchedToClassic.arcadeReadyClubIds, []);
+});
+
+test('Player progression history tracks match, training, and aging deltas, caps ring buffer, and packs/unpacks compactly', () => {
+  // 1. Match performance progression in Arcade Mode
+  let lg = createDemoLeagueState('u_prog', 'Rubén', 'prog_seed');
+  lg = setLeagueGameMode(lg, 'arcade');
+  lg = advanceArcadePhase(lg, 'prep', 1, 10_000, false);
+  lg = advanceArcadePhase(lg, 'live', 1, 70_000, false);
+
+  const evolvedAfterMatch = lg.players.filter(
+    (p) => p.progression && p.progression.events.some((e) => e.source === 'match')
+  );
+  assert.ok(evolvedAfterMatch.length > 0, 'Expected match performance progression events');
+  const sampleMatchPlayer = evolvedAfterMatch[0];
+  const matchEv = sampleMatchPlayer.progression!.events[0];
+  assert.equal(matchEv.source, 'match');
+  assert.equal(matchEv.season, 1);
+  assert.equal(matchEv.round, 1);
+  assert.ok(typeof matchEv.matchRating === 'number' && matchEv.matchRating >= 3 && matchEv.matchRating <= 10);
+
+  // Untouched free-agent market players must keep progression undefined (0 extra bytes)
+  const untouchedFreeAgent = lg.players.find((p) => p.ownerClubId === null)!;
+  assert.equal(untouchedFreeAgent.progression, undefined);
+
+  // 2. Classic daily training progression
+  let classic = createDemoLeagueState('u_prog_c', 'Rubén', 'prog_classic_seed');
+  const myClub = classic.clubs.find((c) => !c.isBot && !c.isSimulatedFriend)!;
+  classic = recordMinigameAttempt(classic, myClub.id, 'ataque', 999);
+  classic = resolveDailyTrainingCutoff(classic);
+  const trainedPlayer = classic.players.find(
+    (p) =>
+      p.ownerClubId === myClub.id &&
+      p.progression?.events.some((e) => e.source === 'training' && e.statKey === 'atk')
+  );
+  assert.ok(trainedPlayer, 'Expected training progression event on human club player');
+
+  // 3. Seasonal aging progression
+  const rng = createSeededRng('prog_age_seed');
+  const prospect = { ...generatePlayerForTargetOvr('pr_1', myClub.id, 'DC', 62, rng), age: 19 };
+  const aged = agePlayerForNewSeason(prospect, 2);
+  assert.ok(aged.progression, 'Prospect aging +1 must record progression');
+  assert.equal(aged.progression!.events[0].source, 'age');
+  assert.equal(aged.progression!.events[0].season, 2);
+  assert.equal(aged.progression!.events[0].round, 0);
+  assert.equal(aged.progression!.statDeltas.atk, 1);
+
+  // 4. Ring buffer cap at MAX_PLAYER_PROGRESSION_EVENTS while preserving cumulative statDeltas & baseOvr
+  let cur = generatePlayerForTargetOvr('ring_1', myClub.id, 'DC', 55, rng);
+  const initialOvr = cur.ovr;
+  for (let i = 1; i <= MAX_PLAYER_PROGRESSION_EVENTS + 4; i++) {
+    const next = applyMatchPerformanceDeltaToPlayer(cur, 'atk', 1);
+    cur = recordPlayerProgression(cur, next, {
+      season: 1,
+      round: i,
+      source: 'match',
+      statKey: 'atk',
+      matchRating: 7.8,
+    });
+  }
+  assert.equal(cur.progression!.baseOvr, initialOvr);
+  assert.equal(cur.progression!.events.length, MAX_PLAYER_PROGRESSION_EVENTS);
+  assert.equal(cur.progression!.events[0].round, 5);
+  assert.equal(
+    cur.progression!.events[cur.progression!.events.length - 1].round,
+    MAX_PLAYER_PROGRESSION_EVENTS + 4
+  );
+  assert.equal(cur.progression!.statDeltas.atk, MAX_PLAYER_PROGRESSION_EVENTS + 4);
+
+  // 5. Pack/unpack v4 round-trip preserves progression losslessly
+  const packed = packStateSnapshot(lg);
+  const unpacked = unpackStateSnapshot(packed)!;
+  const restored = unpacked.players.find((p) => p.id === sampleMatchPlayer.id)!;
+  assert.deepEqual(restored.progression, sampleMatchPlayer.progression);
+  const restoredFree = unpacked.players.find((p) => p.id === untouchedFreeAgent.id)!;
+  assert.equal(restoredFree.progression, undefined);
 });

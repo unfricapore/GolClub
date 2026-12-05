@@ -55,6 +55,25 @@ export interface PlayerStats {
   dri: number; // Regate (1-99)
 }
 
+export type PlayerProgressionSource = 'match' | 'training' | 'age';
+
+export interface PlayerProgressionEvent {
+  season: number;
+  round: number; // 0 for season-end aging
+  source: PlayerProgressionSource;
+  statKey: keyof PlayerStats;
+  delta: number;
+  ovrBefore: number;
+  ovrAfter: number;
+  matchRating?: number;
+}
+
+export interface PlayerProgression {
+  baseOvr: number;
+  statDeltas: PlayerStats;
+  events: PlayerProgressionEvent[];
+}
+
 export interface Player {
   id: string;
   ownerClubId: string | null;
@@ -71,6 +90,7 @@ export interface Player {
   stamina: number; // 0-100
   isForSale: boolean;
   cpuOfferAmount: number | null;
+  progression?: PlayerProgression;
 }
 
 export interface SponsorContract {

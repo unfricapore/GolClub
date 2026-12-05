@@ -30,6 +30,7 @@ import {
 import { ClubCrest } from '../components/ClubCrest';
 import { CountryFlag } from '../components/CountryFlag';
 import { CurrencyInput } from '../components/CurrencyInput';
+import { PlayerProgressionBadge } from '../components/PlayerProgressionBadge';
 
 interface MarketTabProps {
   league: LeagueState;
@@ -101,6 +102,9 @@ export const MarketTab: React.FC<MarketTabProps> = ({
   const [historyKind, setHistoryKind] = useState<'all' | TransferKind>('all');
   const [historyClubId, setHistoryClubId] = useState<string>('ALL');
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [cardFeedback, setCardFeedback] = useState<
+    Record<string, { kind: 'ok' | 'err'; text: string }>
+  >({});
 
   const marketPlayers = useMemo(() => {
     return league.players
@@ -173,6 +177,21 @@ export const MarketTab: React.FC<MarketTabProps> = ({
       });
   }, [transferHistory, historyScope, historyKind, historyClubId, myClub.id]);
 
+  const setPlayerCardFeedback = (playerId: string, kind: 'ok' | 'err', text: string) => {
+    setCardFeedback((prev) => ({ ...prev, [playerId]: { kind, text } }));
+  };
+
+  const handleWithdrawBid = (bidId: string, player: Player) => {
+    onCancelBid(bidId);
+    setBidInputs((prev) => {
+      const next = { ...prev };
+      delete next[player.id];
+      return next;
+    });
+    setPlayerCardFeedback(player.id, 'ok', 'Puja retirada. Saldo liberado.');
+    setFeedback(`Puja retirada por ${player.name}.`);
+  };
+
   const submitBlindBid = (player: Player) => {
     const existingBid = myBidByPlayer.get(player.id);
     const defaultMin = player.marketValue + 50_000;
@@ -183,23 +202,36 @@ export const MarketTab: React.FC<MarketTabProps> = ({
         : existingBid?.amount ?? defaultMin;
 
     if (!Number.isFinite(parsed) || parsed <= player.marketValue) {
-      setFeedback(
-        `La puja debe superar el valor de mercado (${formatExactMoney(player.marketValue)}).`
-      );
+      const msg = `La puja debe superar el valor de mercado (${formatExactMoney(player.marketValue)}).`;
+      setPlayerCardFeedback(player.id, 'err', msg);
+      setFeedback(msg);
       return;
     }
 
     const maxAllowed = getClubAvailableBidBudget(myClub, league.marketBids, player.id);
     if (parsed > maxAllowed) {
-      setFeedback(
-        `Saldo disponible insuficiente para pujar (${formatExactMoney(maxAllowed)} libres tras tus otras pujas activas).`
+      const msg = `Saldo disponible insuficiente (${formatExactMoney(maxAllowed)} libres tras tus otras pujas activas).`;
+      setPlayerCardFeedback(player.id, 'err', msg);
+      setFeedback(msg);
+      return;
+    }
+
+    if (existingBid && parsed === existingBid.amount) {
+      setPlayerCardFeedback(
+        player.id,
+        'ok',
+        `Ya tienes una puja de ${formatExactMoney(parsed)}. Cambia el importe o pulsa Retirar.`
       );
       return;
     }
 
     onPlaceBid(player.id, parsed);
     setBidInputs((prev) => ({ ...prev, [player.id]: formatMoneyInputValue(parsed) }));
-    setFeedback(`Puja ciega de ${formatExactMoney(parsed)} registrada por ${player.name}.`);
+    const okMsg = existingBid
+      ? `Puja actualizada a ${formatExactMoney(parsed)}.`
+      : `Puja ciega de ${formatExactMoney(parsed)} registrada.`;
+    setPlayerCardFeedback(player.id, 'ok', okMsg);
+    setFeedback(`${okMsg} (${player.name})`);
   };
 
   const submitRivalOffer = (player: Player) => {
@@ -347,7 +379,8 @@ export const MarketTab: React.FC<MarketTabProps> = ({
             <div className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <span className="font-semibold text-[var(--text-secondary)]">
-                  Tus pujas ciegas activas ({myBids.length}) · Se resuelven al cierre diario
+                  Tus pujas ciegas activas ({myBids.length}) ·{' '}
+                  {isArcade ? 'Se resuelven al estar todos Listos' : 'Se resuelven al cierre diario'}
                 </span>
                 <div className="inline-flex flex-wrap items-center gap-3 font-mono tabular-nums">
                   <span className="text-[var(--text-secondary)]">
@@ -384,7 +417,7 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                       </span>
                       <button
                         type="button"
-                        onClick={() => onCancelBid(bid.id)}
+                        onClick={() => handleWithdrawBid(bid.id, pl)}
                         aria-label={`Retirar puja por ${pl.name}`}
                         className="text-[var(--danger-text)] hover:underline cursor-pointer"
                       >
@@ -443,8 +476,11 @@ export const MarketTab: React.FC<MarketTabProps> = ({
               const suggestedBid = p.marketValue + 50_000;
               const displayedInputValue =
                 bidInputs[p.id] ?? formatMoneyInputValue(existingBid?.amount ?? suggestedBid);
+              const parsedCurrentInput = parseFormattedMoneyInput(displayedInputValue);
+              const isSameAsActiveBid = Boolean(existingBid && parsedCurrentInput === existingBid.amount);
               const maxAllowed = getClubAvailableBidBudget(myClub, league.marketBids, p.id);
               const canAffordMin = suggestedBid <= maxAllowed;
+              const cardNotice = cardFeedback[p.id];
 
               return (
                 <article
@@ -525,35 +561,80 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                     </div>
                   </div>
 
-                  {/* Blind Bid Form (Formatted CurrencyInput, zero spinners) */}
-                  <div className="flex items-center gap-2 pt-2 border-t border-black/8 dark:border-white/10">
-                    <label htmlFor={`bid-${p.id}`} className="sr-only">
-                      Importe de puja por {p.name}
-                    </label>
-                    <CurrencyInput
-                      id={`bid-${p.id}`}
-                      value={displayedInputValue}
-                      onChange={(val) => setBidInputs((prev) => ({ ...prev, [p.id]: val }))}
-                      ariaLabel={`Importe de puja por ${p.name}`}
-                      wrapperClassName="w-full min-w-0"
-                      className="w-full min-w-0 pr-2.5 py-2 text-xs font-mono tabular-nums bg-white/90 dark:bg-[#17281F] border border-[var(--border-subtle)] rounded-lg text-[var(--text-primary)]"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => submitBlindBid(p)}
-                      title={
-                        canAffordMin
-                          ? undefined
-                          : `Requiere al menos ${formatExactMoney(suggestedBid)} disponibles`
-                      }
-                      className={`px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                        canAffordMin
-                          ? 'bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white'
-                          : 'bg-[var(--bg-elevated)] text-[var(--text-muted)] border border-[var(--border-subtle)]'
-                      }`}
-                    >
-                      {existingBid ? 'Actualizar' : 'Pujar'}
-                    </button>
+                  {/* Blind Bid Form (Formatted CurrencyInput + inline Retirar button when bid is active) */}
+                  <div className="space-y-2 pt-2 border-t border-black/8 dark:border-white/10">
+                    {existingBid && (
+                      <div className="flex items-center justify-between gap-2 text-[11px] px-2.5 py-1.5 rounded-lg bg-[var(--bg-highlight)] border border-[var(--accent-primary)]/40">
+                        <span className="inline-flex items-center gap-1 font-semibold text-[var(--accent-bright)] font-mono tabular-nums">
+                          <Check className="w-3.5 h-3.5 shrink-0" />
+                          Tu puja: {formatExactMoney(existingBid.amount)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleWithdrawBid(existingBid.id, p)}
+                          aria-label={`Retirar puja por ${p.name}`}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#FEE2E2] hover:bg-[#FECACA] dark:bg-[#991B1B]/45 dark:hover:bg-[#991B1B]/65 text-[#991B1B] dark:text-[#FCA5A5] font-semibold transition-colors cursor-pointer"
+                        >
+                          <X className="w-3 h-3" />
+                          Retirar
+                        </button>
+                      </div>
+                    )}
+
+                    <div className="flex items-center gap-2">
+                      <label htmlFor={`bid-${p.id}`} className="sr-only">
+                        Importe de puja por {p.name}
+                      </label>
+                      <CurrencyInput
+                        id={`bid-${p.id}`}
+                        value={displayedInputValue}
+                        onChange={(val) => {
+                          setBidInputs((prev) => ({ ...prev, [p.id]: val }));
+                          setCardFeedback((prev) => {
+                            if (!prev[p.id]) return prev;
+                            const next = { ...prev };
+                            delete next[p.id];
+                            return next;
+                          });
+                        }}
+                        ariaLabel={`Importe de puja por ${p.name}`}
+                        wrapperClassName="w-full min-w-0"
+                        className="w-full min-w-0 pr-2.5 py-2 text-xs font-mono tabular-nums bg-white/90 dark:bg-[#17281F] border border-[var(--border-subtle)] rounded-lg text-[var(--text-primary)]"
+                      />
+                      <button
+                        type="button"
+                        disabled={isSameAsActiveBid}
+                        onClick={() => submitBlindBid(p)}
+                        title={
+                          isSameAsActiveBid
+                            ? 'Cambia el importe para actualizar tu puja, o pulsa Retirar para cancelarla'
+                            : canAffordMin
+                              ? undefined
+                              : `Requiere al menos ${formatExactMoney(suggestedBid)} disponibles`
+                        }
+                        className={`px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                          isSameAsActiveBid
+                            ? 'bg-[var(--bg-elevated)] text-[var(--text-muted)] border border-[var(--border-subtle)] cursor-not-allowed'
+                            : canAffordMin
+                              ? 'bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white cursor-pointer'
+                              : 'bg-[var(--bg-elevated)] text-[var(--text-muted)] border border-[var(--border-subtle)] cursor-pointer'
+                        }`}
+                      >
+                        {existingBid ? (isSameAsActiveBid ? 'Pujado' : 'Actualizar') : 'Pujar'}
+                      </button>
+                    </div>
+
+                    {cardNotice && (
+                      <div
+                        className={`text-[11px] leading-snug ${
+                          cardNotice.kind === 'err'
+                            ? 'text-[var(--danger-text)] font-medium'
+                            : 'text-[var(--accent-bright)]'
+                        }`}
+                      >
+                        {cardNotice.text}
+                      </div>
+                    )}
                   </div>
                 </article>
               );
@@ -771,6 +852,7 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                           <div className="flex items-center gap-1.5 font-semibold text-sm text-[var(--text-primary)]">
                             <CountryFlag code={p.nationality} size={15} />
                             <span>{p.name}</span>
+                            <PlayerProgressionBadge player={p} />
                           </div>
                           <div className="text-xs text-[var(--text-secondary)] font-mono tabular-nums">
                             <span

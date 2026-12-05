@@ -23,6 +23,7 @@ import {
   getPositionCompatibility,
   getPositionLine,
   getTierFromOvr,
+  recordPlayerProgression,
   type PositionCompatibility,
 } from './calculations';
 import { createSeededRng } from './generators';
@@ -823,7 +824,10 @@ export function applyMatchSettlement(
     match.analytics ?? computeMatchAnalytics(match, home, away, homePlayers, awayPlayers);
 
   // Build performance-based stat deltas for Arcade Mode (replaces daily minigame training)
-  const perfDeltaByPlayerId = new Map<string, { statKey: keyof PlayerStats; delta: number }>();
+  const perfDeltaByPlayerId = new Map<
+    string,
+    { statKey: keyof PlayerStats; delta: number; rating: number }
+  >();
   if (options?.applyPerformanceStats) {
     for (const r of analytics.playerRatings) {
       const change = getMatchPerformanceStatChange(
@@ -832,7 +836,7 @@ export function applyMatchSettlement(
         r.playerId === analytics.mvpPlayerId
       );
       if (change) {
-        perfDeltaByPlayerId.set(r.playerId, change);
+        perfDeltaByPlayerId.set(r.playerId, { ...change, rating: r.rating });
       }
     }
   }
@@ -853,11 +857,18 @@ export function applyMatchSettlement(
     const perfChange = perfDeltaByPlayerId.get(p.id);
     if (perfChange) {
       const ovrBefore = nextPlayer.ovr;
-      const evolved = applyMatchPerformanceDeltaToPlayer(
+      const evolvedRaw = applyMatchPerformanceDeltaToPlayer(
         nextPlayer,
         perfChange.statKey,
         perfChange.delta
       );
+      const evolved = recordPlayerProgression(nextPlayer, evolvedRaw, {
+        season: match.season,
+        round: match.round,
+        source: 'match',
+        statKey: perfChange.statKey,
+        matchRating: perfChange.rating,
+      });
       if (evolved.stats[perfChange.statKey] !== nextPlayer.stats[perfChange.statKey]) {
         performanceChanges.push({
           playerId: p.id,

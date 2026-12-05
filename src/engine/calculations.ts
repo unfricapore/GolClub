@@ -8,6 +8,9 @@ import type {
   MinigameDailyScore,
   MinigameType,
   Player,
+  PlayerProgression,
+  PlayerProgressionEvent,
+  PlayerProgressionSource,
   PlayerStats,
   PlayerTier,
   Position,
@@ -564,6 +567,58 @@ export const STAT_SHORT_LABELS: Record<keyof PlayerStats, string> = {
   dri: 'REG',
 };
 
+export const MAX_PLAYER_PROGRESSION_EVENTS = 6;
+
+export function recordPlayerProgression(
+  prevPlayer: Player,
+  nextPlayer: Player,
+  meta: {
+    season: number;
+    round: number;
+    source: PlayerProgressionSource;
+    statKey: keyof PlayerStats;
+    matchRating?: number;
+  }
+): Player {
+  const actualDelta = nextPlayer.stats[meta.statKey] - prevPlayer.stats[meta.statKey];
+  if (actualDelta === 0) return nextPlayer;
+
+  const existing: PlayerProgression = prevPlayer.progression ?? {
+    baseOvr: prevPlayer.ovr,
+    statDeltas: { atk: 0, def: 0, gk: 0, pas: 0, dri: 0 },
+    events: [],
+  };
+
+  const nextStatDeltas: PlayerStats = {
+    ...existing.statDeltas,
+    [meta.statKey]: existing.statDeltas[meta.statKey] + actualDelta,
+  };
+
+  const event: PlayerProgressionEvent = {
+    season: meta.season,
+    round: meta.round,
+    source: meta.source,
+    statKey: meta.statKey,
+    delta: actualDelta,
+    ovrBefore: prevPlayer.ovr,
+    ovrAfter: nextPlayer.ovr,
+    ...(typeof meta.matchRating === 'number'
+      ? { matchRating: Math.round(meta.matchRating * 10) / 10 }
+      : {}),
+  };
+
+  const nextEvents = [...existing.events, event].slice(-MAX_PLAYER_PROGRESSION_EVENTS);
+
+  return {
+    ...nextPlayer,
+    progression: {
+      baseOvr: existing.baseOvr,
+      statDeltas: nextStatDeltas,
+      events: nextEvents,
+    },
+  };
+}
+
 /**
  * Arcade Mode performance-based progression/regression from match rating (3.0..10.0).
  * Replaces daily minigame training so players evolve organically from on-pitch form:
@@ -629,7 +684,7 @@ export function applyMatchPerformanceDeltaToPlayer(
  * - Prime (22..33): steady physical peak
  * - Late career (new age >= 35, or >= 36 for GKs): -1 gradual decline in primary stat (floor 40)
  */
-export function agePlayerForNewSeason(player: Player): Player {
+export function agePlayerForNewSeason(player: Player, season = 1): Player {
   const nextAge = clampPlayerAge((player.age || 24) + 1);
   const primaryKey = getPrimaryStatKeyForPosition(player.position);
   const declineThreshold = player.position === 'POR' ? 36 : 35;
@@ -653,7 +708,7 @@ export function agePlayerForNewSeason(player: Player): Player {
     [primaryKey]: clampStat(player.stats[primaryKey] + statDelta),
   };
   const ovr = calculatePlayerOvr(player.position, updatedStats);
-  return {
+  const agedPlayer: Player = {
     ...player,
     age: nextAge,
     stats: updatedStats,
@@ -662,6 +717,13 @@ export function agePlayerForNewSeason(player: Player): Player {
     marketValue: calculateMarketValue(ovr),
     seasonSalary: calculateSeasonSalary(ovr),
   };
+
+  return recordPlayerProgression(player, agedPlayer, {
+    season,
+    round: 0,
+    source: 'age',
+    statKey: primaryKey,
+  });
 }
 
 export function calculatePlayerTier(ovr: number): PlayerTier {
@@ -1149,8 +1211,23 @@ const allOffers = league.transferOffers ?? [];
 const pendingOffers = allOffers.filter((o) => o.status === 'pending');
 const resolvedOffers = allOffers.filter((o) => o.status !== 'pending').slice(0, 20);
 
+// Cap player progression ring buffer to MAX_PLAYER_PROGRESSION_EVENTS
+const compactedPlayers = (league.players ?? []).map((p) => {
+  if (!p.progression || p.progression.events.length <= MAX_PLAYER_PROGRESSION_EVENTS) {
+    return p;
+  }
+  return {
+    ...p,
+    progression: {
+      ...p.progression,
+      events: p.progression.events.slice(-MAX_PLAYER_PROGRESSION_EVENTS),
+    },
+  };
+});
+
 return {
   ...league,
+  players: compactedPlayers,
   matches: compactedMatches,
   feed: (league.feed ?? []).slice(0, 45),
   transferHistory: (league.transferHistory ?? []).slice(0, 100),
