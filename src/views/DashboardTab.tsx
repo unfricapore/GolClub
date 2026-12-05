@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowRight, Eye, FastForward, FileText, Play, Trophy } from 'lucide-react';
+import { ArrowRight, Check, Eye, FastForward, FileText, Play, TrendingUp, Trophy, Zap } from 'lucide-react';
 import type { Club, LeagueState, MatchRecord, TabId } from '../types/game';
 import {
   calculateProratedSalaryExpense,
@@ -9,12 +9,14 @@ import {
   sortStandings,
 } from '../engine/calculations';
 import { ClubCrest } from '../components/ClubCrest';
+import type { ArcadeReadyControlProps } from './MatchPreviewView';
 
 interface DashboardTabProps {
   league: LeagueState;
   myClub: Club;
   isDemo: boolean;
   isAdmin: boolean;
+  arcadeReady?: ArcadeReadyControlProps;
   busyAction?: string | null;
   onNavigate: (tab: TabId) => void;
   onOpenMatch: (match: MatchRecord, forceStart?: boolean) => void;
@@ -36,11 +38,22 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
   myClub,
   isDemo,
   isAdmin,
+  arcadeReady,
   busyAction,
   onNavigate,
   onOpenMatch,
   onOpenLeagueAdmin,
 }) => {
+  const isArcade = league.gameMode === 'arcade';
+  const arcadeReadySet = useMemo(
+    () => new Set(arcadeReady?.readyClubIds ?? []),
+    [arcadeReady?.readyClubIds]
+  );
+  const arcadeReadyCount = arcadeReady
+    ? arcadeReady.requiredClubs.filter((c) => arcadeReadySet.has(c.id)).length
+    : 0;
+  const arcadeTotalRequired = arcadeReady?.requiredClubs.length ?? 0;
+  const amIReady = arcadeReadySet.has(myClub.id);
   const [nowMs, setNowMs] = useState(Date.now());
   const [showFullTable, setShowFullTable] = useState(false);
 
@@ -152,10 +165,12 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                   {nextMatch.status === 'live' ? (
                     <>
                       <span className="w-2 h-2 rounded-full bg-[#16A34A] dark:bg-[#56D382] animate-pulse" />
-                      En juego
+                      {isArcade ? 'En juego · 1 min' : 'En juego'}
                     </>
                   ) : nextMatch.status === 'finished' ? (
                     'Finalizado'
+                  ) : isArcade ? (
+                    `Ready-Check · ${arcadeReadyCount}/${arcadeTotalRequired} listos`
                   ) : nowMs < nextMatch.scheduledAt ? (
                     `Próximo · ${formatCountdown(nextMatch.scheduledAt, nowMs)}`
                   ) : (
@@ -187,7 +202,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                 <div className="text-center px-1 sm:px-2 shrink-0">
                   <div className="font-display text-2xl sm:text-3xl font-bold text-[var(--text-primary)]">VS</div>
                   <div className="text-[10px] sm:text-[11px] font-mono text-[var(--text-muted)] whitespace-nowrap">
-                    6 min reales
+                    {isArcade ? '1 min · Arcade' : '6 min reales'}
                   </div>
                 </div>
 
@@ -229,7 +244,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
               const isLive = nextMatch.status === 'live';
               const isFinished = nextMatch.status === 'finished';
               const timeReached = nowMs >= nextMatch.scheduledAt;
-              const canAdminForce = !isDemo && isAdmin && nextMatch.status === 'scheduled' && !timeReached;
+              const canAdminForce = !isArcade && !isDemo && isAdmin && nextMatch.status === 'scheduled' && !timeReached;
 
               return (
                 <div className="flex flex-wrap items-center gap-2">
@@ -284,7 +299,123 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
           </div>
         </section>
 
-        {/* Daily Training & Economic Pulse Card (5 cols) */}
+        {/* Right Card (5 cols): Arcade Control Panel OR Daily Training */}
+        {isArcade ? (
+          <section className="lg:col-span-5 bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-6 flex flex-col justify-between gap-5">
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="font-display text-2xl font-bold text-[var(--text-primary)] inline-flex items-center gap-2">
+                  <Zap className="w-5 h-5 text-[#CA8A04] dark:text-[#FDE047]" />
+                  Modo Arcade · Ready-Check
+                </h2>
+                {arcadeReady && arcadeReady.phase !== 'idle' && (
+                  <span className="font-mono text-sm font-bold text-[var(--accent-bright)] tabular-nums">
+                    {arcadeReadyCount}/{arcadeTotalRequired} listos
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-[var(--text-secondary)] mt-1 leading-relaxed">
+                {arcadeReady?.phase === 'live'
+                  ? `Jornada ${league.currentRound} en juego (1 min). Cuando todos confirmen, se liquidarán puntos, economía y cambios de stats.`
+                  : arcadeReady?.phase === 'prep'
+                    ? `Prepara tu alineación y tus pujas. Cuando los ${arcadeTotalRequired} mánagers marquen Listo, rotará el mercado y empezará la Jornada ${league.currentRound}.`
+                    : 'Inicia la temporada desde el panel de Liga para activar el Ready-Check entre amigos.'}
+              </p>
+
+              {arcadeReady && arcadeReady.requiredClubs.length > 0 && (
+                <div className="mt-4 flex flex-wrap gap-2">
+                  {arcadeReady.requiredClubs.map((club) => {
+                    const ready = arcadeReadySet.has(club.id);
+                    return (
+                      <div
+                        key={club.id}
+                        className={`inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-xs ${
+                          ready
+                            ? 'bg-[var(--bg-highlight)] border-[var(--accent-primary)]/60 text-[var(--text-primary)] font-semibold'
+                            : 'bg-[var(--bg-elevated)] border-[var(--border-inner)] text-[var(--text-secondary)]'
+                        }`}
+                      >
+                        <ClubCrest
+                          primaryColor={club.primaryColor}
+                          secondaryColor={club.secondaryColor}
+                          shortName={club.shortName}
+                          size={18}
+                        />
+                        <span className="truncate max-w-[110px]">{club.managerName}</span>
+                        <span className="font-mono text-[11px]">{ready ? '✅' : '⏳'}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {arcadeReady && (arcadeReady.phase === 'prep' || arcadeReady.phase === 'live') && (
+                <div className="mt-4 flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={Boolean(busyAction)}
+                    onClick={() => arcadeReady.onToggleReady(arcadeReady.phase as 'prep' | 'live')}
+                    className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs sm:text-sm font-semibold rounded-lg transition-colors ${
+                      busyAction
+                        ? 'opacity-65 cursor-not-allowed bg-[var(--bg-elevated)] text-[var(--text-muted)]'
+                        : amIReady
+                          ? 'bg-[#14532D] hover:bg-[#166534] border border-[#4ADE80]/60 text-[#DCFCE7] cursor-pointer'
+                          : 'bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white cursor-pointer'
+                    }`}
+                  >
+                    <Check className="w-4 h-4" />
+                    {amIReady
+                      ? 'Listo · Cancelar'
+                      : arcadeReady.phase === 'prep'
+                        ? 'Estoy Listo (Mercado + Partido)'
+                        : `Listo para Liquidar J${league.currentRound}`}
+                  </button>
+                  {isAdmin && arcadeTotalRequired > 1 && (
+                    <button
+                      type="button"
+                      disabled={Boolean(busyAction)}
+                      onClick={() => arcadeReady.onAdminForce(arcadeReady.phase as 'prep' | 'live')}
+                      className="inline-flex items-center gap-1 px-3 py-2 rounded-lg text-xs font-semibold border border-[#F5C84B] dark:border-[#F5C542]/55 bg-[#FEF3C7] hover:bg-[#FDE68A] dark:bg-[#EAB308]/20 dark:hover:bg-[#EAB308]/30 text-[#854D0E] dark:text-[#FDE047] cursor-pointer"
+                      title="Forzar avance sin esperar al resto (Admin)"
+                    >
+                      <FastForward className="w-3.5 h-3.5" />
+                      Forzar
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <div className="mt-4 p-3 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-inner)] flex items-start gap-2 text-xs text-[var(--text-secondary)]">
+                <TrendingUp className="w-4 h-4 text-[var(--accent-bright)] shrink-0 mt-0.5" />
+                <span>
+                  <strong className="text-[var(--text-primary)]">Progresión por partido:</strong> los minijuegos están desactivados; tus titulares suben (+1/+2) si brillan (≥7.5) o bajan (-1/-2) si rinden mal (≤5.4).
+                </span>
+              </div>
+            </div>
+
+            <div className="pt-4 border-t border-[var(--border-inner)] flex items-center justify-between gap-3">
+              <div className="text-xs text-[var(--text-secondary)]">
+                Balance base / jornada:{' '}
+                <strong
+                  className={`font-mono tabular-nums ${
+                    netPerRound >= 0 ? 'text-[var(--accent-bright)]' : 'text-[var(--danger-text)]'
+                  }`}
+                >
+                  {netPerRound >= 0 ? '+' : ''}
+                  {formatExactMoney(netPerRound)}
+                </strong>
+                {' '}sin taquilla
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigate('market')}
+                className="text-sm font-semibold text-[var(--accent-bright)] hover:underline whitespace-nowrap cursor-pointer"
+              >
+                Ir al Mercado
+              </button>
+            </div>
+          </section>
+        ) : (
         <section className="lg:col-span-5 bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-6 flex flex-col justify-between gap-5">
           <div>
             <div className="flex items-center justify-between">
@@ -348,6 +479,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
             </button>
           </div>
         </section>
+        )}
       </div>
 
       {/* Bottom Split: League Standings + Social Feed */}

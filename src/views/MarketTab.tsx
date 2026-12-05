@@ -85,7 +85,8 @@ export const MarketTab: React.FC<MarketTabProps> = ({
   onSendDirectOffer,
   onRespondDirectOffer,
 }) => {
-  const canManageMarket = isDemo || isAdmin;
+  const isArcade = league.gameMode === 'arcade';
+  const canManageMarket = !isArcade && (isDemo || isAdmin);
   const isResolvingMarket = busyAction === 'resolve_market';
   const [subTab, setSubTab] = useState<MarketSubTab>('daily');
   const [posFilter, setPosFilter] = useState<'ALL' | PositionLine>('ALL');
@@ -230,9 +231,17 @@ export const MarketTab: React.FC<MarketTabProps> = ({
               Mercado de Fichajes
             </h2>
             <p className="text-xs sm:text-sm text-[var(--text-secondary)] mt-0.5">
-              Rotación diaria de {league.marketSize} jugadores · Puja ciega contra rivales y Bots IA · Ofertas CPU (±5%) y traspasos directos
+              {isArcade
+                ? `Mercado de ${league.marketSize} jugadores · Se cierra y rota automáticamente cuando todos marquen Listo · Pujas ciegas y traspasos directos`
+                : `Rotación diaria de ${league.marketSize} jugadores · Puja ciega contra rivales y Bots IA · Ofertas CPU (±5%) y traspasos directos`}
             </p>
           </div>
+
+          {isArcade && (
+            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--bg-highlight)] border border-[var(--accent-primary)]/40 text-xs font-semibold text-[var(--accent-bright)] shrink-0">
+              ⚡ Rota automáticamente con el Ready-Check
+            </span>
+          )}
 
           {canManageMarket && (
             <button

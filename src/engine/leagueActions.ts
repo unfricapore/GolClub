@@ -1,7 +1,9 @@
 import type {
+  ArcadeRoundPhase,
   Club,
   FeedEvent,
   FormationId,
+  LeagueGameMode,
   LeagueState,
   MarketBid,
   Mentality,
@@ -32,6 +34,7 @@ import {
   MINIGAME_META,
   sortStandings,
   SPONSOR_CATALOG,
+  STAT_SHORT_LABELS,
 } from './calculations';
 import {
   buildAutoLineup,
@@ -47,6 +50,7 @@ import {
   applyMatchSettlement,
   getClubStartingXISlots,
   simulateDeterministicMatch,
+  type MatchPerformanceChange,
 } from './matchSimulator';
 
 function makeFeed(
@@ -144,6 +148,7 @@ function applyOrganicBotTraining(
 
 export function createNewLeagueLobby(params: {
   leagueName: string;
+  gameMode?: LeagueGameMode;
   maxTeams: number;
   matchesPerDay: 1 | 2;
   matchHours?: string[];
@@ -155,6 +160,7 @@ export function createNewLeagueLobby(params: {
   primaryColor: string;
   secondaryColor: string;
 }): LeagueState {
+  const gameMode: LeagueGameMode = params.gameMode === 'arcade' ? 'arcade' : 'classic';
   const maxTeams = Math.max(10, Math.min(20, Math.round(params.maxTeams)));
   const marketSize = Math.max(10, Math.min(50, Math.round(params.marketSize)));
   const initialBudget =
@@ -201,6 +207,8 @@ export function createNewLeagueLobby(params: {
     inviteCode,
     adminId: params.adminId,
     status: 'lobby',
+    gameMode,
+    arcadeReadyClubIds: [],
     maxTeams,
     matchesPerDay: params.matchesPerDay,
     matchHours:
@@ -226,7 +234,9 @@ export function createNewLeagueLobby(params: {
     feed: [
       makeFeed(
         'league',
-        `${params.managerName} creó la liga "${params.leagueName.trim()}" (presupuesto inicial ${formatExactMoney(initialBudget)}). Código: ${inviteCode}.`
+        `${params.managerName} creó la liga "${params.leagueName.trim()}" (${
+          gameMode === 'arcade' ? 'Modo Arcade · Ready-Check' : 'Modo Clásico'
+        }, presupuesto inicial ${formatExactMoney(initialBudget)}). Código: ${inviteCode}.`
       ),
     ],
     champions: [],
@@ -407,6 +417,7 @@ export function startLeagueSeason(league: LeagueState): LeagueState {
   return {
     ...league,
     status: 'active',
+    arcadeReadyClubIds: [],
     clubs: finalClubs,
     players: finalPlayers,
     matches,
@@ -1225,7 +1236,129 @@ export function startCurrentRoundMatches(league: LeagueState, nowMs = Date.now()
 
   return {
     ...league,
+    arcadeReadyClubIds: [],
     matches: updatedMatches,
+  };
+}
+
+/**
+ * Arcade Mode helpers & atomic Ready-Check state machine:
+ * - 'prep': current round matches are scheduled -> N/N ready rotates Market AND kicks off the 1-min matches.
+ * - 'live': current round matches are live -> N/N ready settles the round (standings, economics, match-performance stats) and advances to round + 1.
+ */
+export function isArcadeLeague(league: LeagueState): boolean {
+  return league.gameMode === 'arcade';
+}
+
+export function getArcadeRequiredReadyClubs(league: LeagueState): Club[] {
+  const realHumans = league.clubs.filter(
+    (c) => c.status === 'approved' && !c.isBot && !c.isSimulatedFriend
+  );
+  if (realHumans.length > 0) return realHumans;
+  return league.clubs.filter((c) => c.status === 'approved' && !c.isBot);
+}
+
+export function getArcadeRoundPhase(league: LeagueState): ArcadeRoundPhase {
+  if (league.status !== 'active') return 'idle';
+  const roundMatches = league.matches.filter(
+    (m) => m.season === league.currentSeason && m.round === league.currentRound
+  );
+  if (roundMatches.some((m) => m.status === 'live')) return 'live';
+  if (roundMatches.some((m) => m.status === 'scheduled')) return 'prep';
+  return 'idle';
+}
+
+export function setLeagueGameMode(
+  league: LeagueState,
+  gameMode: LeagueGameMode
+): LeagueState {
+  const normalized: LeagueGameMode = gameMode === 'arcade' ? 'arcade' : 'classic';
+  if ((league.gameMode ?? 'classic') === normalized) return league;
+  return {
+    ...league,
+    gameMode: normalized,
+    arcadeReadyClubIds: [],
+    feed: [
+      makeFeed(
+        'league',
+        normalized === 'arcade'
+          ? 'Modo Arcade activado: Ready-Check entre amigos, partidos de 1 min y progresión de stats por rendimiento (sin minijuegos).'
+          : 'Modo Clásico activado: calendario por horario diario y centro de entrenamiento habilitado.'
+      ),
+      ...league.feed,
+    ].slice(0, 45),
+  };
+}
+
+export function advanceArcadePhase(
+  league: LeagueState,
+  expectedPhase: 'prep' | 'live',
+  expectedRound: number,
+  nowMs = Date.now(),
+  forcedByAdmin = false
+): LeagueState {
+  if (league.status !== 'active') return league;
+  if (league.currentRound !== expectedRound) return league;
+  if (getArcadeRoundPhase(league) !== expectedPhase) return league;
+
+  if (expectedPhase === 'prep') {
+    const afterMarket = resolveDailyMarketAndRotate(league);
+    const afterStart = startCurrentRoundMatches(afterMarket, nowMs);
+    return {
+      ...afterStart,
+      arcadeReadyClubIds: [],
+      feed: [
+        makeFeed(
+          'league',
+          forcedByAdmin
+            ? `Modo Arcade: el administrador forzó la rotación de mercado y el inicio de la Jornada ${expectedRound} (1 min).`
+            : `Modo Arcade: ¡todos listos! Mercado rotado y Jornada ${expectedRound} en juego (1 min).`,
+          '_arcade_go'
+        ),
+        ...afterStart.feed,
+      ].slice(0, 45),
+    };
+  }
+
+  // expectedPhase === 'live' -> settle round & advance
+  return completeCurrentRound(league);
+}
+
+export function toggleArcadeReady(
+  league: LeagueState,
+  clubId: string,
+  expectedPhase: 'prep' | 'live',
+  expectedRound: number,
+  nowMs = Date.now()
+): LeagueState {
+  if (league.gameMode !== 'arcade' || league.status !== 'active') return league;
+  if (league.currentRound !== expectedRound) return league;
+  if (getArcadeRoundPhase(league) !== expectedPhase) return league;
+
+  const requiredClubs = getArcadeRequiredReadyClubs(league);
+  if (requiredClubs.length === 0) return league;
+  const requiredIdSet = new Set(requiredClubs.map((c) => c.id));
+  if (!requiredIdSet.has(clubId)) return league;
+
+  const currentValidReady = (league.arcadeReadyClubIds ?? []).filter((id) => requiredIdSet.has(id));
+  const alreadyReady = currentValidReady.includes(clubId);
+  const nextReady = alreadyReady
+    ? currentValidReady.filter((id) => id !== clubId)
+    : [...currentValidReady, clubId];
+
+  if (nextReady.length >= requiredClubs.length) {
+    return advanceArcadePhase(
+      { ...league, arcadeReadyClubIds: nextReady },
+      expectedPhase,
+      expectedRound,
+      nowMs,
+      false
+    );
+  }
+
+  return {
+    ...league,
+    arcadeReadyClubIds: nextReady,
   };
 }
 
@@ -1235,9 +1368,11 @@ export function startCurrentRoundMatches(league: LeagueState, nowMs = Date.now()
  */
 export function completeCurrentRound(league: LeagueState): LeagueState {
   const round = league.currentRound;
+  const arcadeMode = league.gameMode === 'arcade';
   let clubs = [...league.clubs];
   let players = [...league.players];
   const newFeeds: FeedEvent[] = [];
+  const allPerfChanges: MatchPerformanceChange[] = [];
 
   const updatedMatches = league.matches.map((m) => {
     if (m.season !== league.currentSeason || m.round !== round || m.status === 'finished') {
@@ -1257,9 +1392,14 @@ export function completeCurrentRound(league: LeagueState): LeagueState {
         );
       }
     }
-    const settled = applyMatchSettlement(simMatch, clubs, players, league.totalRounds);
+    const settled = applyMatchSettlement(simMatch, clubs, players, league.totalRounds, {
+      applyPerformanceStats: arcadeMode,
+    });
     clubs = settled.updatedClubs;
     players = settled.updatedPlayers;
+    if (settled.performanceChanges.length > 0) {
+      allPerfChanges.push(...settled.performanceChanges);
+    }
     return settled.updatedMatch;
   });
 
@@ -1283,14 +1423,50 @@ export function completeCurrentRound(league: LeagueState): LeagueState {
     )
   );
 
-  // Gentle organic Bot training progression on matchday completion so Bots stay competitive
-  players = applyOrganicBotTraining(
-    clubs,
-    players,
-    `${league.id}_s${league.currentSeason}_r${round}`,
-    1,
-    0.6
-  );
+  if (arcadeMode) {
+    // Highlight notable human-club (or overall) performance-based stat changes in the League Feed
+    const humanClubIds = new Set(clubs.filter((c) => !c.isBot).map((c) => c.id));
+    const humanChanges = allPerfChanges.filter((ch) => humanClubIds.has(ch.clubId));
+    const pool = humanChanges.length > 0 ? humanChanges : allPerfChanges;
+    const risers = pool
+      .filter((ch) => ch.delta > 0)
+      .sort((a, b) => b.delta - a.delta || b.ovrAfter - a.ovrAfter)
+      .slice(0, 3);
+    const fallers = pool
+      .filter((ch) => ch.delta < 0)
+      .sort((a, b) => a.delta - b.delta)
+      .slice(0, 2);
+
+    const parts: string[] = [];
+    if (risers.length > 0) {
+      parts.push(
+        `Suben: ${risers
+          .map((r) => `${r.playerName} (+${r.delta} ${STAT_SHORT_LABELS[r.statKey]})`)
+          .join(', ')}`
+      );
+    }
+    if (fallers.length > 0) {
+      parts.push(
+        `Bajan: ${fallers
+          .map((f) => `${f.playerName} (${f.delta} ${STAT_SHORT_LABELS[f.statKey]})`)
+          .join(', ')}`
+      );
+    }
+    if (parts.length > 0) {
+      newFeeds.push(
+        makeFeed('training', `Evolución por rendimiento J${round}: ${parts.join(' · ')}.`, '_perf')
+      );
+    }
+  } else {
+    // Classic Mode: Gentle organic Bot training progression on matchday completion so Bots stay competitive
+    players = applyOrganicBotTraining(
+      clubs,
+      players,
+      `${league.id}_s${league.currentSeason}_r${round}`,
+      1,
+      0.6
+    );
+  }
 
   // Check if Season Completed
   if (round >= league.totalRounds) {
@@ -1341,6 +1517,7 @@ export function completeCurrentRound(league: LeagueState): LeagueState {
     return {
       ...league,
       status: 'offseason',
+      arcadeReadyClubIds: [],
       currentSeason: league.currentSeason + 1,
       clubs,
       players,
@@ -1352,6 +1529,7 @@ export function completeCurrentRound(league: LeagueState): LeagueState {
 
   return {
     ...league,
+    arcadeReadyClubIds: [],
     currentRound: round + 1,
     clubs,
     players,

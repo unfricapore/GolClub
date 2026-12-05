@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   agePlayerForNewSeason,
   ALL_POSITIONS,
+  applyMatchPerformanceDeltaToPlayer,
   applyTrainingDeltaToPlayer,
   calculateDailyTrainingRanking,
   calculateMarketValue,
@@ -19,6 +20,7 @@ import {
   getClubAvailableBidBudget,
   getEffectiveOvr,
   getEffectiveTeamOvr,
+  getMatchPerformanceStatChange,
   getOutOfPositionTooltip,
   getPlayerAgeStage,
   getPositionCompatibility,
@@ -46,9 +48,12 @@ import {
   generateRoundRobinSchedule,
 } from './generators';
 import {
+  advanceArcadePhase,
   approvePendingMember,
   completeCurrentRound,
   createNewLeagueLobby,
+  getArcadeRequiredReadyClubs,
+  getArcadeRoundPhase,
   placeBlindMarketBid,
   recordMinigameAttempt,
   requestJoinLeague,
@@ -56,12 +61,15 @@ import {
   resolveDailyTrainingCutoff,
   respondCpuOffer,
   sendDirectTransferOffer,
+  setLeagueGameMode,
   startCurrentRoundMatches,
   startLeagueSeason,
+  toggleArcadeReady,
   togglePlayerForSale,
   upgradeClubStadium,
 } from './leagueActions';
 import {
+  ARCADE_MATCH_DURATION_MS,
   computeTeamRatings,
   getSynchronizedMatchMinute,
   REAL_MATCH_DURATION_MS,
@@ -881,4 +889,150 @@ test('Country catalog, country-matched player names, nationality inference and r
     assert.equal(mig1.players[i].nationality, mig2.players[i].nationality);
     assert.equal(mig1.players[i].age, mig2.players[i].age);
   }
+});
+
+test('Arcade Mode: 3-friend Ready-Check rotates market + starts 1-min matches, then 2nd Ready-Check settles round with performance stats', () => {
+  // 1. Create an Arcade league with 3 human friends and bots
+  let lg = createNewLeagueLobby({
+    leagueName: 'Liga Arcade Amigos',
+    gameMode: 'arcade',
+    maxTeams: 10,
+    matchesPerDay: 1,
+    marketSize: 16,
+    adminId: 'u_1',
+    managerName: 'Rubén',
+    clubName: 'Real Café',
+    primaryColor: '#15803D',
+    secondaryColor: '#FDE047',
+  });
+  assert.equal(lg.gameMode, 'arcade');
+  assert.deepEqual(lg.arcadeReadyClubIds, []);
+
+  lg = requestJoinLeague(lg, 'u_2', 'Carlos', 'Atlético Patio', '#B91C1C', '#FFFFFF');
+  const club2Pending = lg.clubs.find((c) => c.userId === 'u_2')!;
+  lg = approvePendingMember(lg, club2Pending.id);
+
+  lg = requestJoinLeague(lg, 'u_3', 'Alex', 'Sporting Sol', '#1D4ED8', '#FEF08A');
+  const club3Pending = lg.clubs.find((c) => c.userId === 'u_3')!;
+  lg = approvePendingMember(lg, club3Pending.id);
+
+  lg = startLeagueSeason(lg);
+  assert.equal(lg.status, 'active');
+  assert.equal(lg.currentRound, 1);
+  assert.equal(getArcadeRoundPhase(lg), 'prep');
+
+  const required = getArcadeRequiredReadyClubs(lg);
+  assert.equal(required.length, 3, 'Exactly 3 human friends must confirm Ready (bots excluded)');
+  const [c1, c2, c3] = required;
+
+  // Friend 1 places a blind bid on the cheapest affordable free agent
+  const freeTarget = lg.players
+    .filter((p) => p.ownerClubId === null && p.marketValue + 50_000 <= c1.budget)
+    .sort((a, b) => a.marketValue - b.marketValue)[0];
+  assert.ok(freeTarget, 'Expected at least one affordable free agent in market');
+  const bidAmount = freeTarget.marketValue + 50_000;
+  lg = placeBlindMarketBid(lg, c1.id, freeTarget.id, bidAmount);
+  assert.equal(lg.marketBids.length, 1);
+
+  // Friend 1 toggles Ready ON -> 1/3, then toggles OFF -> 0/3
+  lg = toggleArcadeReady(lg, c1.id, 'prep', 1, 1000);
+  assert.deepEqual(lg.arcadeReadyClubIds, [c1.id]);
+  assert.equal(getArcadeRoundPhase(lg), 'prep');
+
+  lg = toggleArcadeReady(lg, c1.id, 'prep', 1, 1000);
+  assert.deepEqual(lg.arcadeReadyClubIds, []);
+
+  // Friends 1 & 2 ready up -> still prep (2/3)
+  lg = toggleArcadeReady(lg, c1.id, 'prep', 1, 1000);
+  lg = toggleArcadeReady(lg, c2.id, 'prep', 1, 1000);
+  assert.equal(lg.arcadeReadyClubIds?.length, 2);
+  assert.equal(getArcadeRoundPhase(lg), 'prep');
+
+  // Verify snapshot pack/unpack preserves gameMode and arcadeReadyClubIds losslessly
+  const packedMidPrep = packStateSnapshot(lg);
+  const unpackedMidPrep = unpackStateSnapshot(packedMidPrep)!;
+  assert.equal(unpackedMidPrep.gameMode, 'arcade');
+  assert.deepEqual(unpackedMidPrep.arcadeReadyClubIds, [c1.id, c2.id]);
+
+  // Friend 3 clicks Ready -> 3/3! Market rotates + Round 1 matches kick off atomically
+  const kickoffMs = 50_000;
+  lg = toggleArcadeReady(lg, c3.id, 'prep', 1, kickoffMs);
+  assert.equal(getArcadeRoundPhase(lg), 'live');
+  assert.deepEqual(lg.arcadeReadyClubIds, [], 'Ready list must reset after phase transition');
+  assert.equal(lg.marketBids.length, 0, 'Market bids must be resolved on prep -> live');
+  const round1Matches = lg.matches.filter((m) => m.season === 1 && m.round === 1);
+  assert.ok(round1Matches.length > 0 && round1Matches.every((m) => m.status === 'live'));
+  assert.ok(round1Matches.every((m) => m.scheduledAt === kickoffMs));
+
+  // Stale phase guard: a late 'prep' ready click is ignored safely once 'live'
+  const stale = toggleArcadeReady(lg, c1.id, 'prep', 1, kickoffMs + 500);
+  assert.deepEqual(stale.arcadeReadyClubIds, []);
+
+  // 1-minute Arcade synchronized clock check
+  assert.equal(ARCADE_MATCH_DURATION_MS, 60_000);
+  assert.equal(getSynchronizedMatchMinute(kickoffMs, kickoffMs, 1, ARCADE_MATCH_DURATION_MS), 0);
+  assert.equal(
+    getSynchronizedMatchMinute(kickoffMs, kickoffMs + 30_000, 1, ARCADE_MATCH_DURATION_MS),
+    Math.floor(TOTAL_MATCH_MINUTES / 2)
+  );
+  assert.equal(
+    getSynchronizedMatchMinute(kickoffMs, kickoffMs + 60_000, 1, ARCADE_MATCH_DURATION_MS),
+    TOTAL_MATCH_MINUTES
+  );
+
+  // Snapshot player stats before settlement to verify performance-based stat evolution
+  const statsBefore = new Map(
+    lg.players.filter((p) => p.ownerClubId !== null).map((p) => [p.id, { ...p.stats }])
+  );
+
+  // Phase 2: Post-match Ready-Check to settle Round 1
+  lg = toggleArcadeReady(lg, c1.id, 'live', 1, kickoffMs + 60_000);
+  lg = toggleArcadeReady(lg, c2.id, 'live', 1, kickoffMs + 60_500);
+  assert.equal(lg.currentRound, 1, 'Round must not settle until all 3 friends confirm');
+  assert.equal(lg.arcadeReadyClubIds?.length, 2);
+
+  lg = toggleArcadeReady(lg, c3.id, 'live', 1, kickoffMs + 61_000);
+  assert.equal(lg.currentRound, 2, 'Round 1 settles and advances to Round 2 when 3/3 confirm');
+  assert.equal(getArcadeRoundPhase(lg), 'prep');
+  assert.deepEqual(lg.arcadeReadyClubIds, []);
+  const settledR1 = lg.matches.filter((m) => m.season === 1 && m.round === 1);
+  assert.ok(settledR1.every((m) => m.status === 'finished'));
+
+  // Verify at least one starter evolved (up or down) from match performance ratings
+  let changedPlayers = 0;
+  for (const p of lg.players) {
+    const before = statsBefore.get(p.id);
+    if (!before) continue;
+    if (
+      before.atk !== p.stats.atk ||
+      before.def !== p.stats.def ||
+      before.gk !== p.stats.gk ||
+      before.pas !== p.stats.pas ||
+      before.dri !== p.stats.dri
+    ) {
+      changedPlayers++;
+    }
+  }
+  assert.ok(changedPlayers > 0, 'Arcade settlement must evolve player stats based on match ratings');
+
+  // Verify performance stat thresholds & clamping directly
+  assert.deepEqual(getMatchPerformanceStatChange(8.7, 'DC', false), { statKey: 'atk', delta: 2 });
+  assert.deepEqual(getMatchPerformanceStatChange(7.6, 'DFC', false), { statKey: 'def', delta: 1 });
+  assert.equal(getMatchPerformanceStatChange(6.5, 'MC', false), null);
+  assert.deepEqual(getMatchPerformanceStatChange(5.2, 'POR', false), { statKey: 'gk', delta: -1 });
+  assert.deepEqual(getMatchPerformanceStatChange(4.1, 'DC', false), { statKey: 'atk', delta: -2 });
+
+  const sampleRng = createSeededRng('arcade_perf_clamp');
+  const dc = generatePlayerForTargetOvr('p_dc', c1.id, 'DC', 70, sampleRng);
+  const boosted = applyMatchPerformanceDeltaToPlayer(dc, 'atk', 2);
+  assert.equal(boosted.stats.atk, Math.min(99, dc.stats.atk + 2));
+  const dipped = applyMatchPerformanceDeltaToPlayer(dc, 'atk', -1);
+  assert.equal(dipped.stats.atk, Math.max(30, dc.stats.atk - 1));
+
+  // Admin force fallback & switching gameMode on an existing league
+  const forcedLive = advanceArcadePhase(lg, 'prep', 2, kickoffMs + 120_000, true);
+  assert.equal(getArcadeRoundPhase(forcedLive), 'live');
+  const switchedToClassic = setLeagueGameMode(forcedLive, 'classic');
+  assert.equal(switchedToClassic.gameMode, 'classic');
+  assert.deepEqual(switchedToClassic.arcadeReadyClubIds, []);
 });

@@ -1,11 +1,18 @@
 import React, { useMemo, useState } from 'react';
-import { Award, BarChart3, Crown, Play, Users } from 'lucide-react';
+import { Award, BarChart3, Check, Crown, FastForward, Play, TrendingDown, TrendingUp, Users } from 'lucide-react';
 import type { Club, MatchPlayerRating, MatchRecord, Player } from '../types/game';
-import { formatExactMoney, getPositionFullName, getPositionLine } from '../engine/calculations';
+import {
+  formatExactMoney,
+  getMatchPerformanceStatChange,
+  getPositionFullName,
+  getPositionLine,
+  STAT_SHORT_LABELS,
+} from '../engine/calculations';
 import { computeMatchAnalytics } from '../engine/matchSimulator';
 import { ClubCrest } from '../components/ClubCrest';
 import { CountryFlag } from '../components/CountryFlag';
 import { PlayerAvatar } from '../components/PlayerAvatar';
+import type { ArcadeReadyControlProps } from './MatchPreviewView';
 
 interface MatchSummaryViewProps {
   match: MatchRecord;
@@ -15,6 +22,8 @@ interface MatchSummaryViewProps {
   awayPlayers: Player[];
   myClubId: string;
   canSettle: boolean;
+  isArcade?: boolean;
+  arcadeReady?: ArcadeReadyControlProps;
   settledClicked: boolean;
   busyAction?: string | null;
   onSettleRound: () => void;
@@ -65,6 +74,8 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
   awayPlayers,
   myClubId,
   canSettle,
+  isArcade = false,
+  arcadeReady,
   settledClicked,
   busyAction,
   onSettleRound,
@@ -72,6 +83,18 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
 }) => {
   const [summaryTab, setSummaryTab] = useState<'stats' | 'ratings'>('stats');
   const isSettling = busyAction === 'settle_round';
+  const arcadeSettleActive = Boolean(
+    isArcade && !settledClicked && arcadeReady && arcadeReady.phase === 'live'
+  );
+  const arcadeReadySet = useMemo(
+    () => new Set(arcadeReady?.readyClubIds ?? []),
+    [arcadeReady?.readyClubIds]
+  );
+  const amIReady = arcadeReadySet.has(myClubId);
+  const readyCount = arcadeReady
+    ? arcadeReady.requiredClubs.filter((c) => arcadeReadySet.has(c.id)).length
+    : 0;
+  const totalRequired = arcadeReady?.requiredClubs.length ?? 0;
 
   const analytics = useMemo(() => {
     if (!match.analytics) {
@@ -133,6 +156,29 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
       : match.economics.away.clubId === myClubId
         ? match.economics.away
         : null);
+
+  // Arcade performance stat deltas preview / settled summary
+  const arcadePerfEntries = useMemo(() => {
+    if (!isArcade) return [];
+    const targetRatings =
+      homeClub.id === myClubId
+        ? homeRatings
+        : awayClub.id === myClubId
+          ? awayRatings
+          : analytics.playerRatings;
+    return targetRatings
+      .map((r) => {
+        const change = getMatchPerformanceStatChange(
+          r.rating,
+          r.position,
+          r.playerId === analytics.mvpPlayerId
+        );
+        if (!change) return null;
+        return { rating: r, ...change };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null)
+      .sort((a, b) => b.delta - a.delta || b.rating.rating - a.rating.rating);
+  }, [analytics.mvpPlayerId, analytics.playerRatings, awayClub.id, awayRatings, homeClub.id, homeRatings, isArcade, myClubId]);
 
   const { homeStats, awayStats } = analytics;
   const statRows: {
@@ -257,13 +303,36 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
                 </div>
               </div>
 
-              <span
-                className={`font-mono text-xs px-2 py-0.5 rounded-md tabular-nums shrink-0 ${getRatingPillClass(
-                  p.rating
-                )}`}
-              >
-                {p.rating.toFixed(1)}
-              </span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {isArcade && (() => {
+                  const perf = getMatchPerformanceStatChange(p.rating, p.position, isMvp);
+                  if (!perf) return null;
+                  const positive = perf.delta > 0;
+                  return (
+                    <span
+                      title={
+                        settledClicked
+                          ? `Stat ${STAT_SHORT_LABELS[perf.statKey]} modificado por rendimiento`
+                          : `Se aplicará al liquidar la jornada`
+                      }
+                      className={`font-mono text-[10px] font-bold px-1.5 py-0.5 rounded border tabular-nums ${
+                        positive
+                          ? 'bg-[#15803D]/25 border-[#4ADE80]/50 text-[#86EFAC]'
+                          : 'bg-[#991B1B]/30 border-[#F87171]/50 text-[#FCA5A5]'
+                      }`}
+                    >
+                      {positive ? `▲ +${perf.delta}` : `▼ ${perf.delta}`} {STAT_SHORT_LABELS[perf.statKey]}
+                    </span>
+                  );
+                })()}
+                <span
+                  className={`font-mono text-xs px-2 py-0.5 rounded-md tabular-nums shrink-0 ${getRatingPillClass(
+                    p.rating
+                  )}`}
+                >
+                  {p.rating.toFixed(1)}
+                </span>
+              </div>
             </div>
           );
         })}
@@ -318,13 +387,53 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
             </h4>
             <p className="text-xs text-[#9BB0A4]">
               {settledClicked
-                ? 'Jornada liquidada: puntos, taquilla, patrocinadores y salarios aplicados.'
-              : canSettle
-              ? 'Procesa el cierre de jornada para acreditar taquilla, patrocinadores y descontar salarios.'
-                : 'Marcador y estadísticas listas. Solo el administrador puede liquidar la jornada para avanzar.'}
+                ? isArcade
+                  ? 'Jornada liquidada: puntos, economía y evolución de stats por rendimiento aplicados.'
+                  : 'Jornada liquidada: puntos, taquilla, patrocinadores y salarios aplicados.'
+                : arcadeSettleActive
+                  ? `Ready-Check para liquidar (${readyCount}/${totalRequired}): cuando todos estén listos se aplicarán puntos, economía y cambios de stats.`
+                  : canSettle
+                    ? 'Procesa el cierre de jornada para acreditar taquilla, patrocinadores y descontar salarios.'
+                    : 'Marcador y estadísticas listas. Solo el administrador puede liquidar la jornada para avanzar.'}
             </p>
           </div>
-            {!settledClicked && canSettle ? (
+          {arcadeSettleActive && arcadeReady ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={Boolean(busyAction)}
+                onClick={() => arcadeReady.onToggleReady('live')}
+                className={`inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold rounded-lg transition-colors ${
+                  busyAction
+                    ? 'bg-[#15803D]/60 opacity-70 cursor-not-allowed text-white'
+                    : amIReady
+                      ? 'bg-[#14532D] hover:bg-[#166534] border border-[#4ADE80]/60 text-[#DCFCE7] cursor-pointer'
+                      : 'bg-[#15803D] hover:bg-[#16A34A] text-white cursor-pointer'
+                }`}
+              >
+                <Check className="w-4 h-4" />
+                {amIReady
+                  ? `Listo para Liquidar (${readyCount}/${totalRequired}) · Cancelar`
+                  : `Listo para Liquidar J${match.round} (${readyCount}/${totalRequired})`}
+              </button>
+              {canSettle && totalRequired > 1 && (
+                <button
+                  type="button"
+                  disabled={Boolean(busyAction)}
+                  onClick={() => arcadeReady.onAdminForce('live')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2.5 text-[#854D0E] text-xs font-semibold rounded-lg transition-colors ${
+                    busyAction
+                      ? 'bg-[#FEF3C7]/60 opacity-65 cursor-not-allowed'
+                      : 'bg-[#FEF3C7] hover:bg-[#FDE68A] cursor-pointer'
+                  }`}
+                  title="Liquidar la jornada ahora sin esperar al resto (Admin)"
+                >
+                  <FastForward className="w-3.5 h-3.5" />
+                  Forzar (Admin)
+                </button>
+              )}
+            </div>
+          ) : !settledClicked && canSettle ? (
           <button
             type="button"
             disabled={Boolean(busyAction)}
@@ -347,6 +456,28 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
           </button>
           )}
         </div>
+
+        {arcadeSettleActive && arcadeReady && arcadeReady.requiredClubs.length > 0 && (
+          <div className="mt-3 pt-2.5 border-t border-[#24372D] flex flex-wrap items-center gap-2 text-[11px]">
+            <span className="text-[#8DA497] font-semibold">Estado mánagers:</span>
+            {arcadeReady.requiredClubs.map((c) => {
+              const ready = arcadeReadySet.has(c.id);
+              return (
+                <span
+                  key={c.id}
+                  className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border font-medium ${
+                    ready
+                      ? 'bg-[#15803D]/25 border-[#4ADE80]/50 text-[#86EFAC]'
+                      : 'bg-[#0E1914] border-[#2A4236] text-[#9BB0A4]'
+                  }`}
+                >
+                  <span>{ready ? '✓' : '⏳'}</span>
+                  <span>{c.managerName}</span>
+                </span>
+              );
+            })}
+          </div>
+        )}
 
         {myEcon && (
           <div className="mt-3 pt-3 border-t border-[#24372D] grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs font-mono tabular-nums">
@@ -448,6 +579,47 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
                 <div className="font-mono text-3xl font-bold text-white tabular-nums leading-tight">
                   {mvp.rating.toFixed(1)}
                 </div>
+              </div>
+            </div>
+          )}
+
+          {/* Arcade Mode: Match Performance Stat Evolution Summary */}
+          {isArcade && arcadePerfEntries.length > 0 && (
+            <div className="p-4 bg-[#13221A] border border-[#24392E] rounded-xl space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-xs font-bold text-white flex items-center gap-1.5">
+                  <TrendingUp className="w-3.5 h-3.5 text-[#86EFAC]" />
+                  Evolución por Rendimiento · Modo Arcade
+                </div>
+                <span className="text-[11px] text-[#8DA497]">
+                  {settledClicked ? 'Aplicado a tus jugadores' : 'Se aplicará al liquidar'}
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {arcadePerfEntries.map(({ rating: r, statKey, delta }) => {
+                  const positive = delta > 0;
+                  return (
+                    <span
+                      key={r.playerId}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs ${
+                        positive
+                          ? 'bg-[#15803D]/20 border-[#4ADE80]/45 text-[#DCFCE7]'
+                          : 'bg-[#991B1B]/25 border-[#F87171]/45 text-[#FEE2E2]'
+                      }`}
+                    >
+                      {positive ? (
+                        <TrendingUp className="w-3 h-3 text-[#86EFAC]" />
+                      ) : (
+                        <TrendingDown className="w-3 h-3 text-[#FCA5A5]" />
+                      )}
+                      <span className="font-semibold">{r.name}</span>
+                      <span className="font-mono text-[11px] font-bold">
+                        {positive ? `+${delta}` : delta} {STAT_SHORT_LABELS[statKey]}
+                      </span>
+                      <span className="font-mono text-[10px] opacity-75">({r.rating.toFixed(1)})</span>
+                    </span>
+                  );
+                })}
               </div>
             </div>
           )}

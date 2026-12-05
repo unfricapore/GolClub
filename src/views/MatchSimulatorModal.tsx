@@ -2,8 +2,10 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { FastForward, Radio, Volume2, VolumeX, X } from 'lucide-react';
 import type { Club, MatchEvent, MatchRecord, Player } from '../types/game';
 import {
+  ARCADE_MATCH_DURATION_MS,
   computePartialMatchStats,
   getSynchronizedMatchMinute,
+  REAL_MATCH_DURATION_MS,
   TOTAL_MATCH_MINUTES,
 } from '../engine/matchSimulator';
 import { ClubCrest } from '../components/ClubCrest';
@@ -11,7 +13,7 @@ import { CountryFlag } from '../components/CountryFlag';
 import { getTierFromOvr, PlayerAvatar } from '../components/PlayerAvatar';
 import { isAudioMuted, setAudioMuted, sfx } from '../components/AudioFx';
 import { MatchPitchCanvas } from './MatchPitchCanvas';
-import { MatchPreviewView } from './MatchPreviewView';
+import { MatchPreviewView, type ArcadeReadyControlProps } from './MatchPreviewView';
 import { MatchSummaryView } from './MatchSummaryView';
 
 interface MatchSimulatorModalProps {
@@ -26,6 +28,8 @@ interface MatchSimulatorModalProps {
   myClubId: string;
   isDemo: boolean;
   isAdmin: boolean;
+  isArcade?: boolean;
+  arcadeReady?: ArcadeReadyControlProps;
   busyAction?: string | null;
   nowMs: number;
   onStartMatch: (forceStart?: boolean) => void;
@@ -40,6 +44,8 @@ type VisualPause =
 
 const GOAL_PAUSE_MS = 5000;
 const HALFTIME_PAUSE_MS = 4500;
+const ARCADE_GOAL_PAUSE_MS = 2200;
+const ARCADE_HALFTIME_PAUSE_MS = 1800;
 
 function isFeedEvent(ev: MatchEvent): boolean {
   return (
@@ -93,6 +99,8 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
   myClubId,
   isDemo,
   isAdmin,
+  isArcade = false,
+  arcadeReady,
   busyAction,
   nowMs,
   onStartMatch,
@@ -100,11 +108,15 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
   onSettleRound,
   onClose,
 }) => {
+  const matchDurationMs = isArcade ? ARCADE_MATCH_DURATION_MS : REAL_MATCH_DURATION_MS;
+  const goalPauseMs = isArcade ? ARCADE_GOAL_PAUSE_MS : GOAL_PAUSE_MS;
+  const halftimePauseMs = isArcade ? ARCADE_HALFTIME_PAUSE_MS : HALFTIME_PAUSE_MS;
+
   const initialMinute =
     match.status === 'finished'
       ? TOTAL_MATCH_MINUTES
       : match.status === 'live'
-        ? getSynchronizedMatchMinute(match.scheduledAt, Date.now(), 1)
+        ? getSynchronizedMatchMinute(match.scheduledAt, Date.now(), 1, matchDurationMs)
         : 0;
 
   const [currentMinute, setCurrentMinute] = useState<number>(initialMinute);
@@ -141,7 +153,7 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
   useEffect(() => {
     const initialSet = new Set<string>();
     if (match.status === 'live') {
-      const mNow = getSynchronizedMatchMinute(match.scheduledAt, Date.now(), 1);
+      const mNow = getSynchronizedMatchMinute(match.scheduledAt, Date.now(), 1, matchDurationMs);
       for (const ev of match.timeline) {
         if (ev.minute < mNow) {
           initialSet.add(`${ev.minute}_${ev.kind}`);
@@ -166,7 +178,7 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
         pauseTimeoutRef.current = null;
       }
     };
-  }, [match.id]);
+  }, [match.id, matchDurationMs]);
 
   // Smooth transition when Previa -> Live occurs inside the same open modal
   useEffect(() => {
@@ -214,7 +226,12 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
       if (visualPauseRef.current !== null) return;
 
       const effectiveNow = Date.now() - pausedOffsetMsRef.current;
-      const targetMinute = getSynchronizedMatchMinute(match.scheduledAt, effectiveNow, 1);
+      const targetMinute = getSynchronizedMatchMinute(
+        match.scheduledAt,
+        effectiveNow,
+        1,
+        matchDurationMs
+      );
       const cur = currentMinRef.current;
       if (targetMinute <= cur) return;
 
@@ -247,7 +264,7 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
             setVisualPause(null);
             setCurrentMinute((m) => Math.max(m, 46));
             sfx.whistle();
-          }, HALFTIME_PAUSE_MS);
+          }, halftimePauseMs);
         } else {
           sfx.goalFanfare();
           setVisualPause({ type: 'goal', event: nextDramatic });
@@ -257,16 +274,16 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
               pauseStartedAtRef.current = null;
             }
             setVisualPause(null);
-          }, GOAL_PAUSE_MS);
+          }, goalPauseMs);
         }
         return;
       }
 
       setCurrentMinute(targetMinute);
-    }, 200);
+    }, isArcade ? 120 : 200);
 
     return () => window.clearInterval(timer);
-  }, [match.scheduledAt, match.timeline, viewPhase]);
+  }, [goalPauseMs, halftimePauseMs, isArcade, match.scheduledAt, match.timeline, matchDurationMs, viewPhase]);
 
   const skipToFullTime = () => {
     if (pauseTimeoutRef.current !== null) {
@@ -285,13 +302,16 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
     [currentMinute, match.timeline]
   );
 
-  const latestEvent = visibleEvents[visibleEvents.length - 1] ?? match.timeline[0];
-
   // Key broadcast feed events (chronological order for right-side live panel)
   const feedEvents = useMemo(
     () => visibleEvents.filter(isFeedEvent),
     [visibleEvents]
   );
+
+  // In Arcade Mode (1 min fast broadcast), focus commentary & highlights strictly on important events
+  const latestEvent = isArcade
+    ? (feedEvents[feedEvents.length - 1] ?? visibleEvents[0] ?? match.timeline[0])
+    : (visibleEvents[visibleEvents.length - 1] ?? match.timeline[0]);
 
   // Smooth autoscroll of side event feed when new key events arrive
   useEffect(() => {
@@ -427,7 +447,9 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
                     <>
                       <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#1B3025] text-[#86EFAC] font-mono text-[11px] font-semibold">
                         <Radio className="w-3.5 h-3.5" />
-                        Tiempo real · 6 min reales (90+4&apos;)
+                        {isArcade
+                          ? 'Modo Arcade · 1 min (eventos clave)'
+                          : "Tiempo real · 6 min reales (90+4')"}
                       </span>
                       <button
                         type="button"
@@ -442,7 +464,8 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
                   )}
                   {viewPhase === 'preview' && (
                     <span className="text-[#9BB0A4] font-medium">
-                      Match Center · Previa de la Jornada {match.round} · 6 min reales
+                      Match Center · Previa de la Jornada {match.round} ·{' '}
+                      {isArcade ? '1 min · Modo Arcade' : '6 min reales'}
                     </span>
                   )}
                   {viewPhase === 'summary' && (
@@ -490,6 +513,8 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
                   myClubId={myClubId}
                   isDemo={isDemo}
                   isAdmin={isAdmin}
+                  isArcade={isArcade}
+                  arcadeReady={arcadeReady}
                   busyAction={busyAction}
                   nowMs={nowMs}
                   onAdjustLineup={onAdjustLineup}
@@ -718,6 +743,8 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
               awayPlayers={awayPlayers}
               myClubId={myClubId}
               canSettle={isDemo || isAdmin}
+              isArcade={isArcade}
+              arcadeReady={arcadeReady}
               settledClicked={settledClicked}
               busyAction={busyAction}
               onSettleRound={() => {

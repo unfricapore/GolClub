@@ -556,6 +556,73 @@ export function getPrimaryStatKeyForPosition(position: Position): keyof PlayerSt
   return 'atk';
 }
 
+export const STAT_SHORT_LABELS: Record<keyof PlayerStats, string> = {
+  atk: 'ATQ',
+  def: 'DEF',
+  gk: 'POR',
+  pas: 'PAS',
+  dri: 'REG',
+};
+
+/**
+ * Arcade Mode performance-based progression/regression from match rating (3.0..10.0).
+ * Replaces daily minigame training so players evolve organically from on-pitch form:
+ * - >= 8.5 (or MVP >= 8.0): +2 primary stat
+ * - >= 7.5 (or MVP >= 7.2): +1 primary stat
+ * - 5.5..7.4: neutral (0)
+ * - <= 5.4: -1 primary stat
+ * - <= 4.3: -2 primary stat
+ */
+export function getMatchPerformanceStatChange(
+  rating: number,
+  position: Position,
+  isMvp = false
+): { statKey: keyof PlayerStats; delta: number } | null {
+  const statKey = getPrimaryStatKeyForPosition(position);
+  if (rating >= 8.5 || (isMvp && rating >= 8.0)) {
+    return { statKey, delta: 2 };
+  }
+  if (rating >= 7.5 || (isMvp && rating >= 7.2)) {
+    return { statKey, delta: 1 };
+  }
+  if (rating <= 4.3) {
+    return { statKey, delta: -2 };
+  }
+  if (rating <= 5.4) {
+    return { statKey, delta: -1 };
+  }
+  return null;
+}
+
+export function applyMatchPerformanceDeltaToPlayer(
+  player: Player,
+  statKey: keyof PlayerStats,
+  delta: number
+): Player {
+  if (delta === 0) return player;
+  const currentVal = player.stats[statKey];
+  const nextVal =
+    delta > 0
+      ? Math.min(99, currentVal + delta)
+      : Math.max(Math.min(currentVal, 30), currentVal + delta);
+
+  if (nextVal === currentVal) return player;
+
+  const updatedStats: PlayerStats = {
+    ...player.stats,
+    [statKey]: clampStat(nextVal),
+  };
+  const ovr = calculatePlayerOvr(player.position, updatedStats);
+  return {
+    ...player,
+    stats: updatedStats,
+    ovr,
+    tier: calculatePlayerTier(ovr),
+    marketValue: calculateMarketValue(ovr),
+    seasonSalary: calculateSeasonSalary(ovr),
+  };
+}
+
 /**
  * Advances a player by +1 year at season end with natural career progression:
  * - Prospects (new age <= 21): +1 natural development in primary stat (up to 99)
@@ -1148,13 +1215,17 @@ export function migrateLeagueState(league: LeagueState): LeagueState {
     typeof league.stateVersion === 'number' &&
     Number.isFinite(league.stateVersion) &&
     league.stateVersion >= 1;
+  const hasGameMode = league.gameMode === 'classic' || league.gameMode === 'arcade';
+  const hasReadyIds = Array.isArray(league.arcadeReadyClubIds);
 
-  if (!changed && hasHistory && hasInitialBudget && hasStateVersion) {
+  if (!changed && hasHistory && hasInitialBudget && hasStateVersion && hasGameMode && hasReadyIds) {
     return league;
   }
 
   return {
     ...league,
+    gameMode: league.gameMode === 'arcade' ? 'arcade' : 'classic',
+    arcadeReadyClubIds: hasReadyIds ? league.arcadeReadyClubIds : [],
     initialBudget: hasInitialBudget ? league.initialBudget : DEFAULT_INITIAL_BUDGET,
     stateVersion: hasStateVersion ? Math.floor(league.stateVersion) : 1,
     players: changed ? migratedPlayers : league.players,
