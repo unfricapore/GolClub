@@ -1,9 +1,11 @@
 import {
+  arrayRemove,
   arrayUnion,
   collection,
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   onSnapshot,
   query,
   runTransaction,
@@ -13,10 +15,12 @@ import {
   where,
   type Unsubscribe,
 } from 'firebase/firestore';
-import type { Club, LeagueState, UserProfile } from '../types/game';
+import type { Club, ClubCrestConfig, CrestPattern, CrestShape, LeagueState, UserProfile } from '../types/game';
 import {
   DEFAULT_INITIAL_BUDGET,
   migrateLeagueState,
+  normalizeClubShortName,
+  sanitizeClubCrestConfig,
   SPONSOR_CATALOG,
 } from '../engine/calculations';
 import {
@@ -198,7 +202,13 @@ function buildShortName(clubName: string): string {
 const userProfileCache = new Map<string, { username: string }>();
 const pendingMemberCache = new Map<
   string,
-  { clubName: string; primaryColor: string; secondaryColor: string } | null
+  {
+    clubName: string;
+    shortName?: string;
+    primaryColor: string;
+    secondaryColor: string;
+    crest: ClubCrestConfig;
+  } | null
 >();
 
 async function hydratePendingClubsForLeague(
@@ -222,12 +232,21 @@ async function hydratePendingClubsForLeague(
           );
           if (mSnap.exists()) {
             const mData = mSnap.data();
+            const parsedCrest = sanitizeClubCrestConfig(
+              typeof mData.crest === 'object' && mData.crest !== null
+                ? (mData.crest as Partial<ClubCrestConfig>)
+                : undefined,
+              mData.crestShape,
+              mData.crestPattern
+            );
             memberInfo = {
               clubName: typeof mData.clubName === 'string' ? mData.clubName : '',
+              shortName: typeof mData.shortName === 'string' ? mData.shortName : undefined,
               primaryColor:
                 typeof mData.primaryColor === 'string' ? mData.primaryColor : '#1D4ED8',
               secondaryColor:
                 typeof mData.secondaryColor === 'string' ? mData.secondaryColor : '#FEF08A',
+              crest: parsedCrest,
             };
           } else {
             memberInfo = null;
@@ -259,6 +278,7 @@ async function hydratePendingClubsForLeague(
         memberInfo?.clubName && memberInfo.clubName.trim().length >= 2
           ? memberInfo.clubName.trim()
           : `Club de ${profile.username}`.slice(0, 40);
+      const resolvedCrest = memberInfo?.crest ?? sanitizeClubCrestConfig();
 
       return {
         id: `pending_${pendingUid}`,
@@ -267,9 +287,12 @@ async function hydratePendingClubsForLeague(
         isBot: false,
         status: 'pending',
         clubName,
-        shortName: buildShortName(clubName),
+        shortName: normalizeClubShortName(memberInfo?.shortName || clubName, buildShortName(clubName)),
         primaryColor: memberInfo?.primaryColor ?? '#1D4ED8',
         secondaryColor: memberInfo?.secondaryColor ?? '#FEF08A',
+        crest: resolvedCrest,
+        crestShape: resolvedCrest.shape,
+        crestPattern: resolvedCrest.pattern,
         budget: baseLeague.initialBudget ?? DEFAULT_INITIAL_BUDGET,
         stadiumLevel: 1,
         ticketPrice: 'normal',
@@ -330,6 +353,7 @@ function mergeKnownPendingClubsSync(
         member?.clubName && member.clubName.trim().length >= 2
           ? member.clubName.trim()
           : `Club de ${managerName}`.slice(0, 40);
+      const resolvedCrest = member?.crest ?? sanitizeClubCrestConfig();
       additions.push({
         id: `pending_${pUid}`,
         userId: pUid,
@@ -337,9 +361,12 @@ function mergeKnownPendingClubsSync(
         isBot: false,
         status: 'pending',
         clubName,
-        shortName: buildShortName(clubName),
+        shortName: normalizeClubShortName(member?.shortName || clubName, buildShortName(clubName)),
         primaryColor: member?.primaryColor ?? '#1D4ED8',
         secondaryColor: member?.secondaryColor ?? '#FEF08A',
+        crest: resolvedCrest,
+        crestShape: resolvedCrest.shape,
+        crestPattern: resolvedCrest.pattern,
         budget: serverLeague.initialBudget ?? DEFAULT_INITIAL_BUDGET,
         stadiumLevel: 1,
         ticketPrice: 'normal',
@@ -535,6 +562,8 @@ export async function commitCloudLeagueMutation(params: {
   knownLocalClubs: Club[];
   conflictMode: MutationConflictMode;
   requireAdmin?: boolean;
+  allowMemberInPreseason?: boolean;
+  isSelfLeave?: boolean;
   actionName?: string;
   updater: (current: LeagueState) => LeagueState;
 }): Promise<CloudCommitResult> {
@@ -545,6 +574,8 @@ export async function commitCloudLeagueMutation(params: {
     knownLocalClubs,
     conflictMode,
     requireAdmin = false,
+    allowMemberInPreseason = false,
+    isSelfLeave = false,
     actionName = 'mutate_league',
     updater,
   } = params;
@@ -554,7 +585,8 @@ export async function commitCloudLeagueMutation(params: {
     guardFirestoreWrite(actionName);
 
     let committedLeague: LeagueState | null = null;
-    let inviteCodeToSync: { code: string; status: string; name: string } | null = null;
+    let inviteCodeToSync: { code: string; status: string; name: string; adminId: string } | null =
+      null;
     let txAttempts = 0;
 
     await runTransaction(
@@ -578,7 +610,7 @@ export async function commitCloudLeagueMutation(params: {
           );
         }
 
-        if (!isAdmin && data.status !== 'active') {
+        if (!isAdmin && data.status !== 'active' && !allowMemberInPreseason && !isSelfLeave) {
           throw new LeaguePermissionError(
             'Solo el administrador puede modificar la liga mientras está en pretemporada.'
           );
@@ -630,6 +662,7 @@ export async function commitCloudLeagueMutation(params: {
 
           tx.update(leagueRef, {
             name: safeName,
+            adminId: nextLeague.adminId,
             status: nextLeague.status,
             maxTeams: nextLeague.maxTeams,
             matchesPerDay: nextLeague.matchesPerDay,
@@ -643,18 +676,35 @@ export async function commitCloudLeagueMutation(params: {
             updatedAt: serverTimestamp(),
           });
 
-          // ONLY update inviteCodes doc if status or name actually changed (saves 1 full write on 99% of admin actions!)
+          // ONLY update inviteCodes doc if status, name or adminId actually changed
           const statusChanged = data.status !== nextLeague.status;
           const nameChanged = data.name !== safeName;
-          if (statusChanged || nameChanged) {
+          const adminChanged = data.adminId !== nextLeague.adminId;
+          if (statusChanged || nameChanged || adminChanged) {
             inviteCodeToSync = {
               code: nextLeague.inviteCode,
               status: nextLeague.status,
               name: safeName,
+              adminId: nextLeague.adminId,
             };
           } else {
             inviteCodeToSync = null;
           }
+        } else if (isSelfLeave) {
+          const existingMembers: string[] = Array.isArray(data.memberUids)
+            ? data.memberUids.filter((id): id is string => typeof id === 'string')
+            : [];
+          const nextMembers = existingMembers.filter((uid) => uid !== currentUid);
+          tx.update(leagueRef, {
+            memberUids: nextMembers,
+            stateSnapshot: packed,
+            updatedAt: serverTimestamp(),
+          });
+        } else if (allowMemberInPreseason && data.status !== 'active') {
+          tx.update(leagueRef, {
+            stateSnapshot: packed,
+            updatedAt: serverTimestamp(),
+          });
         } else {
           tx.update(leagueRef, {
             stateSnapshot: packed,
@@ -669,11 +719,12 @@ export async function commitCloudLeagueMutation(params: {
     );
 
     if (inviteCodeToSync) {
-      const { code, status, name } = inviteCodeToSync;
+      const { code, status, name, adminId } = inviteCodeToSync;
       guardFirestoreWrite('sync_invite_code_status');
-      void updateDoc(doc(db, 'inviteCodes', code), {
+      await updateDoc(doc(db, 'inviteCodes', code), {
         status,
         leagueName: name,
+        adminId,
       }).catch(() => {});
     }
 
@@ -734,13 +785,96 @@ export async function cleanupPendingMemberDoc(leagueId: string, pendingUid: stri
   }
 }
 
+/**
+ * Cancels the current user's own pending join request in Firestore (Action 5b in firestore.rules)
+ * and deletes their pending member subdocument.
+ */
+export async function cancelPendingCloudJoinRequest(
+  leagueId: string,
+  uid: string
+): Promise<{ ok: boolean; errorMessage?: string }> {
+  try {
+    guardFirestoreWrite('cancel_pending_join');
+    await updateDoc(doc(db, 'leagues', leagueId), {
+      pendingUids: arrayRemove(uid),
+      updatedAt: serverTimestamp(),
+    });
+    await cleanupPendingMemberDoc(leagueId, uid);
+    return { ok: true };
+  } catch (error) {
+    console.error('Failed to cancel pending join request:', error);
+    const detail = error instanceof Error ? error.message : String(error);
+    return {
+      ok: false,
+      errorMessage: `No se pudo cancelar la solicitud (${detail}).`,
+    };
+  }
+}
+
+/**
+ * Permanently deletes a league in Firestore along with its inviteCode doc and any
+ * subdocuments inside `leagues/{leagueId}/members/*`.
+ */
+export async function deleteCloudLeague(
+  leagueId: string,
+  inviteCode: string,
+  knownPendingUids: string[] = []
+): Promise<{ ok: boolean; errorMessage?: string }> {
+  try {
+    // 1. Clean up any documents in leagues/{leagueId}/members/*
+    try {
+      const membersSnap = await getDocs(collection(db, 'leagues', leagueId, 'members'));
+      await Promise.all(
+        membersSnap.docs.map((memberDoc) => deleteDoc(memberDoc.ref).catch(() => {}))
+      );
+    } catch {
+      // Fallback: delete known pending_{uid} docs individually if list was restricted
+      await Promise.all(
+        knownPendingUids.map((pUid) =>
+          deleteDoc(doc(db, 'leagues', leagueId, 'members', `pending_${pUid}`)).catch(() => {})
+        )
+      );
+    }
+
+    // Clear module cache entries for this league
+    for (const key of Array.from(pendingMemberCache.keys())) {
+      if (key.startsWith(`${leagueId}__`)) {
+        pendingMemberCache.delete(key);
+      }
+    }
+
+    // 2. Delete inviteCodes/{inviteCode}
+    if (inviteCode) {
+      guardFirestoreWrite('delete_invite_code');
+      await deleteDoc(doc(db, 'inviteCodes', inviteCode)).catch(() => {});
+    }
+
+    // 3. Delete leagues/{leagueId}
+    guardFirestoreWrite('delete_league');
+    await deleteDoc(doc(db, 'leagues', leagueId));
+
+    return { ok: true };
+  } catch (error) {
+    console.error('Failed to delete cloud league:', error);
+    const detail = error instanceof Error ? error.message : String(error);
+    return {
+      ok: false,
+      errorMessage: `No se pudo eliminar la liga en el servidor (${detail}).`,
+    };
+  }
+}
+
 export async function lookupAndJoinCloudLeague(
   inviteCode: string,
   user: UserProfile,
   clubDetails?: {
     clubName: string;
+    shortName?: string;
     primaryColor: string;
     secondaryColor: string;
+    crest?: Partial<ClubCrestConfig>;
+    crestShape?: CrestShape;
+    crestPattern?: CrestPattern;
   }
 ): Promise<{ ok: boolean; message: string; leagueId?: string }> {
   const cleanCode = inviteCode.trim().toUpperCase();
@@ -800,6 +934,17 @@ export async function lookupAndJoinCloudLeague(
 
     const rawName = clubDetails?.clubName?.trim() || `Club de ${user.username}`;
     const safeClubName = rawName.length >= 2 ? rawName.slice(0, 40) : `Club ${rawName}`.slice(0, 40);
+    const safeShortName = normalizeClubShortName(
+      clubDetails?.shortName || safeClubName,
+      buildShortName(safeClubName)
+    );
+    const safePrimary = clubDetails?.primaryColor || '#1D4ED8';
+    const safeSecondary = clubDetails?.secondaryColor || '#FEF08A';
+    const safeCrest = sanitizeClubCrestConfig(
+      clubDetails?.crest,
+      clubDetails?.crestShape,
+      clubDetails?.crestPattern
+    );
     const pendingDocId = `pending_${user.uid}`;
     try {
       guardFirestoreWrite('join_league_pending_doc');
@@ -810,13 +955,24 @@ export async function lookupAndJoinCloudLeague(
         isBot: false,
         status: 'pending',
         clubName: safeClubName,
-        primaryColor: clubDetails?.primaryColor || '#1D4ED8',
-        secondaryColor: clubDetails?.secondaryColor || '#FEF08A',
+        shortName: safeShortName,
+        primaryColor: safePrimary,
+        secondaryColor: safeSecondary,
+        crest: safeCrest,
+        crestShape: safeCrest.shape,
+        crestPattern: safeCrest.pattern,
         budget: DEFAULT_INITIAL_BUDGET,
         stadiumLevel: 1,
         ticketPrice: 'normal',
         fanHappiness: 70,
         updatedAt: serverTimestamp(),
+      });
+      pendingMemberCache.set(`${info.leagueId}__${user.uid}`, {
+        clubName: safeClubName,
+        shortName: safeShortName,
+        primaryColor: safePrimary,
+        secondaryColor: safeSecondary,
+        crest: safeCrest,
       });
     } catch {
       // Non-fatal if pending member doc already exists from a previous attempt

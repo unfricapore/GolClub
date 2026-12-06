@@ -20,6 +20,77 @@ export type MinigameType = 'regate' | 'ataque' | 'defensa' | 'pases' | 'porteria
 export type LeagueStatus = 'lobby' | 'active' | 'offseason';
 export type LeagueGameMode = 'classic' | 'arcade';
 export type ArcadeRoundPhase = 'prep' | 'live' | 'idle';
+export type CrestShape =
+  | 'classic'
+  | 'spanish'
+  | 'baroque'
+  | 'english'
+  | 'medallion'
+  | 'italian'
+  | 'hexagon'
+  | 'diamond'
+  | 'banner'
+  | 'gothic'
+  | 'winged'
+  | 'octagon'
+  | 'eagle'
+  | 'modern'
+  | 'laurel_medallion'
+  | 'french'
+  | 'nordic'
+  | 'south_american'
+  | 'vertex'
+  | 'ribbon_shield';
+
+export type CrestPattern =
+  | 'solid'
+  | 'half_v'
+  | 'half_h'
+  | 'stripes'
+  | 'pinstripes'
+  | 'hoops'
+  | 'sash'
+  | 'sash_inv'
+  | 'cross'
+  | 'nordic_cross'
+  | 'saltire'
+  | 'quarters'
+  | 'checker'
+  | 'chevron'
+  | 'double_chevron'
+  | 'center_bar'
+  | 'thirds_h'
+  | 'rays'
+  | 'diamonds'
+  | 'chief_stripes';
+
+export type CrestAccentColor = 'gold' | 'silver' | 'black' | 'bronze' | 'secondary';
+export type CrestStars = 0 | 1 | 2 | 3 | 4 | 5;
+export type CrestCrown = 'none' | 'royal' | 'mural' | 'modern';
+export type CrestFrame = 'none' | 'laurel' | 'wings';
+export type CrestTextBanner = 'horizontal' | 'ribbon' | 'diagonal' | 'capsule' | 'top_chief' | 'none';
+export type CrestEmblem =
+  | 'none'
+  | 'ball'
+  | 'tower'
+  | 'bolt'
+  | 'lion'
+  | 'eagle'
+  | 'anchor'
+  | 'flame'
+  | 'sun';
+
+export interface ClubCrestConfig {
+  shape: CrestShape;
+  pattern: CrestPattern;
+  accentColor: CrestAccentColor;
+  stars: CrestStars;
+  crown: CrestCrown;
+  frame: CrestFrame;
+  doubleBorder: boolean;
+  textBanner: CrestTextBanner;
+  emblem: CrestEmblem;
+}
 export type TabId = 'dashboard' | 'league' | 'stadium' | 'squad' | 'training' | 'market';
 export type CountryCode =
   | 'ES'
@@ -130,6 +201,10 @@ export interface Club {
   shortName: string;
   primaryColor: string;
   secondaryColor: string;
+  crest?: ClubCrestConfig;
+  /** Legacy fields kept synced for retrocompatibility */
+  crestShape?: CrestShape;
+  crestPattern?: CrestPattern;
   budget: number;
   stadiumLevel: number; // 1..10
   ticketPrice: TicketPriceLevel;

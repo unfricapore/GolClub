@@ -1,5 +1,6 @@
 import type {
   Club,
+  ClubCrestConfig,
   CountryCode,
   FormationId,
   LeagueState,
@@ -92,23 +93,125 @@ function pickUniquePlayerIdentity(
   return { name: fallbackName, nationality: initialCountry };
 }
 
-const BOT_CLUBS = [
-  { name: 'Atlético Norte', short: 'ATN', p: '#B91C1C', s: '#F8FAFC' },
-  { name: 'Real Valdivia', short: 'RVA', p: '#1D4ED8', s: '#FEF08A' },
-  { name: 'Sporting Bruma', short: 'SPB', p: '#15803D', s: '#FFFFFF' },
-  { name: 'Deportivo Sol', short: 'DSO', p: '#D97706', s: '#1E293B' },
-  { name: 'Unión Costera', short: 'UCO', p: '#0369A1', s: '#E0F2FE' },
-  { name: 'CD Montaña', short: 'CDM', p: '#4D7C0F', s: '#FEF3C7' },
-  { name: 'Rayo Sur', short: 'RSU', p: '#991B1B', s: '#FDE047' },
-  { name: 'CF Ribera', short: 'CFR', p: '#334155', s: '#F1F5F9' },
-  { name: 'Olímpico Arena', short: 'OLA', p: '#0F766E', s: '#CCFBF1' },
-  { name: 'Racing Mirador', short: 'RMI', p: '#1E3A8A', s: '#BFDBFE' },
-  { name: 'Juventud Valle', short: 'JVA', p: '#7C2D12', s: '#FFEDD5' },
-  { name: 'Inter Puerto', short: 'IPU', p: '#111827', s: '#38BDF8' },
-  { name: 'Estrella Roja FC', short: 'ERF', p: '#DC2626', s: '#FFFFFF' },
-  { name: 'Titanes del Llano', short: 'TDL', p: '#52525B', s: '#FACC15' },
-  { name: 'Celta Bravo', short: 'CBR', p: '#0284C7', s: '#FFFFFF' },
-  { name: 'Huracán Este', short: 'HES', p: '#EA580C', s: '#FFF7ED' },
+const BOT_CLUBS: {
+  name: string;
+  short: string;
+  p: string;
+  s: string;
+  crest: ClubCrestConfig;
+}[] = [
+  {
+    name: 'Atlético Norte',
+    short: 'ATN',
+    p: '#B91C1C',
+    s: '#F8FAFC',
+    crest: { shape: 'classic', pattern: 'stripes', accentColor: 'gold', stars: 0, crown: 'none', frame: 'none', doubleBorder: true, textBanner: 'horizontal', emblem: 'none' },
+  },
+  {
+    name: 'Real Valdivia',
+    short: 'RVA',
+    p: '#1D4ED8',
+    s: '#FEF08A',
+    crest: { shape: 'english', pattern: 'sash', accentColor: 'gold', stars: 0, crown: 'royal', frame: 'none', doubleBorder: true, textBanner: 'ribbon', emblem: 'none' },
+  },
+  {
+    name: 'Sporting Bruma',
+    short: 'SPB',
+    p: '#15803D',
+    s: '#FFFFFF',
+    crest: { shape: 'modern', pattern: 'half_v', accentColor: 'silver', stars: 1, crown: 'none', frame: 'none', doubleBorder: true, textBanner: 'capsule', emblem: 'none' },
+  },
+  {
+    name: 'Deportivo Sol',
+    short: 'DSO',
+    p: '#D97706',
+    s: '#1E293B',
+    crest: { shape: 'spanish', pattern: 'chief_stripes', accentColor: 'gold', stars: 0, crown: 'none', frame: 'none', doubleBorder: true, textBanner: 'top_chief', emblem: 'sun' },
+  },
+  {
+    name: 'Unión Costera',
+    short: 'UCO',
+    p: '#0369A1',
+    s: '#E0F2FE',
+    crest: { shape: 'nordic', pattern: 'nordic_cross', accentColor: 'secondary', stars: 0, crown: 'none', frame: 'none', doubleBorder: true, textBanner: 'top_chief', emblem: 'anchor' },
+  },
+  {
+    name: 'CD Montaña',
+    short: 'CDM',
+    p: '#4D7C0F',
+    s: '#FEF3C7',
+    crest: { shape: 'hexagon', pattern: 'chevron', accentColor: 'gold', stars: 0, crown: 'none', frame: 'none', doubleBorder: true, textBanner: 'none', emblem: 'tower' },
+  },
+  {
+    name: 'Rayo Sur',
+    short: 'RSU',
+    p: '#991B1B',
+    s: '#FDE047',
+    crest: { shape: 'vertex', pattern: 'sash_inv', accentColor: 'gold', stars: 0, crown: 'none', frame: 'none', doubleBorder: true, textBanner: 'diagonal', emblem: 'bolt' },
+  },
+  {
+    name: 'CF Ribera',
+    short: 'CFR',
+    p: '#334155',
+    s: '#F1F5F9',
+    crest: { shape: 'banner', pattern: 'center_bar', accentColor: 'silver', stars: 0, crown: 'mural', frame: 'none', doubleBorder: true, textBanner: 'horizontal', emblem: 'none' },
+  },
+  {
+    name: 'Olímpico Arena',
+    short: 'OLA',
+    p: '#0F766E',
+    s: '#CCFBF1',
+    crest: { shape: 'medallion', pattern: 'cross', accentColor: 'gold', stars: 2, crown: 'none', frame: 'laurel', doubleBorder: true, textBanner: 'none', emblem: 'none' },
+  },
+  {
+    name: 'Racing Mirador',
+    short: 'RMI',
+    p: '#1E3A8A',
+    s: '#BFDBFE',
+    crest: { shape: 'octagon', pattern: 'checker', accentColor: 'silver', stars: 0, crown: 'none', frame: 'none', doubleBorder: true, textBanner: 'capsule', emblem: 'none' },
+  },
+  {
+    name: 'Juventud Valle',
+    short: 'JVA',
+    p: '#7C2D12',
+    s: '#FFEDD5',
+    crest: { shape: 'italian', pattern: 'pinstripes', accentColor: 'bronze', stars: 0, crown: 'none', frame: 'none', doubleBorder: true, textBanner: 'diagonal', emblem: 'lion' },
+  },
+  {
+    name: 'Inter Puerto',
+    short: 'IPU',
+    p: '#111827',
+    s: '#38BDF8',
+    crest: { shape: 'french', pattern: 'stripes', accentColor: 'silver', stars: 1, crown: 'none', frame: 'none', doubleBorder: true, textBanner: 'horizontal', emblem: 'none' },
+  },
+  {
+    name: 'Estrella Roja FC',
+    short: 'ERF',
+    p: '#DC2626',
+    s: '#FFFFFF',
+    crest: { shape: 'south_american', pattern: 'quarters', accentColor: 'gold', stars: 2, crown: 'none', frame: 'none', doubleBorder: true, textBanner: 'ribbon', emblem: 'none' },
+  },
+  {
+    name: 'Titanes del Llano',
+    short: 'TDL',
+    p: '#52525B',
+    s: '#FACC15',
+    crest: { shape: 'gothic', pattern: 'thirds_h', accentColor: 'gold', stars: 0, crown: 'modern', frame: 'none', doubleBorder: true, textBanner: 'horizontal', emblem: 'none' },
+  },
+  {
+    name: 'Celta Bravo',
+    short: 'CBR',
+    p: '#0284C7',
+    s: '#FFFFFF',
+    crest: { shape: 'eagle', pattern: 'hoops', accentColor: 'silver', stars: 0, crown: 'none', frame: 'none', doubleBorder: true, textBanner: 'top_chief', emblem: 'eagle' },
+  },
+  {
+    name: 'Huracán Este',
+    short: 'HES',
+    p: '#EA580C',
+    s: '#FFF7ED',
+    crest: { shape: 'diamond', pattern: 'double_chevron', accentColor: 'gold', stars: 0, crown: 'none', frame: 'none', doubleBorder: true, textBanner: 'capsule', emblem: 'flame' },
+  },
 ];
 
 function randInt(rng: () => number, min: number, max: number): number {
@@ -553,6 +656,9 @@ export function generateBotClubsAndPlayers(
       shortName: preset.short,
       primaryColor: preset.p,
       secondaryColor: preset.s,
+      crest: { ...preset.crest },
+      crestShape: preset.crest.shape,
+      crestPattern: preset.crest.pattern,
       budget: initialBudget,
       stadiumLevel: 1,
       ticketPrice: 'normal',
@@ -713,6 +819,19 @@ export function createDemoLeagueState(
     shortName: 'FBA',
     primaryColor: '#15803D',
     secondaryColor: '#FDE047',
+    crest: {
+      shape: 'classic',
+      pattern: 'sash',
+      accentColor: 'gold',
+      stars: 1,
+      crown: 'none',
+      frame: 'none',
+      doubleBorder: true,
+      textBanner: 'ribbon',
+      emblem: 'ball',
+    },
+    crestShape: 'classic',
+    crestPattern: 'sash',
     budget: DEFAULT_INITIAL_BUDGET,
     stadiumLevel: 2,
     ticketPrice: 'normal',
@@ -728,10 +847,76 @@ export function createDemoLeagueState(
   };
 
   // 3 friendly human rivals so Daily Training Leaderboard & Direct Offers shine immediately
-  const friendPresets = [
-    { id: 'club_carlos', name: 'Carlos', club: 'Rayo Oficina CF', short: 'ROF', p: '#B91C1C', s: '#FFFFFF', form: '4-4-2' as FormationId },
-    { id: 'club_ana', name: 'Ana', club: 'Estrella Verde FC', short: 'EVF', p: '#0F766E', s: '#FEF08A', form: '4-2-3-1' as FormationId },
-    { id: 'club_luis', name: 'Luis', club: 'Real Café Unido', short: 'RCU', p: '#1D4ED8', s: '#F8FAFC', form: '3-5-2' as FormationId },
+  const friendPresets: {
+    id: string;
+    name: string;
+    club: string;
+    short: string;
+    p: string;
+    s: string;
+    crest: ClubCrestConfig;
+    form: FormationId;
+  }[] = [
+    {
+      id: 'club_carlos',
+      name: 'Carlos',
+      club: 'Rayo Oficina CF',
+      short: 'ROF',
+      p: '#B91C1C',
+      s: '#FFFFFF',
+      crest: {
+        shape: 'spanish',
+        pattern: 'stripes',
+        accentColor: 'gold',
+        stars: 0,
+        crown: 'royal',
+        frame: 'none',
+        doubleBorder: true,
+        textBanner: 'horizontal',
+        emblem: 'bolt',
+      },
+      form: '4-4-2',
+    },
+    {
+      id: 'club_ana',
+      name: 'Ana',
+      club: 'Estrella Verde FC',
+      short: 'EVF',
+      p: '#0F766E',
+      s: '#FEF08A',
+      crest: {
+        shape: 'medallion',
+        pattern: 'sash_inv',
+        accentColor: 'gold',
+        stars: 2,
+        crown: 'none',
+        frame: 'laurel',
+        doubleBorder: true,
+        textBanner: 'none',
+        emblem: 'none',
+      },
+      form: '4-2-3-1',
+    },
+    {
+      id: 'club_luis',
+      name: 'Luis',
+      club: 'Real Café Unido',
+      short: 'RCU',
+      p: '#1D4ED8',
+      s: '#F8FAFC',
+      crest: {
+        shape: 'english',
+        pattern: 'half_v',
+        accentColor: 'silver',
+        stars: 0,
+        crown: 'mural',
+        frame: 'none',
+        doubleBorder: true,
+        textBanner: 'capsule',
+        emblem: 'none',
+      },
+      form: '3-5-2',
+    },
   ];
 
   const friendClubs: Club[] = [];
@@ -752,6 +937,9 @@ export function createDemoLeagueState(
       shortName: fp.short,
       primaryColor: fp.p,
       secondaryColor: fp.s,
+      crest: { ...fp.crest },
+      crestShape: fp.crest.shape,
+      crestPattern: fp.crest.pattern,
       budget: DEFAULT_INITIAL_BUDGET,
       stadiumLevel: 2,
       ticketPrice: 'normal',

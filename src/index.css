@@ -24,8 +24,9 @@
   --accent-primary-hover: #166534;
   --accent-bright: #15803D;
   --danger-text: #B91C1C;
-  --scrollbar-thumb: rgba(84, 102, 93, 0.28);
-  --scrollbar-thumb-hover: rgba(84, 102, 93, 0.48);
+  --scrollbar-track: transparent;
+  --scrollbar-thumb: rgba(21, 128, 61, 0.25);
+  --scrollbar-thumb-hover: rgba(21, 128, 61, 0.44);
   color-scheme: light;
 }
 
@@ -46,8 +47,9 @@
   --accent-primary-hover: #4DA864;
   --accent-bright: #56D382;
   --danger-text: #F87171;
-  --scrollbar-thumb: rgba(134, 189, 152, 0.30);
-  --scrollbar-thumb-hover: rgba(134, 189, 152, 0.50);
+  --scrollbar-track: #0B140F;
+  --scrollbar-thumb: rgba(134, 189, 152, 0.28);
+  --scrollbar-thumb-hover: rgba(134, 189, 152, 0.48);
   color-scheme: dark;
 }
 
@@ -56,6 +58,47 @@
     font-family: var(--font-sans);
     scroll-behavior: smooth;
     background-color: var(--bg-app);
+    color: var(--text-primary);
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+  }
+
+  body {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+  }
+
+  html::-webkit-scrollbar,
+  body::-webkit-scrollbar {
+    width: 7px;
+    height: 7px;
+  }
+
+  html::-webkit-scrollbar-button,
+  body::-webkit-scrollbar-button {
+    display: none;
+  }
+
+  html::-webkit-scrollbar-track,
+  body::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+  }
+
+  html::-webkit-scrollbar-thumb,
+  body::-webkit-scrollbar-thumb {
+    background-color: var(--scrollbar-thumb);
+    border-radius: 9999px;
+    border: 1px solid transparent;
+    background-clip: padding-box;
+  }
+
+  html::-webkit-scrollbar-thumb:hover,
+  body::-webkit-scrollbar-thumb:hover {
+    background-color: var(--scrollbar-thumb-hover);
+  }
+
+  select option {
+    background-color: var(--bg-elevated);
     color: var(--text-primary);
   }
 

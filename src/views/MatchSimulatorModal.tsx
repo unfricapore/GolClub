@@ -378,362 +378,377 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
       aria-modal="true"
       aria-label="Match Center · Partido"
     >
-          <div className="w-full max-w-5xl max-h-[90vh] bg-[#0F1B15] border border-[#283E33] dark:border-[#94C5A5]/30 rounded-2xl overflow-hidden text-white shadow-2xl flex flex-col">
-            {/* Broadcast Scoreboard Header (Always pinned) */}
-            <div className="shrink-0 px-3.5 sm:px-6 py-3.5 sm:py-4 bg-gradient-to-r from-[#0B1410] via-[#112119] to-[#0B1410] border-b border-[#24392E] grid grid-cols-[1fr_auto_1fr] items-center gap-2 sm:gap-5">
-              {/* Home Team */}
-              <div className="flex items-center gap-2.5 sm:gap-3.5 min-w-0">
-                <ClubCrest
-                  primaryColor={homeClub.primaryColor}
-                  secondaryColor={homeClub.secondaryColor}
-                  shortName={homeClub.shortName}
-                  size={40}
-                />
-                <div className="min-w-0">
-                  <div className="font-display text-base sm:text-2xl font-bold leading-tight truncate text-white">
-                    {homeClub.clubName}
-                  </div>
-                  <div className="text-[11px] sm:text-xs text-[#8DA497] truncate">
-                    Local · {homeClub.tactics.formation}
-                    {homeRedCards > 0 && viewPhase === 'live' && (
-                      <span className="ml-1.5 text-[#FCA5A5] font-mono">🟥×{homeRedCards}</span>
-                    )}
-                  </div>
-                </div>
+      <div className="w-full max-w-5xl max-h-[90vh] bg-[#0F1B15] border border-[#283E33] dark:border-[#94C5A5]/30 rounded-2xl overflow-hidden text-white shadow-2xl flex flex-col">
+        {/* Broadcast Scoreboard Header (Always pinned) */}
+        <div className="shrink-0 px-3.5 sm:px-6 py-3.5 sm:py-4 bg-gradient-to-r from-[#0B1410] via-[#112119] to-[#0B1410] border-b border-[#24392E] grid grid-cols-[1fr_auto_1fr] items-center gap-2 sm:gap-5">
+          {/* Home Team */}
+          <div className="flex items-center gap-2.5 sm:gap-3.5 min-w-0">
+            <ClubCrest
+              primaryColor={homeClub.primaryColor}
+              secondaryColor={homeClub.secondaryColor}
+              shortName={homeClub.shortName}
+              crest={homeClub.crest}
+              crestShape={homeClub.crestShape}
+              crestPattern={homeClub.crestPattern}
+              size={44}
+            />
+            <div className="min-w-0">
+              <div className="font-display text-base sm:text-2xl font-bold leading-tight truncate text-white">
+                {homeClub.clubName}
               </div>
-
-              {/* Center Score & Broadcast Clock */}
-              <div className="text-center shrink-0 px-2">
-                <div
-                  className="font-mono text-2xl sm:text-4xl font-bold tabular-nums tracking-wider text-white leading-none"
-                  data-testid="match-score"
-                >
-                  {viewPhase === 'preview' ? 'VS' : `${displayedHomeScore} - ${displayedAwayScore}`}
-                </div>
-                <div className="mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#162920] border border-[#294336] text-[10px] sm:text-xs font-mono font-semibold text-[#86EFAC] tabular-nums">
-                  {viewPhase === 'live' && !visualPause && (
-                    <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E] animate-pulse" />
-                  )}
-                  {clockLabel}
-                </div>
-              </div>
-
-              {/* Away Team */}
-              <div className="flex items-center gap-2.5 sm:gap-3.5 min-w-0 justify-end">
-                <div className="text-right min-w-0">
-                  <div className="font-display text-base sm:text-2xl font-bold leading-tight truncate text-white">
-                    {awayClub.clubName}
-                  </div>
-                  <div className="text-[11px] sm:text-xs text-[#8DA497] truncate">
-                    {awayRedCards > 0 && viewPhase === 'live' && (
-                      <span className="mr-1.5 text-[#FCA5A5] font-mono">🟥×{awayRedCards}</span>
-                    )}
-                    Visitante · {awayClub.tactics.formation}
-                  </div>
-                </div>
-                <ClubCrest
-                  primaryColor={awayClub.primaryColor}
-                  secondaryColor={awayClub.secondaryColor}
-                  shortName={awayClub.shortName}
-                  size={40}
-                />
+              <div className="text-[11px] sm:text-xs text-[#8DA497] truncate">
+                Local · {homeClub.tactics.formation}
+                {homeRedCards > 0 && viewPhase === 'live' && (
+                  <span className="ml-1.5 text-[#FCA5A5] font-mono">🟥×{homeRedCards}</span>
+                )}
               </div>
             </div>
+          </div>
 
-              {/* Sub-Toolbar (Always pinned) */}
-              <div className="shrink-0 px-3.5 sm:px-5 py-2 bg-[#13221A] border-b border-[#24392E] flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div className="flex items-center gap-2">
-                  {viewPhase === 'live' && (
-                    <>
-                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#1B3025] text-[#86EFAC] font-mono text-[11px] font-semibold">
-                        <Radio className="w-3.5 h-3.5" />
-                        {isArcade
-                          ? 'Modo Arcade · 1 min (eventos clave)'
-                          : "Tiempo real · 6 min reales (90+4')"}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={skipToFullTime}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#1F3429] hover:bg-[#2A4537] border border-[#325142] text-[#FDE047] font-semibold transition-colors cursor-pointer"
-                        title="Saltar la animación y ver directamente el marcador y el resumen del partido"
-                      >
-                        <FastForward className="w-3.5 h-3.5" />
-                        Ir al Final
-                      </button>
-                    </>
-                  )}
-                  {viewPhase === 'preview' && (
-                    <span className="text-[#9BB0A4] font-medium">
-                      Match Center · Previa de la Jornada {match.round} ·{' '}
-                      {isArcade ? '1 min · Modo Arcade' : '6 min reales'}
-                    </span>
-                  )}
-                  {viewPhase === 'summary' && (
-                    <span className="text-[#86EFAC] font-medium">
-                      Match Center · Acta Final, Estadísticas y MVP
-                    </span>
-                  )}
-                </div>
-
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const next = !muted;
-                      setMuted(next);
-                      setAudioMuted(next);
-                    }}
-                    aria-label={muted ? 'Activar audio' : 'Silenciar audio'}
-                    className="p-1.5 rounded-lg hover:bg-[#1F3128] text-[#9BB0A4] hover:text-white cursor-pointer"
-                  >
-                    {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={onClose}
-                    aria-label="Cerrar Match Center"
-                    className="p-1.5 rounded-lg hover:bg-[#1F3128] text-[#9BB0A4] hover:text-white cursor-pointer"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-
-              {/* PHASE 1: PRE-MATCH PREVIEW */}
-              {viewPhase === 'preview' && (
-                <MatchPreviewView
-                  match={match}
-                  homeClub={homeClub}
-                  awayClub={awayClub}
-                  homePlayers={homePlayers}
-                  awayPlayers={awayPlayers}
-                  homeRank={homeRank}
-                  awayRank={awayRank}
-                  currentRound={currentRound}
-                  myClubId={myClubId}
-                  isDemo={isDemo}
-                  isAdmin={isAdmin}
-                  isArcade={isArcade}
-                  arcadeReady={arcadeReady}
-                  busyAction={busyAction}
-                  nowMs={nowMs}
-                  onAdjustLineup={onAdjustLineup}
-                  onStartMatch={onStartMatch}
-                />
+          {/* Center Score & Broadcast Clock */}
+          <div className="text-center shrink-0 px-2">
+            <div
+              className="font-mono text-2xl sm:text-4xl font-bold tabular-nums tracking-wider text-white leading-none"
+              data-testid="match-score"
+            >
+              {viewPhase === 'preview' ? 'VS' : `${displayedHomeScore} - ${displayedAwayScore}`}
+            </div>
+            <div className="mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#162920] border border-[#294336] text-[10px] sm:text-xs font-mono font-semibold text-[#86EFAC] tabular-nums">
+              {viewPhase === 'live' && !visualPause && (
+                <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E] animate-pulse" />
               )}
+              {clockLabel}
+            </div>
+          </div>
 
-              {/* PHASE 2: LIVE 2-COLUMN BROADCAST SIMULATION (Single internal modal scrollbar) */}
-              {viewPhase === 'live' && (
-                  <div className="flex-1 min-h-0 overflow-y-auto match-scrollbar bg-[#0D1812]">
-                    <div className="p-3.5 sm:p-4 grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
-                      {/* Left (~66% / 8 cols): 2D Tactical Pitch + Dramatic Goal / Halftime Overlays + Fixed Commentary Bar */}
-                      <div className="lg:col-span-8 flex flex-col gap-3">
-                        <div className="relative rounded-xl overflow-hidden border border-[#274033] bg-[#16572E] shadow-lg">
-                          <MatchPitchCanvas
-                            homeClub={homeClub}
-                            awayClub={awayClub}
-                            latestEvent={latestEvent}
-                            homeRedCards={homeRedCards}
-                            awayRedCards={awayRedCards}
-                            isPaused={visualPause !== null}
+          {/* Away Team */}
+          <div className="flex items-center gap-2.5 sm:gap-3.5 min-w-0 justify-end">
+            <div className="text-right min-w-0">
+              <div className="font-display text-base sm:text-2xl font-bold leading-tight truncate text-white">
+                {awayClub.clubName}
+              </div>
+              <div className="text-[11px] sm:text-xs text-[#8DA497] truncate">
+                {awayRedCards > 0 && viewPhase === 'live' && (
+                  <span className="mr-1.5 text-[#FCA5A5] font-mono">🟥×{awayRedCards}</span>
+                )}
+                Visitante · {awayClub.tactics.formation}
+              </div>
+            </div>
+            <ClubCrest
+              primaryColor={awayClub.primaryColor}
+              secondaryColor={awayClub.secondaryColor}
+              shortName={awayClub.shortName}
+              crest={awayClub.crest}
+              crestShape={awayClub.crestShape}
+              crestPattern={awayClub.crestPattern}
+              size={44}
+            />
+          </div>
+        </div>
+
+        {/* Sub-Toolbar (Always pinned) */}
+        <div className="shrink-0 px-3.5 sm:px-5 py-2 bg-[#13221A] border-b border-[#24392E] flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2">
+            {viewPhase === 'live' && (
+              <>
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#1B3025] text-[#86EFAC] font-mono text-[11px] font-semibold">
+                  <Radio className="w-3.5 h-3.5" />
+                  {isArcade
+                    ? 'Modo Arcade · 1 min (eventos clave)'
+                    : "Tiempo real · 6 min reales (90+4')"}
+                </span>
+                <button
+                  type="button"
+                  onClick={skipToFullTime}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#1F3429] hover:bg-[#2A4537] border border-[#325142] text-[#FDE047] font-semibold transition-colors cursor-pointer"
+                  title="Saltar la animación y ver directamente el marcador y el resumen del partido"
+                >
+                  <FastForward className="w-3.5 h-3.5" />
+                  Ir al Final
+                </button>
+              </>
+            )}
+            {viewPhase === 'preview' && (
+              <span className="text-[#9BB0A4] font-medium">
+                Match Center · Previa de la Jornada {match.round} ·{' '}
+                {isArcade ? '1 min · Modo Arcade' : '6 min reales'}
+              </span>
+            )}
+            {viewPhase === 'summary' && (
+              <span className="text-[#86EFAC] font-medium">
+                Match Center · Acta Final, Estadísticas y MVP
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                const next = !muted;
+                setMuted(next);
+                setAudioMuted(next);
+              }}
+              aria-label={muted ? 'Activar audio' : 'Silenciar audio'}
+              className="p-1.5 rounded-lg hover:bg-[#1F3128] text-[#9BB0A4] hover:text-white cursor-pointer"
+            >
+              {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Cerrar Match Center"
+              className="p-1.5 rounded-lg hover:bg-[#1F3128] text-[#9BB0A4] hover:text-white cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* PHASE 1: PRE-MATCH PREVIEW */}
+        {viewPhase === 'preview' && (
+          <MatchPreviewView
+            match={match}
+            homeClub={homeClub}
+            awayClub={awayClub}
+            homePlayers={homePlayers}
+            awayPlayers={awayPlayers}
+            homeRank={homeRank}
+            awayRank={awayRank}
+            currentRound={currentRound}
+            myClubId={myClubId}
+            isDemo={isDemo}
+            isAdmin={isAdmin}
+            isArcade={isArcade}
+            arcadeReady={arcadeReady}
+            busyAction={busyAction}
+            nowMs={nowMs}
+            onAdjustLineup={onAdjustLineup}
+            onStartMatch={onStartMatch}
+          />
+        )}
+
+        {/* PHASE 2: LIVE 2-COLUMN BROADCAST SIMULATION (Single internal modal scrollbar) */}
+        {viewPhase === 'live' && (
+          <div className="flex-1 min-h-0 overflow-y-auto match-scrollbar bg-[#0D1812]">
+            <div className="p-3.5 sm:p-4 grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+              {/* Left (~66% / 8 cols): 2D Tactical Pitch + Dramatic Goal / Halftime Overlays + Fixed Commentary Bar */}
+              <div className="lg:col-span-8 flex flex-col gap-3">
+                <div className="relative rounded-xl overflow-hidden border border-[#274033] bg-[#16572E] shadow-lg">
+                  <MatchPitchCanvas
+                    homeClub={homeClub}
+                    awayClub={awayClub}
+                    latestEvent={latestEvent}
+                    homeRedCards={homeRedCards}
+                    awayRedCards={awayRedCards}
+                    isPaused={visualPause !== null}
+                  />
+
+                  {/* DRAMATIC GOAL CELEBRATION OVERLAY (~5s) */}
+                  {goalOverlayData && (
+                    <div
+                      className="absolute inset-0 z-20 flex flex-col items-center justify-center p-4 text-center backdrop-blur-[2px]"
+                      style={{
+                        background: `radial-gradient(circle at center, ${goalOverlayData.club.primaryColor}E6 0%, rgba(7, 15, 11, 0.94) 85%)`,
+                      }}
+                    >
+                      <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-black/45 border border-white/25 text-xs font-mono text-[#FDE047] tracking-widest uppercase">
+                        {goalOverlayData.ev.isPenalty ? '🎯 ¡GOL DE PENALTI!' : '⚽ ¡GOL EN EL ESTADIO!'} ·{' '}
+                        {goalOverlayData.ev.minute}&apos;
+                      </div>
+
+                      <div className="mt-2 font-display text-5xl sm:text-6xl font-extrabold tracking-wider text-[#FDE047] drop-shadow-md animate-bounce">
+                        ¡GOOOL!
+                      </div>
+
+                      <div className="mt-3 flex items-center gap-3.5 px-4 py-2.5 rounded-xl bg-black/45 border border-white/20">
+                        <ClubCrest
+                          primaryColor={goalOverlayData.club.primaryColor}
+                          secondaryColor={goalOverlayData.club.secondaryColor}
+                          shortName={goalOverlayData.club.shortName}
+                          crest={goalOverlayData.club.crest}
+                          crestShape={goalOverlayData.club.crestShape}
+                          crestPattern={goalOverlayData.club.crestPattern}
+                          size={42}
+                        />
+                        {goalOverlayData.scorer && (
+                          <PlayerAvatar
+                            seed={goalOverlayData.scorer.avatarSeed}
+                            tier={getTierFromOvr(goalOverlayData.scorer.ovr)}
+                            primaryColor={goalOverlayData.club.primaryColor}
+                            secondaryColor={goalOverlayData.club.secondaryColor}
+                            size={44}
+                            darkFrame
                           />
-
-                          {/* DRAMATIC GOAL CELEBRATION OVERLAY (~5s) */}
-                          {goalOverlayData && (
-                            <div
-                              className="absolute inset-0 z-20 flex flex-col items-center justify-center p-4 text-center backdrop-blur-[2px]"
-                              style={{
-                                background: `radial-gradient(circle at center, ${goalOverlayData.club.primaryColor}E6 0%, rgba(7, 15, 11, 0.94) 85%)`,
-                              }}
-                            >
-                              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-black/45 border border-white/25 text-xs font-mono text-[#FDE047] tracking-widest uppercase">
-                                {goalOverlayData.ev.isPenalty ? '🎯 ¡GOL DE PENALTI!' : '⚽ ¡GOL EN EL ESTADIO!'} ·{' '}
-                                {goalOverlayData.ev.minute}&apos;
-                              </div>
-
-                              <div className="mt-2 font-display text-5xl sm:text-6xl font-extrabold tracking-wider text-[#FDE047] drop-shadow-md animate-bounce">
-                                ¡GOOOL!
-                              </div>
-
-                              <div className="mt-3 flex items-center gap-3.5 px-4 py-2.5 rounded-xl bg-black/45 border border-white/20">
-                                <ClubCrest
-                                  primaryColor={goalOverlayData.club.primaryColor}
-                                  secondaryColor={goalOverlayData.club.secondaryColor}
-                                  shortName={goalOverlayData.club.shortName}
-                                  size={38}
-                                />
-                                {goalOverlayData.scorer && (
-                                  <PlayerAvatar
-                                    seed={goalOverlayData.scorer.avatarSeed}
-                                    tier={getTierFromOvr(goalOverlayData.scorer.ovr)}
-                                    primaryColor={goalOverlayData.club.primaryColor}
-                                    secondaryColor={goalOverlayData.club.secondaryColor}
-                                    size={44}
-                                    darkFrame
-                                  />
-                                )}
-                                <div className="text-left">
-                                  <div className="flex items-center gap-2 font-display text-xl sm:text-2xl font-bold text-white leading-tight">
-                                    {goalOverlayData.scorer && (
-                                      <CountryFlag code={goalOverlayData.scorer.nationality} size={18} />
-                                    )}
-                                    <span>{goalOverlayData.ev.playerName}</span>
-                                  </div>
-                                  <div className="text-xs text-[#E2ECE6]">
-                                    {goalOverlayData.club.clubName}
-                                    {goalOverlayData.ev.assistPlayerName
-                                      ? ` · Asist. ${goalOverlayData.ev.assistPlayerName}`
-                                      : ''}
-                                  </div>
-                                </div>
-                              </div>
-
-                              <div className="mt-3 font-mono text-2xl sm:text-3xl font-bold text-white tabular-nums">
-                                {homeClub.shortName} {goalOverlayData.ev.homeScore} - {goalOverlayData.ev.awayScore}{' '}
-                                {awayClub.shortName}
-                              </div>
-                            </div>
-                          )}
-
-                          {/* DRAMATIC HALFTIME OVERLAY (~4.5s) */}
-                          {visualPause?.type === 'halftime' && (
-                            <div className="absolute inset-0 z-20 bg-[#08120D]/90 backdrop-blur-[2px] flex flex-col items-center justify-center p-5 text-center">
-                              <span className="px-3 py-1 rounded-full bg-[#15803D]/30 border border-[#86EFAC]/40 text-xs font-mono text-[#86EFAC] tracking-widest">
-                                FIN DE LA 1ª PARTE · 45&apos;
-                              </span>
-                              <h3 className="mt-2 font-display text-4xl sm:text-5xl font-extrabold tracking-wide text-white">
-                                DESCANSO
-                              </h3>
-                              <div className="mt-3 flex items-center gap-4">
-                                <ClubCrest
-                                  primaryColor={homeClub.primaryColor}
-                                  secondaryColor={homeClub.secondaryColor}
-                                  shortName={homeClub.shortName}
-                                  size={36}
-                                />
-                                <span className="font-mono text-3xl sm:text-4xl font-bold text-[#FDE047] tabular-nums">
-                                  {visualPause.homeScore} - {visualPause.awayScore}
-                                </span>
-                                <ClubCrest
-                                  primaryColor={awayClub.primaryColor}
-                                  secondaryColor={awayClub.secondaryColor}
-                                  shortName={awayClub.shortName}
-                                  size={36}
-                                />
-                              </div>
-
-                              {halftimeStats && (
-                                <div className="mt-4 w-full max-w-sm grid grid-cols-3 gap-2 text-xs font-mono bg-[#12221A] border border-[#24392E] rounded-lg p-3">
-                                  <div className="text-left font-bold text-white">
-                                    {halftimeStats.homeStats.possessionPct}%
-                                  </div>
-                                  <div className="text-[#8DA497] font-sans">Posesión</div>
-                                  <div className="text-right font-bold text-white">
-                                    {halftimeStats.awayStats.possessionPct}%
-                                  </div>
-                                  <div className="text-left font-bold text-white">
-                                    {halftimeStats.homeStats.shots} ({halftimeStats.homeStats.shotsOnTarget})
-                                  </div>
-                                  <div className="text-[#8DA497] font-sans">Tiros (Puerta)</div>
-                                  <div className="text-right font-bold text-white">
-                                    {halftimeStats.awayStats.shots} ({halftimeStats.awayStats.shotsOnTarget})
-                                  </div>
-                                </div>
-                              )}
-                              <p className="mt-3 text-[11px] text-[#8DA497]">
-                                Reanudando la segunda parte en unos segundos...
-                              </p>
-                            </div>
-                          )}
-                        </div>
-
-                        {/* Fixed-Height Live Commentary Bar (prevents mobile layout shift) */}
-                        <div className="h-[64px] px-3.5 py-2 bg-[#14231B] rounded-xl border border-[#24392E] flex items-center gap-3 overflow-hidden shrink-0">
-                          <span className="font-mono text-xs font-bold text-[#86EFAC] w-9 shrink-0 tabular-nums">
-                            {latestEvent?.minute ?? 0}&apos;
-                          </span>
-                          <p className="text-xs sm:text-sm text-white flex-1 leading-snug line-clamp-2">
-                            {latestEvent?.text ?? 'Preparando saque inicial...'}
-                          </p>
+                        )}
+                        <div className="text-left">
+                          <div className="flex items-center gap-2 font-display text-xl sm:text-2xl font-bold text-white leading-tight">
+                            {goalOverlayData.scorer && (
+                              <CountryFlag code={goalOverlayData.scorer.nationality} size={18} />
+                            )}
+                            <span>{goalOverlayData.ev.playerName}</span>
+                          </div>
+                          <div className="text-xs text-[#E2ECE6]">
+                            {goalOverlayData.club.clubName}
+                            {goalOverlayData.ev.assistPlayerName
+                              ? ` · Asist. ${goalOverlayData.ev.assistPlayerName}`
+                              : ''}
+                          </div>
                         </div>
                       </div>
 
-                      {/* Right (~34% / 4 cols): Live Key Events Feed */}
-                      <aside className="lg:col-span-4 bg-[#122019] border border-[#24392E] rounded-xl flex flex-col overflow-hidden h-[240px] lg:h-[468px]">
-                        <div className="px-3.5 py-2.5 bg-[#0E1A14] border-b border-[#24392E] flex items-center justify-between shrink-0">
-                          <h3 className="font-display text-lg font-bold text-white tracking-wide">
-                            Eventos del Partido
-                          </h3>
-                          <span className="font-mono text-[11px] text-[#8DA497]">
-                            {feedEvents.length} eventos
-                          </span>
-                        </div>
-
-                        <div
-                          ref={feedScrollRef}
-                          className="flex-1 overflow-y-auto match-scrollbar p-3 space-y-2"
-                        >
-                          {feedEvents.length === 0 ? (
-                            <div className="text-xs text-[#7D9688] text-center py-6">
-                              Esperando acciones destacadas...
-                            </div>
-                          ) : (
-                            feedEvents.map((ev, idx) => {
-                              const badge = getEventBadge(ev.kind);
-                              const teamClub =
-                                ev.team === 'home' ? homeClub : ev.team === 'away' ? awayClub : null;
-                              return (
-                                <div
-                                  key={`${ev.minute}_${ev.kind}_${idx}`}
-                                  className="p-2.5 rounded-lg bg-[#17281F] border border-[#24392E] space-y-1"
-                                >
-                                  <div className="flex items-center justify-between gap-2">
-                                    <div className="flex items-center gap-1.5 min-w-0">
-                                      <span className="font-mono text-[11px] font-bold text-[#86EFAC] tabular-nums">
-                                        {ev.minute}&apos;
-                                      </span>
-                                      <span
-                                        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-bold ${badge.accent}`}
-                                      >
-                                        <span>{badge.icon}</span>
-                                        {badge.label}
-                                      </span>
-                                    </div>
-                                    {teamClub && (
-                                      <span className="inline-flex items-center gap-1 text-[10px] font-mono text-[#C4D4CA] shrink-0">
-                                        <span
-                                          className="w-2.5 h-2.5 rounded-full border border-white/50"
-                                          style={{ backgroundColor: teamClub.primaryColor }}
-                                        />
-                                        {teamClub.shortName}
-                                      </span>
-                                    )}
-                                  </div>
-
-                                  {ev.playerName && (
-                                    <div className="text-xs font-semibold text-white">
-                                      {ev.playerName}
-                                      {ev.assistPlayerName && (
-                                        <span className="text-[11px] font-normal text-[#9BB0A4]">
-                                          {' '}
-                                          (asist. {ev.assistPlayerName})
-                                        </span>
-                                      )}
-                                    </div>
-                                  )}
-                                  <p className="text-[11px] text-[#B5C7BD] leading-snug">{ev.text}</p>
-                                </div>
-                              );
-                            })
-                          )}
-                        </div>
-                      </aside>
+                      <div className="mt-3 font-mono text-2xl sm:text-3xl font-bold text-white tabular-nums">
+                        {homeClub.shortName} {goalOverlayData.ev.homeScore} - {goalOverlayData.ev.awayScore}{' '}
+                        {awayClub.shortName}
+                      </div>
                     </div>
-                  </div>
+                  )}
+
+                  {/* DRAMATIC HALFTIME OVERLAY (~4.5s) */}
+                  {visualPause?.type === 'halftime' && (
+                    <div className="absolute inset-0 z-20 bg-[#08120D]/90 backdrop-blur-[2px] flex flex-col items-center justify-center p-5 text-center">
+                      <span className="px-3 py-1 rounded-full bg-[#15803D]/30 border border-[#86EFAC]/40 text-xs font-mono text-[#86EFAC] tracking-widest">
+                        FIN DE LA 1ª PARTE · 45&apos;
+                      </span>
+                      <h3 className="mt-2 font-display text-4xl sm:text-5xl font-extrabold tracking-wide text-white">
+                        DESCANSO
+                      </h3>
+                      <div className="mt-3 flex items-center gap-4">
+                        <ClubCrest
+                          primaryColor={homeClub.primaryColor}
+                          secondaryColor={homeClub.secondaryColor}
+                          shortName={homeClub.shortName}
+                          crest={homeClub.crest}
+                          crestShape={homeClub.crestShape}
+                          crestPattern={homeClub.crestPattern}
+                          size={40}
+                        />
+                        <span className="font-mono text-3xl sm:text-4xl font-bold text-[#FDE047] tabular-nums">
+                          {visualPause.homeScore} - {visualPause.awayScore}
+                        </span>
+                        <ClubCrest
+                          primaryColor={awayClub.primaryColor}
+                          secondaryColor={awayClub.secondaryColor}
+                          shortName={awayClub.shortName}
+                          crest={awayClub.crest}
+                          crestShape={awayClub.crestShape}
+                          crestPattern={awayClub.crestPattern}
+                          size={40}
+                        />
+                      </div>
+
+                      {halftimeStats && (
+                        <div className="mt-4 w-full max-w-sm grid grid-cols-3 gap-2 text-xs font-mono bg-[#12221A] border border-[#24392E] rounded-lg p-3">
+                          <div className="text-left font-bold text-white">
+                            {halftimeStats.homeStats.possessionPct}%
+                          </div>
+                          <div className="text-[#8DA497] font-sans">Posesión</div>
+                          <div className="text-right font-bold text-white">
+                            {halftimeStats.awayStats.possessionPct}%
+                          </div>
+                          <div className="text-left font-bold text-white">
+                            {halftimeStats.homeStats.shots} ({halftimeStats.homeStats.shotsOnTarget})
+                          </div>
+                          <div className="text-[#8DA497] font-sans">Tiros (Puerta)</div>
+                          <div className="text-right font-bold text-white">
+                            {halftimeStats.awayStats.shots} ({halftimeStats.awayStats.shotsOnTarget})
+                          </div>
+                        </div>
+                      )}
+                      <p className="mt-3 text-[11px] text-[#8DA497]">
+                        Reanudando la segunda parte en unos segundos...
+                      </p>
+                    </div>
+                  )}
+                </div>
+
+                {/* Fixed-Height Live Commentary Bar (prevents mobile layout shift) */}
+                <div className="h-[64px] px-3.5 py-2 bg-[#14231B] rounded-xl border border-[#24392E] flex items-center gap-3 overflow-hidden shrink-0">
+                  <span className="font-mono text-xs font-bold text-[#86EFAC] w-9 shrink-0 tabular-nums">
+                    {latestEvent?.minute ?? 0}&apos;
+                  </span>
+                  <p className="text-xs sm:text-sm text-white flex-1 leading-snug line-clamp-2">
+                    {latestEvent?.text ?? 'Preparando saque inicial...'}
+                  </p>
+                </div>
+              </div>
+
+              {/* Right (~34% / 4 cols): Live Key Events Feed */}
+              <aside className="lg:col-span-4 bg-[#122019] border border-[#24392E] rounded-xl flex flex-col overflow-hidden h-[240px] lg:h-[468px]">
+                <div className="px-3.5 py-2.5 bg-[#0E1A14] border-b border-[#24392E] flex items-center justify-between shrink-0">
+                  <h3 className="font-display text-lg font-bold text-white tracking-wide">
+                    Eventos del Partido
+                  </h3>
+                  <span className="font-mono text-[11px] text-[#8DA497]">
+                    {feedEvents.length} eventos
+                  </span>
+                </div>
+
+                <div
+                  ref={feedScrollRef}
+                  className="flex-1 overflow-y-auto match-scrollbar p-3 space-y-2"
+                >
+                  {feedEvents.length === 0 ? (
+                    <div className="text-xs text-[#7D9688] text-center py-6">
+                      Esperando acciones destacadas...
+                    </div>
+                  ) : (
+                    feedEvents.map((ev, idx) => {
+                      const badge = getEventBadge(ev.kind);
+                      const teamClub =
+                        ev.team === 'home' ? homeClub : ev.team === 'away' ? awayClub : null;
+                      return (
+                        <div
+                          key={`${ev.minute}_${ev.kind}_${idx}`}
+                          className="p-2.5 rounded-lg bg-[#17281F] border border-[#24392E] space-y-1"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="font-mono text-[11px] font-bold text-[#86EFAC] tabular-nums">
+                                {ev.minute}&apos;
+                              </span>
+                              <span
+                                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-bold ${badge.accent}`}
+                              >
+                                <span>{badge.icon}</span>
+                                {badge.label}
+                              </span>
+                            </div>
+                            {teamClub && (
+                              <span className="inline-flex items-center gap-1 text-[10px] font-mono text-[#C4D4CA] shrink-0">
+                                <span
+                                  className="w-2.5 h-2.5 rounded-full border border-white/50"
+                                  style={{ backgroundColor: teamClub.primaryColor }}
+                                />
+                                {teamClub.shortName}
+                              </span>
+                            )}
+                          </div>
+
+                          {ev.playerName && (
+                            <div className="text-xs font-semibold text-white">
+                              {ev.playerName}
+                              {ev.assistPlayerName && (
+                                <span className="text-[11px] font-normal text-[#9BB0A4]">
+                                  {' '}
+                                  (asist. {ev.assistPlayerName})
+                                </span>
+                              )}
+                            </div>
+                          )}
+                          <p className="text-[11px] text-[#B5C7BD] leading-snug">{ev.text}</p>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </aside>
+            </div>
+          </div>
         )}
 
-                  {/* PHASE 3: POST-MATCH SUMMARY, STATS, RATINGS & MVP (Single internal modal scrollbar) */}
-                  {viewPhase === 'summary' && (
+        {/* PHASE 3: POST-MATCH SUMMARY, STATS, RATINGS & MVP (Single internal modal scrollbar) */}
+        {viewPhase === 'summary' && (
           <div className="flex-1 min-h-0 overflow-y-auto match-scrollbar bg-[#0E1914]">
             <MatchSummaryView
               match={match}
@@ -758,8 +773,8 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
               onClose={onClose}
             />
           </div>
-                  )}
-                </div>
+        )}
+      </div>
     </div>
-            );
+  );
 };

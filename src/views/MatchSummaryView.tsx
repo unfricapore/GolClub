@@ -246,7 +246,10 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
             primaryColor={club.primaryColor}
             secondaryColor={club.secondaryColor}
             shortName={club.shortName}
-            size={24}
+            crest={club.crest}
+            crestShape={club.crestShape}
+            crestPattern={club.crestPattern}
+            size={26}
           />
           <span className="text-sm font-bold text-white truncate">{club.clubName}</span>
         </div>
@@ -585,7 +588,10 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
                       primaryColor={mvpClub.primaryColor}
                       secondaryColor={mvpClub.secondaryColor}
                       shortName={mvpClub.shortName}
-                      size={22}
+                      crest={mvpClub.crest}
+                      crestShape={mvpClub.crestShape}
+                      crestPattern={mvpClub.crestPattern}
+                      size={24}
                     />
                   </div>
                   <div className="mt-0.5 text-xs text-[#D5E2DA]">
@@ -659,7 +665,10 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
                   primaryColor={homeClub.primaryColor}
                   secondaryColor={homeClub.secondaryColor}
                   shortName={homeClub.shortName}
-                  size={20}
+                  crest={homeClub.crest}
+                  crestShape={homeClub.crestShape}
+                  crestPattern={homeClub.crestPattern}
+                  size={22}
                 />
                 {homeClub.clubName}
               </span>
@@ -670,7 +679,10 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
                   primaryColor={awayClub.primaryColor}
                   secondaryColor={awayClub.secondaryColor}
                   shortName={awayClub.shortName}
-                  size={20}
+                  crest={awayClub.crest}
+                  crestShape={awayClub.crestShape}
+                  crestPattern={awayClub.crestPattern}
+                  size={22}
                 />
               </span>
             </div>

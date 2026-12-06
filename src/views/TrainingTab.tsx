@@ -230,6 +230,9 @@ export const TrainingTab: React.FC<TrainingTabProps> = ({
                           primaryColor={club.primaryColor}
                           secondaryColor={club.secondaryColor}
                           shortName={club.shortName}
+                          crest={club.crest}
+                          crestShape={club.crestShape}
+                          crestPattern={club.crestPattern}
                           size={24}
                         />
                         <div>

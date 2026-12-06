@@ -30,6 +30,7 @@ import {
 import { ClubCrest } from '../components/ClubCrest';
 import { CountryFlag } from '../components/CountryFlag';
 import { CurrencyInput } from '../components/CurrencyInput';
+import { CustomSelect } from '../components/CustomSelect';
 import { PlayerProgressionBadge } from '../components/PlayerProgressionBadge';
 
 interface MarketTabProps {
@@ -805,7 +806,7 @@ export const MarketTab: React.FC<MarketTabProps> = ({
           )}
 
           {/* Rival Club Selector & Roster */}
-          <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl overflow-hidden">
+          <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl">
             <div className="px-5 py-4 border-b border-[var(--border-inner)] flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="font-display text-2xl font-bold text-[var(--text-primary)]">
@@ -816,24 +817,21 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                 </p>
               </div>
               <div className="flex items-center gap-2">
-                <label
-                  htmlFor="rival-select"
-                  className="text-xs font-semibold text-[var(--text-secondary)]"
-                >
+                <span className="text-xs font-semibold text-[var(--text-secondary)]">
                   Club rival:
-                </label>
-                <select
-                  id="rival-select"
+                </span>
+                <CustomSelect
+                  ariaLabel="Club rival"
+                  compact
+                  className="min-w-[220px]"
                   value={activeRivalId}
-                  onChange={(e) => setSelectedRivalId(e.target.value)}
-                  className="px-3 py-1.5 text-sm font-semibold bg-[var(--bg-elevated)] border border-[var(--border-subtle)] rounded-lg text-[var(--text-primary)] cursor-pointer"
-                >
-                  {rivalClubs.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.clubName} ({c.isBot ? 'Bot IA' : c.managerName})
-                    </option>
-                  ))}
-                </select>
+                  onChange={setSelectedRivalId}
+                  options={rivalClubs.map((c) => ({
+                    value: c.id,
+                    label: c.clubName,
+                    sublabel: c.isBot ? 'Bot IA' : c.managerName,
+                  }))}
+                />
               </div>
             </div>
 
@@ -926,6 +924,9 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                             primaryColor={to.primaryColor}
                             secondaryColor={to.secondaryColor}
                             shortName={to.shortName}
+                            crest={to.crest}
+                            crestShape={to.crestShape}
+                            crestPattern={to.crestPattern}
                             size={20}
                           />
                         )}
@@ -960,7 +961,7 @@ export const MarketTab: React.FC<MarketTabProps> = ({
 
       {/* SUBTAB 4: LEAGUE TRANSFER HISTORY */}
       {subTab === 'history' && (
-        <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl overflow-hidden">
+        <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl">
           <div className="px-5 py-4 border-b border-[var(--border-inner)] space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
@@ -1025,25 +1026,21 @@ export const MarketTab: React.FC<MarketTabProps> = ({
               </div>
 
               <div className="flex items-center gap-1.5 ml-auto">
-                <label
-                  htmlFor="history-club-filter"
-                  className="text-xs font-semibold text-[var(--text-secondary)] sr-only"
-                >
-                  Filtrar por club
-                </label>
-                <select
-                  id="history-club-filter"
+                <CustomSelect
+                  ariaLabel="Filtrar por club"
+                  compact
+                  className="min-w-[185px]"
                   value={historyClubId}
-                  onChange={(e) => setHistoryClubId(e.target.value)}
-                  className="px-2.5 py-1.5 text-xs font-semibold bg-[var(--bg-elevated)] border border-[var(--border-subtle)] rounded-lg text-[var(--text-primary)] cursor-pointer"
-                >
-                  <option value="ALL">Todos los clubes</option>
-                  {approvedClubs.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.clubName} {c.isBot ? '(Bot IA)' : ''}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setHistoryClubId}
+                  options={[
+                    { value: 'ALL', label: 'Todos los clubes' },
+                    ...approvedClubs.map((c) => ({
+                      value: c.id,
+                      label: c.clubName,
+                      sublabel: c.isBot ? 'Bot IA' : undefined,
+                    })),
+                  ]}
+                />
               </div>
             </div>
           </div>
@@ -1147,6 +1144,9 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                                   primaryColor={fromLive?.primaryColor ?? entry.fromPrimaryColor ?? '#475569'}
                                   secondaryColor={fromLive?.secondaryColor ?? entry.fromSecondaryColor ?? '#FFFFFF'}
                                   shortName={fromLive?.shortName ?? entry.fromShortName ?? 'CLB'}
+                                  crest={fromLive?.crest}
+                                  crestShape={fromLive?.crestShape}
+                                  crestPattern={fromLive?.crestPattern}
                                   size={18}
                                 />
                               ) : (
@@ -1165,6 +1165,9 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                                   primaryColor={toLive?.primaryColor ?? entry.toPrimaryColor ?? '#475569'}
                                   secondaryColor={toLive?.secondaryColor ?? entry.toSecondaryColor ?? '#FFFFFF'}
                                   shortName={toLive?.shortName ?? entry.toShortName ?? 'CLB'}
+                                  crest={toLive?.crest}
+                                  crestShape={toLive?.crestShape}
+                                  crestPattern={toLive?.crestPattern}
                                   size={18}
                                 />
                               ) : (
@@ -1232,6 +1235,9 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                                       primaryColor={bClub.primaryColor}
                                       secondaryColor={bClub.secondaryColor}
                                       shortName={bClub.shortName}
+                                      crest={bClub.crest}
+                                      crestShape={bClub.crestShape}
+                                      crestPattern={bClub.crestPattern}
                                       size={16}
                                     />
                                   ) : (

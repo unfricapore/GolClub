@@ -22,6 +22,40 @@ import {
   inferCountryFromPlayerName,
   isValidCountryCode,
 } from './nationalities';
+import {
+  isClubCrestConfigEqual,
+  sanitizeClubCrestConfig,
+} from './crestCatalog';
+
+export {
+  buildBalancedRandomCrest,
+  CLUB_COLOR_PALETTE,
+  CREST_ACCENT_OPTIONS,
+  CREST_CROWNS,
+  CREST_EMBLEMS,
+  CREST_FRAMES,
+  CREST_PATTERNS,
+  CREST_SHAPES,
+  CREST_TEXT_BANNERS,
+  DEFAULT_CLUB_CREST_CONFIG,
+  DEFAULT_CREST_PATTERN,
+  DEFAULT_CREST_SHAPE,
+  isClubCrestConfigEqual,
+  isValidCrestAccentColor,
+  isValidCrestCrown,
+  isValidCrestEmblem,
+  isValidCrestFrame,
+  isValidCrestPattern,
+  isValidCrestShape,
+  isValidCrestStars,
+  isValidCrestTextBanner,
+  normalizeCrestPattern,
+  normalizeCrestShape,
+  REFERENCE_CREST_PRESETS,
+  resolveAccentHex,
+  resolveClubCrestConfig,
+  sanitizeClubCrestConfig,
+} from './crestCatalog';
 
 export const TIER_THRESHOLDS = {
   bronzeMax: 59,
@@ -30,6 +64,33 @@ export const TIER_THRESHOLDS = {
 } as const;
 
 export const DEFAULT_INITIAL_BUDGET = 2_500_000;
+
+export function normalizeClubShortName(rawShortName: string | undefined, clubName: string): string {
+  const fromShort = (rawShortName ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9]/g, '')
+    .slice(0, 3)
+    .toUpperCase();
+  if (fromShort.length >= 2) return fromShort;
+
+  const words = clubName
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .split(/\s+/)
+    .map((w) => w.replace(/[^a-zA-Z0-9]/g, ''))
+    .filter(Boolean);
+
+  if (words.length >= 3) {
+    return `${words[0][0]}${words[1][0]}${words[2][0]}`.toUpperCase();
+  }
+  if (words.length === 2) {
+    return `${words[0].slice(0, 2)}${words[1][0]}`.slice(0, 3).toUpperCase();
+  }
+  const compact = (words[0] ?? '').slice(0, 3).toUpperCase();
+  return compact.length >= 2 ? compact : 'CLB';
+}
 
 export const INITIAL_BUDGET_PRESETS = [
   { id: 'low', label: 'Bajo', amount: 1_500_000, desc: '€1.500.000 · Gestión exigente' },
@@ -1411,6 +1472,24 @@ export function migrateLeagueState(league: LeagueState): LeagueState {
     };
   });
 
+  let clubsChanged = false;
+  const migratedClubs = (league.clubs ?? []).map((c) => {
+    const sanitized = sanitizeClubCrestConfig(c.crest, c.crestShape, c.crestPattern);
+    const alreadySynced =
+      Boolean(c.crest) &&
+      isClubCrestConfigEqual(c.crest!, sanitized) &&
+      c.crestShape === sanitized.shape &&
+      c.crestPattern === sanitized.pattern;
+    if (alreadySynced) return c;
+    clubsChanged = true;
+    return {
+      ...c,
+      crest: sanitized,
+      crestShape: sanitized.shape,
+      crestPattern: sanitized.pattern,
+    };
+  });
+
   const hasHistory = Array.isArray(league.transferHistory);
   const hasInitialBudget = typeof league.initialBudget === 'number' && league.initialBudget > 0;
   const hasStateVersion =
@@ -1420,7 +1499,7 @@ export function migrateLeagueState(league: LeagueState): LeagueState {
   const hasGameMode = league.gameMode === 'classic' || league.gameMode === 'arcade';
   const hasReadyIds = Array.isArray(league.arcadeReadyClubIds);
 
-  if (!changed && hasHistory && hasInitialBudget && hasStateVersion && hasGameMode && hasReadyIds) {
+  if (!changed && !clubsChanged && hasHistory && hasInitialBudget && hasStateVersion && hasGameMode && hasReadyIds) {
     return league;
   }
 
@@ -1430,6 +1509,7 @@ export function migrateLeagueState(league: LeagueState): LeagueState {
     arcadeReadyClubIds: hasReadyIds ? league.arcadeReadyClubIds : [],
     initialBudget: hasInitialBudget ? league.initialBudget : DEFAULT_INITIAL_BUDGET,
     stateVersion: hasStateVersion ? Math.floor(league.stateVersion) : 1,
+    clubs: clubsChanged ? migratedClubs : league.clubs,
     players: changed ? migratedPlayers : league.players,
     transferHistory: hasHistory ? league.transferHistory : [],
   };

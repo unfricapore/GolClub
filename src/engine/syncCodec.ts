@@ -1,4 +1,6 @@
 import type {
+  Club,
+  ClubCrestConfig,
   CountryCode,
   LeagueState,
   MatchEvent,
@@ -15,7 +17,9 @@ import {
   calculatePlayerTier,
   calculateSeasonSalary,
   compactLeagueForStorage,
+  DEFAULT_CLUB_CREST_CONFIG,
   migrateLeagueState,
+  resolveClubCrestConfig,
 } from './calculations';
 
 export interface PackedStateSnapshotV2 {
@@ -435,15 +439,38 @@ function decodeMatch(entry: CompactMatchEntry): MatchRecord {
  * - Encodes players (including nationality & age) and scheduled/old-finished matches as compact
  *   tuples without derived fields, keeping a 10-team league well below 80 KiB and 20x38 below 220 KiB.
  */
+function compactClubForWire(club: Club): Club {
+  const resolved = resolveClubCrestConfig(club);
+  const sparseCrest: Partial<ClubCrestConfig> = {};
+  if (resolved.shape !== DEFAULT_CLUB_CREST_CONFIG.shape) sparseCrest.shape = resolved.shape;
+  if (resolved.pattern !== DEFAULT_CLUB_CREST_CONFIG.pattern) sparseCrest.pattern = resolved.pattern;
+  if (resolved.accentColor !== DEFAULT_CLUB_CREST_CONFIG.accentColor)
+    sparseCrest.accentColor = resolved.accentColor;
+  if (resolved.stars !== DEFAULT_CLUB_CREST_CONFIG.stars) sparseCrest.stars = resolved.stars;
+  if (resolved.crown !== DEFAULT_CLUB_CREST_CONFIG.crown) sparseCrest.crown = resolved.crown;
+  if (resolved.frame !== DEFAULT_CLUB_CREST_CONFIG.frame) sparseCrest.frame = resolved.frame;
+  if (resolved.doubleBorder !== DEFAULT_CLUB_CREST_CONFIG.doubleBorder)
+    sparseCrest.doubleBorder = resolved.doubleBorder;
+  if (resolved.textBanner !== DEFAULT_CLUB_CREST_CONFIG.textBanner)
+    sparseCrest.textBanner = resolved.textBanner;
+  if (resolved.emblem !== DEFAULT_CLUB_CREST_CONFIG.emblem) sparseCrest.emblem = resolved.emblem;
+
+  const { crestShape: _s, crestPattern: _p, crest: _c, ...baseClub } = club;
+  return Object.keys(sparseCrest).length > 0
+    ? { ...baseClub, crest: sparseCrest as ClubCrestConfig }
+    : baseClub;
+}
+
 export function packStateSnapshot(league: LeagueState): PackedStateSnapshotV2 {
   const compacted = compactLeagueForStorage(league);
   const stateVersion =
     typeof compacted.stateVersion === 'number' && compacted.stateVersion >= 1
       ? Math.floor(compacted.stateVersion)
       : 1;
-  const { players, matches, ...rest } = compacted;
+  const { players, matches, clubs, ...rest } = compacted;
   const wire: CompactLeagueWireV4 = {
     ...rest,
+    clubs: clubs.map(compactClubForWire),
     stateVersion,
     _p: players.map(encodePlayerV4),
     _m: matches.map(encodeMatch),

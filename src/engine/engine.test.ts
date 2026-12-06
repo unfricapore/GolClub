@@ -1,10 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { ClubCrest } from '../components/ClubCrest';
 import {
   agePlayerForNewSeason,
   ALL_POSITIONS,
   applyMatchPerformanceDeltaToPlayer,
   applyTrainingDeltaToPlayer,
+  buildBalancedRandomCrest,
   calculateDailyTrainingRanking,
   calculateMarketValue,
   calculatePlayerOvr,
@@ -13,6 +17,10 @@ import {
   calculateProratedSponsorIncome,
   calculateSeasonSalary,
   calculateTopScorers,
+  CREST_EMBLEMS,
+  CREST_PATTERNS,
+  CREST_SHAPES,
+  DEFAULT_CLUB_CREST_CONFIG,
   DEFAULT_INITIAL_BUDGET,
   formatExactMoney,
   formatMoneyInputValue,
@@ -26,14 +34,20 @@ import {
   getPlayerAgeStage,
   getPositionCompatibility,
   getPositionLine,
+  isValidCrestPattern,
+  isValidCrestShape,
   isValidPosition,
   MAX_PLAYER_AGE,
   MAX_PLAYER_PROGRESSION_EVENTS,
   migrateLeagueState,
   MIN_PLAYER_AGE,
+  normalizeCrestPattern,
+  normalizeCrestShape,
   parseFormattedMoneyInput,
   POSITION_TACTICAL_ORDER,
   recordPlayerProgression,
+  REFERENCE_CREST_PRESETS,
+  sanitizeClubCrestConfig,
 } from './calculations';
 import {
   ALL_COUNTRY_CODES,
@@ -54,9 +68,11 @@ import {
   advanceArcadePhase,
   approvePendingMember,
   completeCurrentRound,
+  countHumanManagers,
   createNewLeagueLobby,
   getArcadeRequiredReadyClubs,
   getArcadeRoundPhase,
+  leaveLeague,
   placeBlindMarketBid,
   recordMinigameAttempt,
   requestJoinLeague,
@@ -69,6 +85,8 @@ import {
   startLeagueSeason,
   toggleArcadeReady,
   togglePlayerForSale,
+  transferLeagueAdmin,
+  updateClubIdentity,
   upgradeClubStadium,
 } from './leagueActions';
 import {
@@ -1364,4 +1382,416 @@ test('Arcade final-round requires Admin close after N/N Ready, mode switch locks
   // Mode switching is allowed again during offseason (between seasons)
   const switchedOffseason = setLeagueGameMode(lg, 'classic');
   assert.equal(switchedOffseason.gameMode, 'classic', 'Should allow mode switch in offseason');
+});
+
+test('League membership lifecycle: leave in lobby vs active (Bot IA), admin transfer, 0-human auto-delete safeguard', () => {
+  // 1. Create league with Admin + 2 friends in lobby
+  let lg = createNewLeagueLobby({
+    leagueName: 'Liga Permanencia',
+    maxTeams: 10,
+    matchesPerDay: 1,
+    marketSize: 12,
+    adminId: 'u_admin',
+    managerName: 'Rubén',
+    clubName: 'Real Barrio',
+    shortName: 'RBA',
+    primaryColor: '#15803D',
+    secondaryColor: '#FDE047',
+    crestShape: 'hexagon',
+    crestPattern: 'sash',
+  });
+  lg = requestJoinLeague(lg, 'u_ana', 'Ana', 'Estrella Verde', '#1D4ED8', '#FFFFFF', {
+    shortName: 'EVF',
+    crestShape: 'medallion',
+    crestPattern: 'stripes',
+  });
+  lg = requestJoinLeague(lg, 'u_carlos', 'Carlos', 'Rayo Norte', '#B91C1C', '#FDE047', {
+    shortName: 'RNO',
+    crestShape: 'english',
+    crestPattern: 'chevron',
+  });
+
+  const pendingAna = lg.clubs.find((c) => c.userId === 'u_ana')!;
+  const pendingCarlos = lg.clubs.find((c) => c.userId === 'u_carlos')!;
+  assert.equal(pendingAna.crestShape, 'medallion');
+  assert.equal(pendingAna.crest?.shape, 'medallion');
+  assert.equal(pendingAna.crestPattern, 'stripes');
+  assert.equal(pendingAna.shortName, 'EVF');
+
+  lg = approvePendingMember(lg, pendingAna.id);
+  lg = approvePendingMember(lg, pendingCarlos.id);
+  assert.equal(countHumanManagers(lg), 3);
+
+  // 2. Non-admin leaving during lobby removes their club & players completely
+  const leaveLobby = leaveLeague(lg, 'u_carlos');
+  assert.equal(leaveLobby.changed, true);
+  assert.equal(leaveLobby.shouldDeleteLeague, false);
+  assert.equal(leaveLobby.convertedToBot, false);
+  assert.equal(leaveLobby.league.clubs.some((c) => c.userId === 'u_carlos'), false);
+  assert.equal(leaveLobby.league.players.some((p) => p.ownerClubId === pendingCarlos.id), false);
+  assert.equal(countHumanManagers(leaveLobby.league), 2);
+  lg = leaveLobby.league;
+
+  // 3. Start season -> active
+  lg = startLeagueSeason(lg);
+  assert.equal(lg.status, 'active');
+
+  // Admin cannot leave without selecting a human successor when other humans exist
+  const blockedAdminLeave = leaveLeague(lg, 'u_admin');
+  assert.equal(blockedAdminLeave.changed, false);
+
+  // Admin transfers role & leaves in one atomic step during active season -> club becomes Bot IA preserving squad & matches
+  const adminClubId = lg.clubs.find((c) => c.userId === 'u_admin')!.id;
+  const anaClubId = lg.clubs.find((c) => c.userId === 'u_ana')!.id;
+  const adminPlayersBefore = lg.players.filter((p) => p.ownerClubId === adminClubId).length;
+  const adminMatchesBefore = lg.matches.filter(
+    (m) => m.homeClubId === adminClubId || m.awayClubId === adminClubId
+  ).length;
+
+  const adminLeave = leaveLeague(lg, 'u_admin', anaClubId);
+  assert.equal(adminLeave.changed, true);
+  assert.equal(adminLeave.shouldDeleteLeague, false);
+  assert.equal(adminLeave.convertedToBot, true);
+  assert.equal(adminLeave.newAdminId, 'u_ana');
+  assert.equal(adminLeave.league.adminId, 'u_ana');
+
+  const convertedClub = adminLeave.league.clubs.find((c) => c.id === adminClubId)!;
+  assert.equal(convertedClub.isBot, true);
+  assert.equal(convertedClub.userId, null);
+  assert.equal(convertedClub.clubName, 'Real Barrio');
+  assert.equal(
+    adminLeave.league.players.filter((p) => p.ownerClubId === adminClubId).length,
+    adminPlayersBefore
+  );
+  assert.equal(
+    adminLeave.league.matches.filter((m) => m.homeClubId === adminClubId || m.awayClubId === adminClubId)
+      .length,
+    adminMatchesBefore
+  );
+  assert.equal(countHumanManagers(adminLeave.league), 1);
+
+  // 4. Explicit standalone transferLeagueAdmin rejects bots and transfers cleanly to humans
+  const botClub = adminLeave.league.clubs.find((c) => c.isBot)!;
+  assert.equal(transferLeagueAdmin(adminLeave.league, 'u_ana', botClub.id), adminLeave.league);
+
+  // 5. Last remaining human leaves -> triggers 0-human auto-delete safeguard
+  const lastLeave = leaveLeague(adminLeave.league, 'u_ana');
+  assert.equal(lastLeave.changed, true);
+  assert.equal(lastLeave.shouldDeleteLeague, true);
+  assert.equal(countHumanManagers(lastLeave.league), 0);
+});
+
+test('Club identity editing: allowed in lobby/offseason, locked in active, and legacy crest migration backfills defaults', () => {
+  let lg = createNewLeagueLobby({
+    leagueName: 'Liga Escudos',
+    maxTeams: 10,
+    matchesPerDay: 1,
+    marketSize: 12,
+    adminId: 'u_admin',
+    managerName: 'Rubén',
+    clubName: 'Barrio FC',
+    primaryColor: '#15803D',
+    secondaryColor: '#FDE047',
+  });
+  lg = requestJoinLeague(lg, 'u_ana', 'Ana', 'Club Ana', '#1D4ED8', '#FFFFFF');
+  const anaPending = lg.clubs.find((c) => c.userId === 'u_ana')!;
+  lg = approvePendingMember(lg, anaPending.id);
+
+  // 1. Non-admin CAN edit their own club in lobby (full modular ClubCrestConfig)
+  lg = updateClubIdentity(lg, 'u_ana', {
+    clubName: 'Atlético Estrella',
+    shortName: 'AES',
+    primaryColor: '#6D28D9',
+    secondaryColor: '#FACC15',
+    crest: {
+      shape: 'diamond',
+      pattern: 'checker',
+      accentColor: 'gold',
+      stars: 2,
+      crown: 'royal',
+      frame: 'laurel',
+      doubleBorder: true,
+      textBanner: 'ribbon',
+      emblem: 'lion',
+    },
+  });
+  const anaUpdated = lg.clubs.find((c) => c.userId === 'u_ana')!;
+  assert.equal(anaUpdated.clubName, 'Atlético Estrella');
+  assert.equal(anaUpdated.shortName, 'AES');
+  assert.equal(anaUpdated.primaryColor, '#6D28D9');
+  assert.equal(anaUpdated.secondaryColor, '#FACC15');
+  assert.equal(anaUpdated.crestShape, 'diamond');
+  assert.equal(anaUpdated.crestPattern, 'checker');
+  assert.equal(anaUpdated.crest?.crown, 'royal');
+  assert.equal(anaUpdated.crest?.stars, 2);
+  assert.equal(anaUpdated.crest?.emblem, 'lion');
+
+  // Survives Firestore compact v4 pack/unpack cleanly
+  const unpacked = unpackStateSnapshot(packStateSnapshot(lg))!;
+  const anaRestored = unpacked.clubs.find((c) => c.userId === 'u_ana')!;
+  assert.equal(anaRestored.crest?.shape, 'diamond');
+  assert.equal(anaRestored.crest?.pattern, 'checker');
+  assert.equal(anaRestored.crest?.crown, 'royal');
+  assert.equal(anaRestored.crest?.frame, 'laurel');
+  assert.equal(anaRestored.crest?.emblem, 'lion');
+
+  // 2. Start season -> editing is strictly blocked during 'active'
+  lg = startLeagueSeason(lg);
+  const blockedEdit = updateClubIdentity(lg, 'u_ana', {
+    clubName: 'Nombre Prohibido',
+    shortName: 'PRO',
+    primaryColor: '#DC2626',
+    secondaryColor: '#FFFFFF',
+    crestShape: 'banner',
+    crestPattern: 'cross',
+  });
+  assert.equal(blockedEdit, lg);
+  assert.equal(lg.clubs.find((c) => c.userId === 'u_ana')!.clubName, 'Atlético Estrella');
+
+  // 3. Offseason -> editing is allowed again
+  const offseasonLg: LeagueState = { ...lg, status: 'offseason' };
+  const editedOffseason = updateClubIdentity(offseasonLg, 'u_admin', {
+    clubName: 'Barrio Campeón',
+    shortName: 'BCA',
+    primaryColor: '#111827',
+    secondaryColor: '#38BDF8',
+    crest: {
+      shape: 'banner',
+      pattern: 'cross',
+      accentColor: 'silver',
+      stars: 1,
+      crown: 'mural',
+      frame: 'none',
+      doubleBorder: true,
+      textBanner: 'capsule',
+      emblem: 'anchor',
+    },
+  });
+  const adminAfter = editedOffseason.clubs.find((c) => c.userId === 'u_admin')!;
+  assert.equal(adminAfter.clubName, 'Barrio Campeón');
+  assert.equal(adminAfter.crest?.shape, 'banner');
+  assert.equal(adminAfter.crest?.pattern, 'cross');
+  assert.equal(adminAfter.crest?.accentColor, 'silver');
+
+  // 4. Legacy club with old 8-shape / 8-pattern IDs (circle/oval/half-v/half-h/diagonal/checkered) migrates 1-to-1 without losing colors
+  const legacyNoCrest: LeagueState = {
+    ...editedOffseason,
+    clubs: editedOffseason.clubs.map((c, idx) => {
+      const clone = { ...c } as Record<string, unknown>;
+      delete clone.crest;
+      if (idx === 0) {
+        delete clone.crestShape;
+        delete clone.crestPattern;
+      } else if (idx === 1) {
+        clone.crestShape = 'circle';
+        clone.crestPattern = 'diagonal';
+      } else if (idx === 2) {
+        clone.crestShape = 'oval';
+        clone.crestPattern = 'checkered';
+      } else if (idx === 3) {
+        clone.crestShape = 'classic';
+        clone.crestPattern = 'half-v';
+      } else if (idx === 4) {
+        clone.crestShape = 'english';
+        clone.crestPattern = 'half-h';
+      }
+      return clone as unknown as (typeof editedOffseason.clubs)[number];
+    }),
+  };
+  const migrated = migrateLeagueState(legacyNoCrest);
+  const migratedAdmin = migrated.clubs[0];
+  assert.equal(migratedAdmin.primaryColor, '#111827');
+  assert.equal(migratedAdmin.secondaryColor, '#38BDF8');
+  assert.equal(migratedAdmin.crest?.shape, 'classic');
+  assert.equal(migratedAdmin.crest?.pattern, 'solid');
+  assert.equal(migratedAdmin.crest?.doubleBorder, true);
+  assert.equal(migratedAdmin.crest?.textBanner, 'horizontal');
+
+  assert.equal(migrated.clubs[1].crest?.shape, 'medallion');
+  assert.equal(migrated.clubs[1].crest?.pattern, 'sash');
+  assert.equal(migrated.clubs[2].crest?.shape, 'italian');
+  assert.equal(migrated.clubs[2].crest?.pattern, 'checker');
+  assert.equal(migrated.clubs[3].crest?.pattern, 'half_v');
+  assert.equal(migrated.clubs[4].crest?.pattern, 'half_h');
+});
+
+test('Modular ClubCrestConfig catalog: 20 shapes, 20 patterns, 8 reference presets, legacy normalizers, and balanced randomizer', () => {
+  assert.equal(CREST_SHAPES.length, 20);
+  assert.equal(CREST_PATTERNS.length, 20);
+  assert.equal(new Set(CREST_SHAPES.map((s) => s.id)).size, 20);
+  assert.equal(new Set(CREST_PATTERNS.map((p) => p.id)).size, 20);
+
+  // Legacy 1-to-1 normalization
+  assert.equal(normalizeCrestShape('circle'), 'medallion');
+  assert.equal(normalizeCrestShape('oval'), 'italian');
+  assert.equal(normalizeCrestShape('unknown_shape'), 'classic');
+  assert.equal(normalizeCrestPattern('half-v'), 'half_v');
+  assert.equal(normalizeCrestPattern('half-h'), 'half_h');
+  assert.equal(normalizeCrestPattern('diagonal'), 'sash');
+  assert.equal(normalizeCrestPattern('checkered'), 'checker');
+  assert.equal(normalizeCrestPattern('unknown_pat'), 'solid');
+
+  // Strict sanitization rejects invalid fields and falls back cleanly
+  const sanitizedBad = sanitizeClubCrestConfig({
+    shape: 'invalid' as never,
+    pattern: 'diagonal' as never,
+    stars: 99 as never,
+    crown: 'emperor' as never,
+    frame: 'fire' as never,
+    accentColor: 'neon' as never,
+    textBanner: 'floating' as never,
+    emblem: 'dragon' as never,
+  });
+  assert.equal(sanitizedBad.shape, 'classic');
+  assert.equal(sanitizedBad.pattern, 'sash');
+  assert.equal(sanitizedBad.stars, 0);
+  assert.equal(sanitizedBad.crown, 'none');
+  assert.equal(sanitizedBad.frame, 'none');
+  assert.equal(sanitizedBad.accentColor, 'gold');
+  assert.equal(sanitizedBad.textBanner, 'horizontal');
+  assert.equal(sanitizedBad.emblem, 'none');
+
+  // All 8 reference presets (RBB, SOL, NOR, COR, EST, REY, MAR, FOR) validate cleanly
+  assert.equal(REFERENCE_CREST_PRESETS.length, 8);
+  assert.deepEqual(
+    REFERENCE_CREST_PRESETS.map((p) => p.shortName),
+    ['RBB', 'SOL', 'NOR', 'COR', 'EST', 'REY', 'MAR', 'FOR']
+  );
+  for (const preset of REFERENCE_CREST_PRESETS) {
+    assert.ok(isValidCrestShape(preset.crest.shape));
+    assert.ok(isValidCrestPattern(preset.crest.pattern));
+    assert.deepEqual(sanitizeClubCrestConfig(preset.crest), preset.crest);
+  }
+
+  // Balanced randomizer produces valid, non-identical primary/secondary colors and valid crest config
+  const rng = createSeededRng('crest_random_qa');
+  for (let i = 0; i < 20; i++) {
+    const r = buildBalancedRandomCrest(rng);
+    assert.notEqual(r.primaryColor.toLowerCase(), r.secondaryColor.toLowerCase());
+    assert.deepEqual(sanitizeClubCrestConfig(r.crest), r.crest);
+  }
+});
+
+test('ClubCrest SVG engine renders all 8 reference presets at 20/48/96px, 20 shapes, 20 patterns, 9 emblems without NaN, collisions or ornament duplication', () => {
+  // 1. All 8 reference presets (RBB, SOL, NOR, COR, EST, REY, MAR, FOR) at 20px, 48px, 96px
+  for (const preset of REFERENCE_CREST_PRESETS) {
+    for (const size of [20, 48, 96]) {
+      const svg = renderToStaticMarkup(
+        React.createElement(ClubCrest, {
+          primaryColor: preset.primaryColor,
+          secondaryColor: preset.secondaryColor,
+          shortName: preset.shortName,
+          crest: preset.crest,
+          size,
+        })
+      );
+      assert.ok(svg.startsWith('<svg '), `${preset.shortName}@${size} must render <svg>`);
+      assert.ok(!svg.includes('NaN'), `${preset.shortName}@${size} must not contain NaN`);
+      assert.ok(!svg.includes('undefined'), `${preset.shortName}@${size} must not contain undefined`);
+      assert.ok(svg.includes(preset.shortName), `${preset.shortName}@${size} must render monogram`);
+
+      if (size === 20) {
+        assert.ok(
+          !svg.includes('stroke-width="1.45"'),
+          `${preset.shortName}@20 must simplify by hiding inner double-border line`
+        );
+      } else {
+        const hasOrnaments =
+          preset.crest.crown !== 'none' ||
+          preset.crest.stars > 0 ||
+          preset.crest.frame !== 'none' ||
+          preset.crest.textBanner === 'ribbon';
+        if (hasOrnaments) {
+          assert.ok(
+            svg.includes('viewBox="-26 -35 152 148"'),
+            `${preset.shortName}@${size} must reserve wide viewBox margin`
+          );
+        }
+      }
+    }
+  }
+
+  // 2. All 20 shapes, 20 patterns, 9 emblems render cleanly
+  for (const s of CREST_SHAPES) {
+    const svg = renderToStaticMarkup(
+      React.createElement(ClubCrest, {
+        primaryColor: '#15803D',
+        secondaryColor: '#F8FAFC',
+        shortName: 'GOL',
+        crest: { ...DEFAULT_CLUB_CREST_CONFIG, shape: s.id },
+        size: 64,
+      })
+    );
+    assert.ok(!svg.includes('NaN'), `Shape ${s.id} must not contain NaN`);
+  }
+  for (const p of CREST_PATTERNS) {
+    const svg = renderToStaticMarkup(
+      React.createElement(ClubCrest, {
+        primaryColor: '#B91C1C',
+        secondaryColor: '#F8FAFC',
+        shortName: 'GOL',
+        crest: { ...DEFAULT_CLUB_CREST_CONFIG, pattern: p.id },
+        size: 64,
+      })
+    );
+    assert.ok(!svg.includes('NaN'), `Pattern ${p.id} must not contain NaN`);
+  }
+  for (const e of CREST_EMBLEMS) {
+    const svg = renderToStaticMarkup(
+      React.createElement(ClubCrest, {
+        primaryColor: '#1E3A8A',
+        secondaryColor: '#FDE047',
+        shortName: 'GOL',
+        crest: { ...DEFAULT_CLUB_CREST_CONFIG, emblem: e.id },
+        size: 64,
+      })
+    );
+    assert.ok(!svg.includes('NaN'), `Emblem ${e.id} must not contain NaN`);
+  }
+
+  // 3. Unique clipPath IDs when multiple crests mount simultaneously
+  const multiSvg = renderToStaticMarkup(
+    React.createElement(
+      'div',
+      null,
+      REFERENCE_CREST_PRESETS.map((p) =>
+        React.createElement(ClubCrest, {
+          key: p.shortName,
+          primaryColor: p.primaryColor,
+          secondaryColor: p.secondaryColor,
+          shortName: p.shortName,
+          crest: p.crest,
+          size: 64,
+        })
+      )
+    )
+  );
+  const clipIds = Array.from(multiSvg.matchAll(/<clipPath id="([^"]+)"/g)).map((m) => m[1]);
+  assert.equal(clipIds.length, 8);
+  assert.equal(new Set(clipIds).size, 8);
+
+  // 4. Anti-duplication: laurel_medallion + laurel frame renders exactly 2 laurel stems (not 4)
+  const singleLaurel = renderToStaticMarkup(
+    React.createElement(ClubCrest, {
+      primaryColor: '#1D4ED8',
+      secondaryColor: '#F8FAFC',
+      shortName: 'LAU',
+      crest: { ...DEFAULT_CLUB_CREST_CONFIG, shape: 'laurel_medallion', frame: 'laurel' },
+      size: 80,
+    })
+  );
+  assert.equal(Array.from(singleLaurel.matchAll(/stroke-width="2\.2"/g)).length, 2);
+
+  // 5. Anti-duplication: ribbon_shield + ribbon banner reuses integrated bottom scroll cleanly
+  const singleRibbon = renderToStaticMarkup(
+    React.createElement(ClubCrest, {
+      primaryColor: '#15803D',
+      secondaryColor: '#F8FAFC',
+      shortName: 'CNT',
+      crest: { ...DEFAULT_CLUB_CREST_CONFIG, shape: 'ribbon_shield', textBanner: 'ribbon' },
+      size: 80,
+    })
+  );
+  assert.ok(singleRibbon.includes('CNT'));
+  assert.ok(!singleRibbon.includes('M 8 42 Q 50 30 92 42'));
 });

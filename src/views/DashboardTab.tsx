@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowRight, Check, Eye, FastForward, FileText, Play, TrendingUp, Trophy, Zap } from 'lucide-react';
+import { ArrowRight, Check, Eye, FastForward, FileText, Pencil, Play, TrendingUp, Trophy, Zap } from 'lucide-react';
 import type { Club, LeagueState, MatchRecord, TabId } from '../types/game';
 import {
   calculateProratedSalaryExpense,
@@ -21,6 +21,7 @@ interface DashboardTabProps {
   onNavigate: (tab: TabId) => void;
   onOpenMatch: (match: MatchRecord, forceStart?: boolean) => void;
   onOpenLeagueAdmin: () => void;
+  onCustomizeClub?: () => void;
 }
 
 function formatCountdown(targetMs: number, nowMs: number): string {
@@ -43,6 +44,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
   onNavigate,
   onOpenMatch,
   onOpenLeagueAdmin,
+  onCustomizeClub,
 }) => {
   const isArcade = league.gameMode === 'arcade';
   const arcadeReadySet = useMemo(
@@ -133,13 +135,25 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
               Comparte el código <strong className="font-mono text-[var(--text-primary)]">{league.inviteCode}</strong> con tus amigos. Al iniciar la temporada se rellenarán los huecos con Bots IA hasta completar al menos 10 clubes.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onOpenLeagueAdmin}
-            className="px-4 py-2.5 bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
-          >
-            Gestionar Liga y Lobby
-          </button>
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            {onCustomizeClub && (
+              <button
+                type="button"
+                onClick={onCustomizeClub}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-[var(--text-primary)] text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Pencil className="w-3.5 h-3.5 text-[var(--accent-bright)]" />
+                Personalizar club
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onOpenLeagueAdmin}
+              className="px-4 py-2.5 bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+            >
+              Gestionar Liga y Lobby
+            </button>
+          </div>
         </section>
       )}
 
@@ -154,13 +168,12 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
               </span>
               {nextMatch && (
                 <span
-                  className={`inline-flex items-center gap-1.5 font-mono font-semibold tabular-nums ${
-                    nextMatch.status === 'live'
-                      ? 'text-[var(--accent-bright)]'
-                      : nextMatch.status === 'finished'
+                  className={`inline-flex items-center gap-1.5 font-mono font-semibold tabular-nums ${nextMatch.status === 'live'
+                    ? 'text-[var(--accent-bright)]'
+                    : nextMatch.status === 'finished'
                       ? 'text-[var(--text-muted)]'
                       : 'text-[#B45309] dark:text-[#FBBF24]'
-                  }`}
+                    }`}
                 >
                   {nextMatch.status === 'live' ? (
                     <>
@@ -187,7 +200,10 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                     primaryColor={homeClub.primaryColor}
                     secondaryColor={homeClub.secondaryColor}
                     shortName={homeClub.shortName}
-                    size={42}
+                    crest={homeClub.crest}
+                    crestShape={homeClub.crestShape}
+                    crestPattern={homeClub.crestPattern}
+                    size={46}
                   />
                   <div className="min-w-0 w-full">
                     <div className="font-display text-lg sm:text-2xl font-bold text-[var(--text-primary)] leading-tight truncate">
@@ -219,7 +235,10 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                     primaryColor={awayClub.primaryColor}
                     secondaryColor={awayClub.secondaryColor}
                     shortName={awayClub.shortName}
-                    size={42}
+                    crest={awayClub.crest}
+                    crestShape={awayClub.crestShape}
+                    crestPattern={awayClub.crestPattern}
+                    size={46}
                   />
                 </div>
               </div>
@@ -282,11 +301,10 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                       type="button"
                       disabled={Boolean(busyAction)}
                       onClick={() => onOpenMatch(nextMatch, true)}
-                      className={`inline-flex items-center gap-1.5 px-3.5 py-2 border border-[#F5C84B] dark:border-[#F5C542]/55 text-[#854D0E] dark:text-[#FDE047] text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
-                        busyAction
-                          ? 'bg-[#FEF3C7]/60 dark:bg-[#EAB308]/10 opacity-65 cursor-not-allowed'
-                          : 'bg-[#FEF3C7] hover:bg-[#FDE68A] dark:bg-[#EAB308]/20 dark:hover:bg-[#EAB308]/30 cursor-pointer'
-                      }`}
+                      className={`inline-flex items-center gap-1.5 px-3.5 py-2 border border-[#F5C84B] dark:border-[#F5C542]/55 text-[#854D0E] dark:text-[#FDE047] text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${busyAction
+                        ? 'bg-[#FEF3C7]/60 dark:bg-[#EAB308]/10 opacity-65 cursor-not-allowed'
+                        : 'bg-[#FEF3C7] hover:bg-[#FDE68A] dark:bg-[#EAB308]/20 dark:hover:bg-[#EAB308]/30 cursor-pointer'
+                        }`}
                       title="Botón temporal solo para el Admin durante pruebas"
                     >
                       <FastForward className="w-3.5 h-3.5" />
@@ -335,16 +353,18 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                     return (
                       <div
                         key={club.id}
-                        className={`inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-xs ${
-                          ready
-                            ? 'bg-[var(--bg-highlight)] border-[var(--accent-primary)]/60 text-[var(--text-primary)] font-semibold'
-                            : 'bg-[var(--bg-elevated)] border-[var(--border-inner)] text-[var(--text-secondary)]'
-                        }`}
+                        className={`inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-xs ${ready
+                          ? 'bg-[var(--bg-highlight)] border-[var(--accent-primary)]/60 text-[var(--text-primary)] font-semibold'
+                          : 'bg-[var(--bg-elevated)] border-[var(--border-inner)] text-[var(--text-secondary)]'
+                          }`}
                       >
                         <ClubCrest
                           primaryColor={club.primaryColor}
                           secondaryColor={club.secondaryColor}
                           shortName={club.shortName}
+                          crest={club.crest}
+                          crestShape={club.crestShape}
+                          crestPattern={club.crestPattern}
                           size={18}
                         />
                         <span className="truncate max-w-[110px]">{club.managerName}</span>
@@ -366,13 +386,12 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                       type="button"
                       disabled={Boolean(busyAction)}
                       onClick={() => arcadeReady.onToggleReady(activePhase)}
-                      className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs sm:text-sm font-semibold rounded-lg transition-colors ${
-                        busyAction
-                          ? 'opacity-65 cursor-not-allowed bg-[var(--bg-elevated)] text-[var(--text-muted)]'
-                          : amIReady
-                            ? 'bg-[#14532D] hover:bg-[#166534] border border-[#4ADE80]/60 text-[#DCFCE7] cursor-pointer'
-                            : 'bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white cursor-pointer'
-                      }`}
+                      className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs sm:text-sm font-semibold rounded-lg transition-colors ${busyAction
+                        ? 'opacity-65 cursor-not-allowed bg-[var(--bg-elevated)] text-[var(--text-muted)]'
+                        : amIReady
+                          ? 'bg-[#14532D] hover:bg-[#166534] border border-[#4ADE80]/60 text-[#DCFCE7] cursor-pointer'
+                          : 'bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white cursor-pointer'
+                        }`}
                     >
                       <Check className="w-4 h-4" />
                       {amIReady
@@ -422,9 +441,8 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
               <div className="text-xs text-[var(--text-secondary)]">
                 Balance base / jornada:{' '}
                 <strong
-                  className={`font-mono tabular-nums ${
-                    netPerRound >= 0 ? 'text-[var(--accent-bright)]' : 'text-[var(--danger-text)]'
-                  }`}
+                  className={`font-mono tabular-nums ${netPerRound >= 0 ? 'text-[var(--accent-bright)]' : 'text-[var(--danger-text)]'
+                    }`}
                 >
                   {netPerRound >= 0 ? '+' : ''}
                   {formatExactMoney(netPerRound)}
@@ -441,69 +459,67 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
             </div>
           </section>
         ) : (
-        <section className="lg:col-span-5 bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-6 flex flex-col justify-between gap-5">
-          <div>
-            <div className="flex items-center justify-between">
-              <h2 className="font-display text-2xl font-bold text-[var(--text-primary)]">
-                Entrenamiento Diario
-              </h2>
-              <span className="font-mono text-sm font-bold text-[var(--accent-bright)] tabular-nums">
-                {playedDisciplinesToday}/5 jugados
-              </span>
-            </div>
-            <p className="text-xs text-[var(--text-secondary)] mt-1">
-              Compite contra los mánagers humanos hoy. Quien no entrene empata a 0 y pierde -1.
-            </p>
+          <section className="lg:col-span-5 bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-6 flex flex-col justify-between gap-5">
+            <div>
+              <div className="flex items-center justify-between">
+                <h2 className="font-display text-2xl font-bold text-[var(--text-primary)]">
+                  Entrenamiento Diario
+                </h2>
+                <span className="font-mono text-sm font-bold text-[var(--accent-bright)] tabular-nums">
+                  {playedDisciplinesToday}/5 jugados
+                </span>
+              </div>
+              <p className="text-xs text-[var(--text-secondary)] mt-1">
+                Compite contra los mánagers humanos hoy. Quien no entrene empata a 0 y pierde -1.
+              </p>
 
-            <div className="mt-4 grid grid-cols-3 sm:grid-cols-5 gap-2">
-              {(Object.keys(MINIGAME_META) as (keyof typeof MINIGAME_META)[]).map((key) => {
-                const entry = league.minigameScores.find(
-                  (s) => s.clubId === myClub.id && s.date === league.activeDate && s.type === key
-                );
-                const done = (entry?.attemptsUsed ?? 0) > 0;
-                return (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => onNavigate('training')}
-                    className={`p-2.5 rounded-lg border text-center transition-colors cursor-pointer ${
-                      done
+              <div className="mt-4 grid grid-cols-3 sm:grid-cols-5 gap-2">
+                {(Object.keys(MINIGAME_META) as (keyof typeof MINIGAME_META)[]).map((key) => {
+                  const entry = league.minigameScores.find(
+                    (s) => s.clubId === myClub.id && s.date === league.activeDate && s.type === key
+                  );
+                  const done = (entry?.attemptsUsed ?? 0) > 0;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => onNavigate('training')}
+                      className={`p-2.5 rounded-lg border text-center transition-colors cursor-pointer ${done
                         ? 'bg-[var(--bg-highlight)] border-[var(--accent-primary)]/45 text-[var(--accent-bright)]'
                         : 'bg-[var(--bg-elevated)] border-[var(--border-inner)] text-[var(--text-secondary)] hover:border-[var(--accent-primary)]/60 hover:bg-[var(--bg-hover)]'
-                    }`}
-                  >
-                    <div className="text-[11px] font-semibold truncate">{MINIGAME_META[key].name}</div>
-                    <div className="font-mono text-xs font-bold mt-1 tabular-nums text-[var(--text-primary)]">
-                      {entry?.attemptsUsed ?? 0}/3
-                    </div>
-                  </button>
-                );
-              })}
+                        }`}
+                    >
+                      <div className="text-[11px] font-semibold truncate">{MINIGAME_META[key].name}</div>
+                      <div className="font-mono text-xs font-bold mt-1 tabular-nums text-[var(--text-primary)]">
+                        {entry?.attemptsUsed ?? 0}/3
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-          </div>
 
-          <div className="pt-4 border-t border-[var(--border-inner)] flex items-center justify-between gap-3">
-            <div className="text-xs text-[var(--text-secondary)]">
-              Balance base / jornada:{' '}
-              <strong
-                className={`font-mono tabular-nums ${
-                  netPerRound >= 0 ? 'text-[var(--accent-bright)]' : 'text-[var(--danger-text)]'
-                }`}
+            <div className="pt-4 border-t border-[var(--border-inner)] flex items-center justify-between gap-3">
+              <div className="text-xs text-[var(--text-secondary)]">
+                Balance base / jornada:{' '}
+                <strong
+                  className={`font-mono tabular-nums ${netPerRound >= 0 ? 'text-[var(--accent-bright)]' : 'text-[var(--danger-text)]'
+                    }`}
+                >
+                  {netPerRound >= 0 ? '+' : ''}
+                  {formatExactMoney(netPerRound)}
+                </strong>
+                {' '}sin taquilla
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigate('training')}
+                className="text-sm font-semibold text-[var(--accent-bright)] hover:underline whitespace-nowrap cursor-pointer"
               >
-                {netPerRound >= 0 ? '+' : ''}
-                {formatExactMoney(netPerRound)}
-              </strong>
-              {' '}sin taquilla
+                Ir a Entrenar
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => onNavigate('training')}
-              className="text-sm font-semibold text-[var(--accent-bright)] hover:underline whitespace-nowrap cursor-pointer"
-            >
-              Ir a Entrenar
-            </button>
-          </div>
-        </section>
+          </section>
         )}
       </div>
 
@@ -570,6 +586,9 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                             primaryColor={club.primaryColor}
                             secondaryColor={club.secondaryColor}
                             shortName={club.shortName}
+                            crest={club.crest}
+                            crestShape={club.crestShape}
+                            crestPattern={club.crestPattern}
                             size={24}
                           />
                           <div className="min-w-0">

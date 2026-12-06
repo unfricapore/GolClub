@@ -1,15 +1,50 @@
-import React, { useState } from 'react';
-import { Check, Clock, Copy, Play, Plus, RotateCcw, Trash2, UserPlus, X, Zap } from 'lucide-react';
-import type { LeagueGameMode, LeagueState, UserProfile } from '../types/game';
-import { DEFAULT_INITIAL_BUDGET, formatExactMoney, INITIAL_BUDGET_PRESETS } from '../engine/calculations';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  Check,
+  Clock,
+  Copy,
+  Crown,
+  Lock,
+  LogOut,
+  Pencil,
+  Play,
+  Plus,
+  RotateCcw,
+  Trash2,
+  UserPlus,
+  X,
+  Zap,
+} from 'lucide-react';
+import type {
+  Club,
+  ClubCrestConfig,
+  LeagueGameMode,
+  LeagueState,
+  UserProfile,
+} from '../types/game';
+import {
+  DEFAULT_CLUB_CREST_CONFIG,
+  DEFAULT_INITIAL_BUDGET,
+  formatExactMoney,
+  INITIAL_BUDGET_PRESETS,
+  normalizeClubShortName,
+  resolveClubCrestConfig,
+} from '../engine/calculations';
+import { getOtherHumanClubs } from '../engine/leagueActions';
 import { ClubCrest } from '../components/ClubCrest';
 import { BrandLogo } from '../components/BrandLogo';
+import { ClubCustomizer, type ClubIdentityDraft } from '../components/ClubCustomizer';
+import { CustomSelect, type CustomSelectOption } from '../components/CustomSelect';
+
+export type LeagueModalMode = 'manage' | 'create' | 'join' | 'edit-club';
 
 interface LeagueModalProps {
   user: UserProfile;
   leagues: LeagueState[];
   activeLeague: LeagueState | null;
-  initialMode?: 'manage' | 'create' | 'join';
+  initialMode?: LeagueModalMode;
   onSelectLeague: (leagueId: string) => void;
   onCreateLeague: (params: {
     leagueName: string;
@@ -20,11 +55,32 @@ interface LeagueModalProps {
     marketSize: number;
     initialBudget: number;
     clubName: string;
+    shortName: string;
     primaryColor: string;
     secondaryColor: string;
+    crest: ClubCrestConfig;
   }) => void;
   onChangeGameMode?: (mode: LeagueGameMode) => void;
-  onJoinByCode: (code: string, clubName: string, primaryColor: string, secondaryColor: string) => Promise<string>;
+  onJoinByCode: (
+    code: string,
+    clubName: string,
+    primaryColor: string,
+    secondaryColor: string,
+    options?: {
+      shortName?: string;
+      crest?: ClubCrestConfig;
+    }
+  ) => Promise<string>;
+  onUpdateClubIdentity?: (updates: {
+    clubName: string;
+    shortName: string;
+    primaryColor: string;
+    secondaryColor: string;
+    crest: ClubCrestConfig;
+  }) => Promise<boolean> | void;
+  onTransferAdmin?: (targetClubId: string) => Promise<boolean> | void;
+  onLeaveLeague?: (transferAdminToClubId?: string) => Promise<boolean> | void;
+  onDeleteLeague?: () => Promise<boolean> | void;
   onApproveMember: (clubId: string) => void;
   onRemoveMember: (clubId: string) => void;
   onStartSeason: () => void;
@@ -33,14 +89,54 @@ interface LeagueModalProps {
   onClose: () => void;
 }
 
-const KIT_PALETTES = [
-  { p: '#15803D', s: '#FDE047', label: 'Verde/Oro' },
-  { p: '#B91C1C', s: '#FFFFFF', label: 'Rojo/Blanco' },
-  { p: '#1D4ED8', s: '#FEF08A', label: 'Azul/Amarillo' },
-  { p: '#0F172A', s: '#38BDF8', label: 'Noche/Celeste' },
-  { p: '#EA580C', s: '#1E293B', label: 'Naranja/Grafito' },
-  { p: '#0F766E', s: '#CCFBF1', label: 'Turquesa/Hielo' },
-];
+const DEFAULT_CREATE_DRAFT: ClubIdentityDraft = {
+  clubName: '',
+  shortName: '',
+  primaryColor: '#15803D',
+  secondaryColor: '#F8FAFC',
+  crest: {
+    ...DEFAULT_CLUB_CREST_CONFIG,
+    shape: 'classic',
+    pattern: 'stripes',
+    accentColor: 'gold',
+    textBanner: 'ribbon',
+  },
+};
+
+const DEFAULT_JOIN_DRAFT: ClubIdentityDraft = {
+  clubName: '',
+  shortName: '',
+  primaryColor: '#1D4ED8',
+  secondaryColor: '#F8FAFC',
+  crest: {
+    ...DEFAULT_CLUB_CREST_CONFIG,
+    shape: 'spanish',
+    pattern: 'sash_inv',
+    accentColor: 'gold',
+    textBanner: 'horizontal',
+  },
+};
+
+function getLeagueStatusPill(status: LeagueState['status']): {
+  label: string;
+  tone: 'green' | 'amber' | 'neutral';
+} {
+  switch (status) {
+    case 'active':
+      return { label: 'Activa', tone: 'green' };
+    case 'lobby':
+      return { label: 'Pretemporada', tone: 'amber' };
+    case 'offseason':
+      return { label: 'Entre temporadas', tone: 'amber' };
+  }
+}
+
+type ConfirmAction =
+  | null
+  | { type: 'transfer-admin'; targetClub: Club }
+  | { type: 'leave-member' }
+  | { type: 'leave-admin-transfer' }
+  | { type: 'delete-league'; soleHuman: boolean };
 
 export const LeagueModal: React.FC<LeagueModalProps> = ({
   user,
@@ -51,6 +147,10 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
   onCreateLeague,
   onChangeGameMode,
   onJoinByCode,
+  onUpdateClubIdentity,
+  onTransferAdmin,
+  onLeaveLeague,
+  onDeleteLeague,
   onApproveMember,
   onRemoveMember,
   onStartSeason,
@@ -58,13 +158,26 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
   onResetDemoLeague,
   onClose,
 }) => {
-  const [mode, setMode] = useState<'manage' | 'create' | 'join'>(
-    initialMode && (initialMode !== 'manage' || activeLeague)
-      ? initialMode
-      : activeLeague
-      ? 'manage'
-      : 'create'
+  const myClubInLeague = useMemo(
+    () => activeLeague?.clubs.find((c) => c.userId === user.uid && !c.isBot) ?? null,
+    [activeLeague, user.uid]
   );
+
+  const canEditClub = Boolean(
+    activeLeague &&
+    myClubInLeague &&
+    (activeLeague.status === 'lobby' || activeLeague.status === 'offseason')
+  );
+
+  const resolveInitialMode = (): LeagueModalMode => {
+    if (initialMode === 'edit-club' && canEditClub) return 'edit-club';
+    if (initialMode && (initialMode !== 'manage' || activeLeague)) {
+      return initialMode === 'edit-club' ? 'manage' : initialMode;
+    }
+    return activeLeague ? 'manage' : 'create';
+  };
+
+  const [mode, setMode] = useState<LeagueModalMode>(resolveInitialMode);
   const [copied, setCopied] = useState(false);
 
   // Create form state
@@ -76,14 +189,64 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
   const [matchHour2, setMatchHour2] = useState('13:00');
   const [marketSize, setMarketSize] = useState(20);
   const [initialBudget, setInitialBudget] = useState<number>(DEFAULT_INITIAL_BUDGET);
-  const [clubName, setClubName] = useState('');
-  const [kitIdx, setKitIdx] = useState(0);
+  const [createClubDraft, setCreateClubDraft] = useState<ClubIdentityDraft>(DEFAULT_CREATE_DRAFT);
   const [formError, setFormError] = useState<string | null>(null);
 
   // Join form state
   const [inviteCode, setInviteCode] = useState('');
-  const [joinClubName, setJoinClubName] = useState('');
+  const [joinClubDraft, setJoinClubDraft] = useState<ClubIdentityDraft>(DEFAULT_JOIN_DRAFT);
   const [joinFeedback, setJoinFeedback] = useState<string | null>(null);
+  const [joinSubmitting, setJoinSubmitting] = useState(false);
+
+  // Edit own club state
+  const [editClubDraft, setEditClubDraft] = useState<ClubIdentityDraft>(() => ({
+    clubName: myClubInLeague?.clubName ?? '',
+    shortName: myClubInLeague?.shortName ?? '',
+    primaryColor: myClubInLeague?.primaryColor ?? '#15803D',
+    secondaryColor: myClubInLeague?.secondaryColor ?? '#FDE047',
+    crest: resolveClubCrestConfig(myClubInLeague),
+  }));
+  const [editError, setEditError] = useState<string | null>(null);
+  const [editSaving, setEditSaving] = useState(false);
+
+  // Membership / Danger action dialogs
+  const [confirmAction, setConfirmAction] = useState<ConfirmAction>(null);
+  const [selectedSuccessorClubId, setSelectedSuccessorClubId] = useState<string>('');
+  const [deleteConfirmText, setDeleteConfirmText] = useState<string>('');
+  const [actionBusy, setActionBusy] = useState(false);
+
+  // Lock background page scroll cleanly while modal is open (matching MatchSimulatorModal)
+  useEffect(() => {
+    const prevOverflow = document.body.style.overflow;
+    const prevPaddingRight = document.body.style.paddingRight;
+    const scrollbarWidth = window.innerWidth - document.documentElement.clientWidth;
+    document.body.style.overflow = 'hidden';
+    if (scrollbarWidth > 0) {
+      document.body.style.paddingRight = `${scrollbarWidth}px`;
+    }
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      document.body.style.paddingRight = prevPaddingRight;
+    };
+  }, []);
+
+  // Close confirm dialog or modal on Escape
+  useEffect(() => {
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key !== 'Escape') return;
+      if (confirmAction) {
+        if (!actionBusy) setConfirmAction(null);
+        return;
+      }
+      if (mode === 'edit-club') {
+        setMode('manage');
+        return;
+      }
+      onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [actionBusy, confirmAction, mode, onClose]);
 
   const isAdmin = activeLeague ? user.isDemo || activeLeague.adminId === user.uid : false;
   const pendingClubs = activeLeague
@@ -92,25 +255,67 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
   const approvedClubs = activeLeague
     ? activeLeague.clubs.filter((c) => c.status === 'approved')
     : [];
+  const otherHumanClubs = useMemo(
+    () => (activeLeague ? getOtherHumanClubs(activeLeague, user.uid) : []),
+    [activeLeague, user.uid]
+  );
+
+  const leagueOptions = useMemo<CustomSelectOption[]>(
+    () =>
+      leagues.map((lg) => ({
+        value: lg.id,
+        label: lg.name,
+        sublabel: `T${lg.currentSeason}`,
+        statusPill: getLeagueStatusPill(lg.status),
+        badge: lg.adminId === user.uid || user.isDemo ? 'Admin' : undefined,
+      })),
+    [leagues, user.isDemo, user.uid]
+  );
+
+  const successorOptions = useMemo<CustomSelectOption[]>(
+    () =>
+      otherHumanClubs.map((c) => ({
+        value: c.id,
+        label: c.managerName,
+        sublabel: c.clubName,
+      })),
+    [otherHumanClubs]
+  );
+
+  const openEditClubMode = () => {
+    if (!myClubInLeague || !canEditClub) return;
+    setEditClubDraft({
+      clubName: myClubInLeague.clubName,
+      shortName: myClubInLeague.shortName,
+      primaryColor: myClubInLeague.primaryColor,
+      secondaryColor: myClubInLeague.secondaryColor,
+      crest: resolveClubCrestConfig(myClubInLeague),
+    });
+    setEditError(null);
+    setMode('edit-club');
+  };
 
   const handleCopyCode = () => {
     if (!activeLeague) return;
-    void navigator.clipboard?.writeText(activeLeague.inviteCode).catch(() => {});
+    void navigator.clipboard?.writeText(activeLeague.inviteCode).catch(() => { });
     setCopied(true);
     setTimeout(() => setCopied(false), 1800);
   };
 
   const handleCreateSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (leagueName.trim().length < 3 || clubName.trim().length < 2) {
-      setFormError('Indica un nombre de liga (mín. 3 letras) y el nombre de tu club.');
+    if (leagueName.trim().length < 3 || createClubDraft.clubName.trim().length < 2) {
+      setFormError('Indica un nombre de liga (mín. 3 letras) y el nombre de tu club (mín. 2 letras).');
       return;
     }
-    const kit = KIT_PALETTES[kitIdx];
     const matchHours =
       matchesPerDay === 2
         ? [matchHour2 || '13:00', matchHour1 || '20:00'].sort()
         : [matchHour1 || '20:00'];
+    const shortName = normalizeClubShortName(
+      createClubDraft.shortName || createClubDraft.clubName,
+      'CLB'
+    );
     onCreateLeague({
       leagueName: leagueName.trim(),
       gameMode,
@@ -119,9 +324,11 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
       matchHours: gameMode === 'arcade' ? ['20:00'] : matchHours,
       marketSize,
       initialBudget,
-      clubName: clubName.trim(),
-      primaryColor: kit.p,
-      secondaryColor: kit.s,
+      clubName: createClubDraft.clubName.trim(),
+      shortName,
+      primaryColor: createClubDraft.primaryColor,
+      secondaryColor: createClubDraft.secondaryColor,
+      crest: createClubDraft.crest,
     });
     setMode('manage');
     setFormError(null);
@@ -129,23 +336,119 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
 
   const handleJoinSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!inviteCode.trim() || joinClubName.trim().length < 2) {
-      setJoinFeedback('Introduce el código de invitación y el nombre de tu club.');
+    if (!inviteCode.trim() || joinClubDraft.clubName.trim().length < 2) {
+      setJoinFeedback('Introduce el código de invitación y el nombre de tu club (mín. 2 letras).');
       return;
     }
-    const kit = KIT_PALETTES[kitIdx];
-    const msg = await onJoinByCode(inviteCode.trim().toUpperCase(), joinClubName.trim(), kit.p, kit.s);
-    setJoinFeedback(msg);
+    setJoinSubmitting(true);
+    try {
+      const shortName = normalizeClubShortName(
+        joinClubDraft.shortName || joinClubDraft.clubName,
+        'MFC'
+      );
+      const msg = await onJoinByCode(
+        inviteCode.trim().toUpperCase(),
+        joinClubDraft.clubName.trim(),
+        joinClubDraft.primaryColor,
+        joinClubDraft.secondaryColor,
+        {
+          shortName,
+          crest: joinClubDraft.crest,
+        }
+      );
+      setJoinFeedback(msg);
+    } finally {
+      setJoinSubmitting(false);
+    }
   };
+
+  const handleSaveClubIdentity = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onUpdateClubIdentity || !canEditClub) return;
+    const cleanedName = editClubDraft.clubName.trim();
+    if (cleanedName.length < 2) {
+      setEditError('El nombre del club debe tener al menos 2 caracteres.');
+      return;
+    }
+    setEditError(null);
+    setEditSaving(true);
+    try {
+      const ok = await onUpdateClubIdentity({
+        clubName: cleanedName,
+        shortName: normalizeClubShortName(editClubDraft.shortName || cleanedName, 'CLB'),
+        primaryColor: editClubDraft.primaryColor,
+        secondaryColor: editClubDraft.secondaryColor,
+        crest: editClubDraft.crest,
+      });
+      if (ok !== false) {
+        setMode('manage');
+      }
+    } finally {
+      setEditSaving(false);
+    }
+  };
+
+  const handleConfirmExecute = async () => {
+    if (!confirmAction || actionBusy) return;
+    setActionBusy(true);
+    try {
+      if (confirmAction.type === 'transfer-admin' && onTransferAdmin) {
+        await onTransferAdmin(confirmAction.targetClub.id);
+        setConfirmAction(null);
+      } else if (confirmAction.type === 'leave-member' && onLeaveLeague) {
+        const ok = await onLeaveLeague();
+        setConfirmAction(null);
+        if (ok !== false) onClose();
+      } else if (confirmAction.type === 'leave-admin-transfer' && onLeaveLeague) {
+        if (!selectedSuccessorClubId) return;
+        const ok = await onLeaveLeague(selectedSuccessorClubId);
+        setConfirmAction(null);
+        if (ok !== false) onClose();
+      } else if (confirmAction.type === 'delete-league' && onDeleteLeague) {
+        const ok = await onDeleteLeague();
+        setConfirmAction(null);
+        if (ok !== false) onClose();
+      }
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const openLeaveDialog = () => {
+    if (!activeLeague) return;
+    if (isAdmin) {
+      if (otherHumanClubs.length > 0) {
+        setSelectedSuccessorClubId(otherHumanClubs[0].id);
+        setConfirmAction({ type: 'leave-admin-transfer' });
+      } else {
+        setDeleteConfirmText('');
+        setConfirmAction({ type: 'delete-league', soleHuman: true });
+      }
+    } else {
+      setConfirmAction({ type: 'leave-member' });
+    }
+  };
+
+  const openDeleteDialog = () => {
+    if (!activeLeague || !isAdmin) return;
+    setDeleteConfirmText('');
+    setConfirmAction({ type: 'delete-league', soleHuman: otherHumanClubs.length === 0 });
+  };
+
+  const deleteNameMatches =
+    !activeLeague ||
+    (confirmAction?.type === 'delete-league' && confirmAction.soleHuman) ||
+    deleteConfirmText.trim().toLowerCase() === activeLeague.name.trim().toLowerCase();
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/70 dark:bg-black/80 backdrop-blur-[2px] flex items-center justify-center p-4 overflow-hidden"
+      className="fixed inset-0 z-50 bg-black/70 dark:bg-black/80 backdrop-blur-[2px] flex items-center justify-center p-3 sm:p-4 overflow-hidden"
       role="dialog"
       aria-modal="true"
       aria-label="Gestión de Ligas Privadas"
     >
-      <div className="w-full max-w-2xl max-h-[90vh] bg-[var(--bg-card)] border border-[var(--border-strong)] rounded-xl overflow-hidden shadow-2xl flex flex-col">
+      <div className="relative w-full max-w-2xl max-h-[90vh] bg-[var(--bg-card)] border border-[var(--border-strong)] rounded-xl overflow-hidden shadow-2xl flex flex-col">
+        {/* Header */}
         <div className="shrink-0 px-5 py-4 border-b border-[var(--border-inner)] flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <BrandLogo variant="mark" size={32} />
@@ -154,7 +457,7 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                 Ligas Privadas y Lobby
               </h2>
               <p className="text-xs text-[var(--text-secondary)]">
-                Crea tu liga entre amigos (10-20 equipos), aprueba solicitudes y lanza temporadas
+                Crea tu liga entre amigos (10-20 equipos), personaliza tu club y gestiona temporadas
               </p>
             </div>
           </div>
@@ -169,16 +472,15 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
         </div>
 
         {/* Mode Switcher */}
-        <div className="shrink-0 px-4 sm:px-5 pt-4 flex flex-wrap items-center gap-2 border-b border-[var(--border-inner)] pb-3">
+        <div className="shrink-0 px-4 sm:px-5 pt-3.5 flex flex-wrap items-center gap-2 border-b border-[var(--border-inner)] pb-3">
           {activeLeague && (
             <button
               type="button"
               onClick={() => setMode('manage')}
-              className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg cursor-pointer ${
-                mode === 'manage'
+              className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg cursor-pointer transition-colors ${mode === 'manage' || mode === 'edit-club'
                   ? 'bg-[#14201A] dark:bg-[#1E3529] text-white'
                   : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-              }`}
+                }`}
             >
               Liga Actual ({activeLeague.name})
             </button>
@@ -186,11 +488,10 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
           <button
             type="button"
             onClick={() => setMode('create')}
-            className={`inline-flex items-center gap-1 px-3.5 py-1.5 text-xs font-semibold rounded-lg cursor-pointer ${
-              mode === 'create'
+            className={`inline-flex items-center gap-1 px-3.5 py-1.5 text-xs font-semibold rounded-lg cursor-pointer transition-colors ${mode === 'create'
                 ? 'bg-[var(--accent-primary)] text-white'
                 : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-            }`}
+              }`}
           >
             <Plus className="w-3.5 h-3.5" />
             Crear Nueva Liga
@@ -198,119 +499,167 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
           <button
             type="button"
             onClick={() => setMode('join')}
-            className={`inline-flex items-center gap-1 px-3.5 py-1.5 text-xs font-semibold rounded-lg cursor-pointer ${
-              mode === 'join'
+            className={`inline-flex items-center gap-1 px-3.5 py-1.5 text-xs font-semibold rounded-lg cursor-pointer transition-colors ${mode === 'join'
                 ? 'bg-[var(--accent-primary)] text-white'
                 : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-            }`}
+              }`}
           >
             <UserPlus className="w-3.5 h-3.5" />
             Unirse con Código
           </button>
         </div>
 
-        <div className="flex-1 min-h-0 p-5 overflow-y-auto app-scrollbar space-y-5">
+        {/* Scrollable Content */}
+        <div className="flex-1 min-h-0 p-4 sm:p-5 overflow-y-auto app-scrollbar space-y-5">
+          {/* EDIT OWN CLUB IDENTITY (Preseason / Offseason ONLY) */}
+          {mode === 'edit-club' && activeLeague && myClubInLeague && (
+            <form onSubmit={handleSaveClubIdentity} className="space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setMode('manage')}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  Volver a Liga Actual
+                </button>
+                <span className="text-[11px] font-medium px-2.5 py-0.5 rounded-full bg-[var(--bg-highlight)] border border-[var(--accent-primary)]/30 text-[var(--accent-bright)]">
+                  {activeLeague.status === 'lobby' ? 'Pretemporada' : 'Entre temporadas'}
+                </span>
+              </div>
+
+              {editError && (
+                <div className="p-3 bg-[#FEE2E2] dark:bg-[#7F1D1D]/40 text-[#991B1B] dark:text-[#FECACA] text-xs rounded-lg">
+                  {editError}
+                </div>
+              )}
+
+              <ClubCustomizer
+                value={editClubDraft}
+                onChange={setEditClubDraft}
+                avatarSeed={`${user.uid}_${myClubInLeague.id}`}
+                preserveInitialShortName
+                title="Personalizar tu Club"
+                subtitle="Los cambios se guardan en esta liga mientras siga en pretemporada o entre temporadas."
+              />
+
+              <div className="flex items-center justify-end gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setMode('manage')}
+                  disabled={editSaving}
+                  className="px-4 py-2 text-xs font-semibold rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer disabled:opacity-50"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={editSaving}
+                  className="px-5 py-2 text-xs font-semibold rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white cursor-pointer disabled:opacity-50"
+                >
+                  {editSaving ? 'Guardando...' : 'Guardar identidad del club'}
+                </button>
+              </div>
+            </form>
+          )}
+
           {/* MANAGE CURRENT LEAGUE */}
           {mode === 'manage' && activeLeague && (
             <>
               {leagues.length > 1 && (
                 <div>
-                  <label htmlFor="switch-league" className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
+                  <span className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
                     Cambiar de liga activa
-                  </label>
-                  <select
-                    id="switch-league"
+                  </span>
+                  <CustomSelect
+                    ariaLabel="Cambiar de liga activa"
+                    options={leagueOptions}
                     value={activeLeague.id}
-                    onChange={(e) => onSelectLeague(e.target.value)}
-                    className="w-full px-3 py-2 text-sm font-semibold bg-[var(--bg-elevated)] border border-[var(--border-subtle)] rounded-lg text-[var(--text-primary)]"
-                  >
-                    {leagues.map((lg) => (
-                      <option key={lg.id} value={lg.id}>
-                        {lg.name} · T{lg.currentSeason} ({lg.status})
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(nextId) => onSelectLeague(nextId)}
+                  />
                 </div>
               )}
 
-              {/* Invite Code Box */}
+              {/* Invite Code & League Config Box */}
               <div className="p-4 bg-[var(--bg-elevated)] border border-[var(--border-inner)] rounded-lg flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <div className="text-xs text-[var(--text-secondary)]">Código de invitación de la liga</div>
+                  <div className="text-xs text-[var(--text-secondary)]">
+                    Código de invitación de la liga
+                  </div>
                   <div className="font-mono text-xl font-bold text-[var(--text-primary)] tracking-wider">
                     {activeLeague.inviteCode}
                   </div>
                   <div className="text-xs text-[var(--text-secondary)] mt-0.5">
                     {activeLeague.gameMode === 'arcade' ? (
                       <>
-                        <span className="font-semibold text-[var(--accent-bright)]">⚡ Modo Arcade</span> ·
-                        Ready-Check · Partidos 1 min · Máx. {activeLeague.maxTeams} clubes · Mercado{' '}
-                        {activeLeague.marketSize} jug.
+                        <span className="font-semibold text-[var(--accent-bright)]">
+                          ⚡ Modo Arcade
+                        </span>{' '}
+                        · Ready-Check · Partidos 1 min · Máx. {activeLeague.maxTeams} clubes ·
+                        Mercado {activeLeague.marketSize} jug.
                       </>
                     ) : (
                       <>
-                        Modo Clásico · Máx. {activeLeague.maxTeams} clubes · {activeLeague.matchesPerDay}{' '}
-                        partido(s)/día ({activeLeague.matchHours?.join(' y ') || '20:00'}) · Mercado{' '}
+                        Modo Clásico · Máx. {activeLeague.maxTeams} clubes ·{' '}
+                        {activeLeague.matchesPerDay} partido(s)/día (
+                        {activeLeague.matchHours?.join(' y ') || '20:00'}) · Mercado{' '}
                         {activeLeague.marketSize} jug.
                       </>
                     )}
                   </div>
-                  {isAdmin && onChangeGameMode && (() => {
-                    const isSeasonActive = activeLeague.status === 'active';
-                    const lockReason =
-                      'Solo se puede cambiar de modo antes de iniciar la temporada o entre temporadas';
-                    return (
-                      <div className="mt-2.5 flex flex-wrap items-center gap-2">
-                        <span className="text-[11px] font-semibold text-[var(--text-secondary)]">
-                          Modo de liga:
-                        </span>
-                        <div
-                          className={`inline-flex p-0.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-subtle)] ${
-                            isSeasonActive ? 'opacity-65' : ''
-                          }`}
-                          title={isSeasonActive ? lockReason : undefined}
-                        >
-                          <button
-                            type="button"
-                            disabled={isSeasonActive}
-                            onClick={() => onChangeGameMode('classic')}
-                            title={isSeasonActive ? lockReason : undefined}
-                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
-                              isSeasonActive ? 'cursor-not-allowed' : 'cursor-pointer'
-                            } ${
-                              (activeLeague.gameMode ?? 'classic') === 'classic'
-                                ? 'bg-[#14201A] dark:bg-[#1E3529] text-white'
-                                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                            }`}
-                          >
-                            <Clock className="w-3 h-3" />
-                            Clásico
-                          </button>
-                          <button
-                            type="button"
-                            disabled={isSeasonActive}
-                            onClick={() => onChangeGameMode('arcade')}
-                            title={isSeasonActive ? lockReason : undefined}
-                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
-                              isSeasonActive ? 'cursor-not-allowed' : 'cursor-pointer'
-                            } ${
-                              activeLeague.gameMode === 'arcade'
-                                ? 'bg-[var(--accent-primary)] text-white'
-                                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                            }`}
-                          >
-                            <Zap className="w-3 h-3" />
-                            Arcade
-                          </button>
-                        </div>
-                        {isSeasonActive && (
-                          <span className="text-[10px] text-[var(--text-muted)]">
-                            Editable en pretemporada
+                  {isAdmin &&
+                    onChangeGameMode &&
+                    (() => {
+                      const isSeasonActive = activeLeague.status === 'active';
+                      const lockReason =
+                        'Solo se puede cambiar de modo antes de iniciar la temporada o entre temporadas';
+                      return (
+                        <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                          <span className="text-[11px] font-semibold text-[var(--text-secondary)]">
+                            Modo de liga:
                           </span>
-                        )}
-                      </div>
-                    );
-                  })()}
+                          <div
+                            className={`inline-flex p-0.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-subtle)] ${isSeasonActive ? 'opacity-65' : ''
+                              }`}
+                            title={isSeasonActive ? lockReason : undefined}
+                          >
+                            <button
+                              type="button"
+                              disabled={isSeasonActive}
+                              onClick={() => onChangeGameMode('classic')}
+                              title={isSeasonActive ? lockReason : undefined}
+                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${isSeasonActive ? 'cursor-not-allowed' : 'cursor-pointer'
+                                } ${(activeLeague.gameMode ?? 'classic') === 'classic'
+                                  ? 'bg-[#14201A] dark:bg-[#1E3529] text-white'
+                                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                                }`}
+                            >
+                              <Clock className="w-3 h-3" />
+                              Clásico
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isSeasonActive}
+                              onClick={() => onChangeGameMode('arcade')}
+                              title={isSeasonActive ? lockReason : undefined}
+                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${isSeasonActive ? 'cursor-not-allowed' : 'cursor-pointer'
+                                } ${activeLeague.gameMode === 'arcade'
+                                  ? 'bg-[var(--accent-primary)] text-white'
+                                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                                }`}
+                            >
+                              <Zap className="w-3 h-3" />
+                              Arcade
+                            </button>
+                          </div>
+                          {isSeasonActive && (
+                            <span className="text-[10px] text-[var(--text-muted)]">
+                              Editable en pretemporada
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })()}
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <button
@@ -318,7 +667,11 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                     onClick={handleCopyCode}
                     className="inline-flex items-center gap-1.5 px-3 py-2 bg-[var(--bg-card)] border border-[var(--border-subtle)] hover:border-[var(--accent-primary)] text-xs font-semibold text-[var(--text-primary)] rounded-lg cursor-pointer"
                   >
-                    {copied ? <Check className="w-3.5 h-3.5 text-[var(--accent-bright)]" /> : <Copy className="w-3.5 h-3.5" />}
+                    {copied ? (
+                      <Check className="w-3.5 h-3.5 text-[var(--accent-bright)]" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
                     {copied ? 'Copiado' : 'Copiar Código'}
                   </button>
                   {onResetDemoLeague && (
@@ -370,7 +723,8 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                   </div>
                   {pendingClubs.length === 0 ? (
                     <p className="text-xs text-[var(--text-muted)]">
-                      No hay solicitudes pendientes. Comparte el código para que entren amigos antes de iniciar.
+                      No hay solicitudes pendientes. Comparte el código para que entren amigos antes
+                      de iniciar.
                     </p>
                   ) : (
                     <div className="space-y-2">
@@ -379,23 +733,30 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                           key={c.id}
                           className="p-3 tier-card-gold border rounded-lg flex items-center justify-between gap-3"
                         >
-                          <div className="flex items-center gap-2.5">
+                          <div className="flex items-center gap-2.5 min-w-0">
                             <ClubCrest
                               primaryColor={c.primaryColor}
                               secondaryColor={c.secondaryColor}
                               shortName={c.shortName}
-                              size={28}
+                              crest={c.crest}
+                              crestShape={c.crestShape}
+                              crestPattern={c.crestPattern}
+                              size={30}
                             />
-                            <div className="text-xs">
-                              <div className="font-semibold text-[var(--text-primary)]">{c.clubName}</div>
-                              <div className="text-[var(--text-secondary)]">Mánager: {c.managerName}</div>
+                            <div className="text-xs min-w-0">
+                              <div className="font-semibold text-[var(--text-primary)] truncate">
+                                {c.clubName}
+                              </div>
+                              <div className="text-[var(--text-secondary)] truncate">
+                                Mánager: {c.managerName}
+                              </div>
                             </div>
                           </div>
-                          <div className="flex items-center gap-2">
+                          <div className="flex items-center gap-2 shrink-0">
                             <button
                               type="button"
                               onClick={() => onApproveMember(c.id)}
-                              className="px-3 py-1.5 bg-[var(--accent-primary)] text-white text-xs font-semibold rounded-lg cursor-pointer"
+                              className="px-3 py-1.5 bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white text-xs font-semibold rounded-lg cursor-pointer"
                             >
                               Aceptar
                             </button>
@@ -419,41 +780,163 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                 <h3 className="font-display text-xl font-bold text-[var(--text-primary)] mb-2">
                   Clubes Participantes ({approvedClubs.length}/{activeLeague.maxTeams})
                 </h3>
-                <div className="divide-y divide-[var(--border-inner)] border border-[var(--border-inner)] rounded-lg">
-                  {approvedClubs.map((c) => (
-                    <div
-                      key={c.id}
-                      className="px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs"
-                    >
-                      <div className="flex items-center gap-2.5">
-                        <ClubCrest
-                          primaryColor={c.primaryColor}
-                          secondaryColor={c.secondaryColor}
-                          shortName={c.shortName}
-                          size={24}
-                        />
-                        <div>
-                          <div className="font-semibold text-[var(--text-primary)]">{c.clubName}</div>
-                          <div className="text-[var(--text-secondary)]">
-                            {c.isBot ? 'Bot IA' : c.managerName}
-                            {c.userId === activeLeague.adminId ? ' · Admin' : ''}
+                <div className="divide-y divide-[var(--border-inner)] border border-[var(--border-inner)] rounded-lg overflow-hidden">
+                  {approvedClubs.map((c) => {
+                    const isMine = !c.isBot && c.userId === user.uid;
+                    const isLeagueAdminClub = c.userId === activeLeague.adminId;
+                    const canPromoteToAdmin =
+                      isAdmin &&
+                      !c.isBot &&
+                      !c.isSimulatedFriend &&
+                      Boolean(c.userId) &&
+                      c.userId !== activeLeague.adminId &&
+                      Boolean(onTransferAdmin);
+
+                    return (
+                      <div
+                        key={c.id}
+                        className={`px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs ${isMine ? 'bg-[var(--bg-highlight)]/60' : ''
+                          }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <ClubCrest
+                            primaryColor={c.primaryColor}
+                            secondaryColor={c.secondaryColor}
+                            shortName={c.shortName}
+                            crest={c.crest}
+                            crestShape={c.crestShape}
+                            crestPattern={c.crestPattern}
+                            size={26}
+                          />
+                          <div className="min-w-0">
+                            <div className="font-semibold text-[var(--text-primary)] truncate flex items-center gap-1.5">
+                              <span>{c.clubName}</span>
+                              {isMine && (
+                                <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[var(--bg-card)] border border-[var(--border-subtle)] text-[var(--accent-bright)]">
+                                  Tú
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[var(--text-secondary)]">
+                              {c.isBot ? 'Bot IA' : c.managerName}
+                              {isLeagueAdminClub ? ' · Admin' : ''}
+                            </div>
                           </div>
                         </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {/* Own Club Customize button (enabled in lobby/offseason, locked in active) */}
+                          {isMine && onUpdateClubIdentity && (
+                            <button
+                              type="button"
+                              disabled={!canEditClub}
+                              onClick={openEditClubMode}
+                              title={
+                                canEditClub
+                                  ? 'Editar nombre, siglas, escudo y colores del club'
+                                  : 'Solo editable en pretemporada o entre temporadas'
+                              }
+                              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold transition-colors ${canEditClub
+                                  ? 'bg-[var(--bg-card)] border-[var(--border-strong)] text-[var(--text-primary)] hover:border-[var(--accent-primary)] hover:bg-[var(--bg-hover)] cursor-pointer'
+                                  : 'bg-[var(--bg-elevated)] border-[var(--border-inner)] text-[var(--text-muted)] opacity-65 cursor-not-allowed'
+                                }`}
+                            >
+                              {canEditClub ? (
+                                <Pencil className="w-3 h-3 text-[var(--accent-bright)]" />
+                              ) : (
+                                <Lock className="w-3 h-3" />
+                              )}
+                              <span>Personalizar club</span>
+                            </button>
+                          )}
+
+                          {/* Admin Transfer button (only for other real human managers) */}
+                          {canPromoteToAdmin && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setConfirmAction({ type: 'transfer-admin', targetClub: c })
+                              }
+                              title={`Transferir rol de Admin a ${c.managerName}`}
+                              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] hover:border-[#CA8A04]/60 text-[11px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+                            >
+                              <Crown className="w-3 h-3 text-[#CA8A04] dark:text-[#FDE047]" />
+                              Hacer Admin
+                            </button>
+                          )}
+
+                          {/* Remove member in lobby/offseason */}
+                          {isAdmin &&
+                            activeLeague.status !== 'active' &&
+                            c.userId !== activeLeague.adminId && (
+                              <button
+                                type="button"
+                                onClick={() => onRemoveMember(c.id)}
+                                aria-label={`Expulsar a ${c.clubName}`}
+                                title={`Expulsar a ${c.clubName}`}
+                                className="p-1.5 text-[var(--danger-text)] hover:bg-[#FEE2E2] dark:hover:bg-[#EF4444]/15 rounded cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                        </div>
                       </div>
-                      {isAdmin && activeLeague.status !== 'active' && c.userId !== activeLeague.adminId && (
+                    );
+                  })}
+                </div>
+                {myClubInLeague && activeLeague.status === 'active' && (
+                  <p className="mt-1.5 text-[11px] text-[var(--text-muted)] flex items-center gap-1.5">
+                    <Lock className="w-3 h-3 shrink-0" />
+                    La personalización del club se desbloquea al terminar la temporada (entre
+                    temporadas).
+                  </p>
+                )}
+              </div>
+
+              {/* Permanence & Danger Zone */}
+              {(onLeaveLeague || onDeleteLeague) && (
+                <div className="pt-3 border-t border-[var(--border-inner)]">
+                  <div className="rounded-xl border border-[#EF4444]/25 bg-[#FEF2F2]/60 dark:bg-[#7F1D1D]/15 p-3.5 flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-bold text-[var(--danger-text)] flex items-center gap-1.5">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                        Permanencia y cierre de liga
+                      </div>
+                      <p className="text-[11px] text-[var(--text-secondary)] mt-0.5 leading-snug">
+                        {isAdmin
+                          ? otherHumanClubs.length > 0
+                            ? 'Puedes salir transfiriendo antes la administración a otro mánager humano, o eliminar la liga definitivamente.'
+                            : 'Eres el único mánager humano. Si sales, la liga se eliminará de forma permanente.'
+                          : activeLeague.status === 'lobby'
+                            ? 'Si sales ahora en pretemporada, tu club se retirará del lobby.'
+                            : 'Si sales durante la temporada, tu club pasará a ser un Bot IA para no romper el calendario.'}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {onLeaveLeague && (!isAdmin || otherHumanClubs.length > 0) && (
                         <button
                           type="button"
-                          onClick={() => onRemoveMember(c.id)}
-                          aria-label={`Expulsar a ${c.clubName}`}
-                          className="p-1.5 text-[var(--danger-text)] hover:bg-[#FEE2E2] dark:hover:bg-[#EF4444]/15 rounded cursor-pointer"
+                          onClick={openLeaveDialog}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#EF4444]/40 bg-[var(--bg-card)] hover:bg-[#FEE2E2] dark:hover:bg-[#7F1D1D]/35 text-xs font-semibold text-[var(--danger-text)] transition-colors cursor-pointer"
+                        >
+                          <LogOut className="w-3.5 h-3.5" />
+                          Salir de la liga
+                        </button>
+                      )}
+                      {isAdmin && onDeleteLeague && (
+                        <button
+                          type="button"
+                          onClick={openDeleteDialog}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#DC2626] hover:bg-[#B91C1C] text-white text-xs font-semibold transition-colors cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
+                          {otherHumanClubs.length === 0 ? 'Salir y eliminar liga' : 'Eliminar liga'}
                         </button>
                       )}
                     </div>
-                  ))}
+                  </div>
                 </div>
-              </div>
+              )}
             </>
           )}
 
@@ -465,35 +948,23 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                   {formError}
                 </div>
               )}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label htmlFor="new-league-name" className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
-                    Nombre de la Liga
-                  </label>
-                  <input
-                    id="new-league-name"
-                    type="text"
-                    required
-                    value={leagueName}
-                    onChange={(e) => setLeagueName(e.target.value)}
-                    placeholder="Ej. Liga de los Viernes"
-                    className="w-full px-3 py-2 text-sm bg-[var(--bg-elevated)] border border-[var(--border-subtle)] rounded-lg text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="new-club-name" className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
-                    Nombre de tu Club
-                  </label>
-                  <input
-                    id="new-club-name"
-                    type="text"
-                    required
-                    value={clubName}
-                    onChange={(e) => setClubName(e.target.value)}
-                    placeholder="Ej. Real Café CF"
-                    className="w-full px-3 py-2 text-sm bg-[var(--bg-elevated)] border border-[var(--border-subtle)] rounded-lg text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
-                  />
-                </div>
+
+              <div>
+                <label
+                  htmlFor="new-league-name"
+                  className="block text-xs font-semibold text-[var(--text-secondary)] mb-1"
+                >
+                  Nombre de la Liga
+                </label>
+                <input
+                  id="new-league-name"
+                  type="text"
+                  required
+                  value={leagueName}
+                  onChange={(e) => setLeagueName(e.target.value)}
+                  placeholder="Ej. Liga de los Viernes"
+                  className="w-full px-3 py-2 text-sm bg-[var(--bg-elevated)] border border-[var(--border-strong)] rounded-lg text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-primary)]/40"
+                />
               </div>
 
               {/* Game Mode Selector: Classic vs Arcade */}
@@ -505,11 +976,10 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setGameMode('classic')}
-                    className={`p-3 rounded-lg border text-left transition-colors cursor-pointer ${
-                      gameMode === 'classic'
+                    className={`p-3 rounded-lg border text-left transition-colors cursor-pointer ${gameMode === 'classic'
                         ? 'bg-[var(--bg-highlight)] border-[var(--accent-primary)]'
                         : 'bg-[var(--bg-elevated)] border-[var(--border-subtle)] hover:border-[var(--accent-primary)]/50'
-                    }`}
+                      }`}
                   >
                     <div className="flex items-center gap-1.5 text-xs font-bold text-[var(--text-primary)]">
                       <Clock className="w-3.5 h-3.5 text-[var(--accent-bright)]" />
@@ -522,26 +992,32 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setGameMode('arcade')}
-                    className={`p-3 rounded-lg border text-left transition-colors cursor-pointer ${
-                      gameMode === 'arcade'
+                    className={`p-3 rounded-lg border text-left transition-colors cursor-pointer ${gameMode === 'arcade'
                         ? 'bg-[var(--bg-highlight)] border-[var(--accent-primary)]'
                         : 'bg-[var(--bg-elevated)] border-[var(--border-subtle)] hover:border-[var(--accent-primary)]/50'
-                    }`}
+                      }`}
                   >
                     <div className="flex items-center gap-1.5 text-xs font-bold text-[var(--text-primary)]">
                       <Zap className="w-3.5 h-3.5 text-[#CA8A04] dark:text-[#FDE047]" />
                       Modo Arcade (Entre Amigos)
                     </div>
                     <p className="text-[11px] text-[var(--text-secondary)] mt-1 leading-snug">
-                      Ready-Check para rotar mercado y jugar (1 min · eventos clave). Sin minijuegos: los stats suben o bajan según rendimiento.
+                      Ready-Check para rotar mercado y jugar (1 min · eventos clave). Sin minijuegos:
+                      los stats suben o bajan según rendimiento.
                     </p>
                   </button>
                 </div>
               </div>
 
-              <div className={`grid grid-cols-1 ${gameMode === 'classic' ? 'sm:grid-cols-3' : 'sm:grid-cols-2'} gap-4`}>
+              <div
+                className={`grid grid-cols-1 ${gameMode === 'classic' ? 'sm:grid-cols-3' : 'sm:grid-cols-2'
+                  } gap-4`}
+              >
                 <div>
-                  <label htmlFor="max-teams" className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
+                  <label
+                    htmlFor="max-teams"
+                    className="block text-xs font-semibold text-[var(--text-secondary)] mb-1"
+                  >
                     Equipos ({maxTeams}) · Mín 10 / Máx 20
                   </label>
                   <input
@@ -556,7 +1032,10 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                   />
                 </div>
                 <div>
-                  <label htmlFor="market-size" className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
+                  <label
+                    htmlFor="market-size"
+                    className="block text-xs font-semibold text-[var(--text-secondary)] mb-1"
+                  >
                     Mercado por jornada ({marketSize} jug.)
                   </label>
                   <input
@@ -581,11 +1060,10 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                           key={n}
                           type="button"
                           onClick={() => setMatchesPerDay(n)}
-                          className={`flex-1 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer ${
-                            matchesPerDay === n
+                          className={`flex-1 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer ${matchesPerDay === n
                               ? 'bg-[var(--bg-highlight)] border-[var(--accent-primary)] text-[var(--accent-bright)]'
                               : 'bg-[var(--bg-elevated)] border-[var(--border-subtle)] text-[var(--text-secondary)]'
-                          }`}
+                            }`}
                         >
                           {n} / día
                         </button>
@@ -608,11 +1086,10 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                         key={preset.id}
                         type="button"
                         onClick={() => setInitialBudget(preset.amount)}
-                        className={`p-2.5 rounded-lg border text-left transition-colors cursor-pointer ${
-                          active
+                        className={`p-2.5 rounded-lg border text-left transition-colors cursor-pointer ${active
                             ? 'bg-[var(--bg-highlight)] border-[var(--accent-primary)] text-[var(--text-primary)]'
                             : 'bg-[var(--bg-elevated)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                        }`}
+                          }`}
                       >
                         <div className="text-xs font-bold text-[var(--text-primary)]">
                           {preset.label}
@@ -635,7 +1112,10 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     {matchesPerDay === 2 && (
                       <div>
-                        <label htmlFor="match-hour-2" className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
+                        <label
+                          htmlFor="match-hour-2"
+                          className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1"
+                        >
                           Primer partido del día
                         </label>
                         <input
@@ -648,7 +1128,10 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                       </div>
                     )}
                     <div>
-                      <label htmlFor="match-hour-1" className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
+                      <label
+                        htmlFor="match-hour-1"
+                        className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1"
+                      >
                         {matchesPerDay === 2 ? 'Segundo partido del día' : 'Hora del partido diario'}
                       </label>
                       <input
@@ -663,32 +1146,18 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                 </div>
               )}
 
-              <div>
-                <span className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
-                  Colores de equipación
-                </span>
-                <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
-                  {KIT_PALETTES.map((kit, idx) => (
-                    <button
-                      key={kit.label}
-                      type="button"
-                      onClick={() => setKitIdx(idx)}
-                      className={`p-2 rounded-lg border flex flex-col items-center gap-1 cursor-pointer ${
-                        kitIdx === idx
-                          ? 'border-[var(--accent-primary)] bg-[var(--bg-highlight)]'
-                          : 'border-[var(--border-inner)] bg-[var(--bg-elevated)]'
-                      }`}
-                    >
-                      <ClubCrest primaryColor={kit.p} secondaryColor={kit.s} shortName="GOL" size={24} />
-                      <span className="text-[10px] text-[var(--text-secondary)]">{kit.label}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
+              {/* Full Club Customizer */}
+              <ClubCustomizer
+                value={createClubDraft}
+                onChange={setCreateClubDraft}
+                avatarSeed={`create_${user.uid}`}
+                clubNamePlaceholder="Ej. Real Café CF"
+                title="Tu Club y Escudo"
+              />
 
               <button
                 type="submit"
-                className="w-full py-2.5 bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white text-sm font-semibold rounded-lg cursor-pointer"
+                className="w-full py-2.5 bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white text-sm font-semibold rounded-lg cursor-pointer transition-colors"
               >
                 Crear Liga en Pretemporada (Lobby)
               </button>
@@ -703,45 +1172,267 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                   {joinFeedback}
                 </div>
               )}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label htmlFor="invite-code" className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
-                    Código de Invitación
-                  </label>
-                  <input
-                    id="invite-code"
-                    type="text"
-                    required
-                    value={inviteCode}
-                    onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
-                    placeholder="GOL-OFI26"
-                    className="w-full px-3 py-2 text-sm font-mono uppercase bg-[var(--bg-elevated)] border border-[var(--border-subtle)] rounded-lg text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="join-club-name" className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
-                    Nombre de tu Club
-                  </label>
-                  <input
-                    id="join-club-name"
-                    type="text"
-                    required
-                    value={joinClubName}
-                    onChange={(e) => setJoinClubName(e.target.value)}
-                    placeholder="Ej. Deportivo Tarde"
-                    className="w-full px-3 py-2 text-sm bg-[var(--bg-elevated)] border border-[var(--border-subtle)] rounded-lg text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
-                  />
-                </div>
+
+              <div>
+                <label
+                  htmlFor="invite-code"
+                  className="block text-xs font-semibold text-[var(--text-secondary)] mb-1"
+                >
+                  Código de Invitación
+                </label>
+                <input
+                  id="invite-code"
+                  type="text"
+                  required
+                  value={inviteCode}
+                  onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
+                  placeholder="GOL-OFI26"
+                  className="w-full px-3 py-2 text-sm font-mono uppercase tracking-wider bg-[var(--bg-elevated)] border border-[var(--border-strong)] rounded-lg text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-primary)]/40"
+                />
               </div>
+
+              {/* Full Club Customizer for Joining Managers */}
+              <ClubCustomizer
+                value={joinClubDraft}
+                onChange={setJoinClubDraft}
+                avatarSeed={`join_${user.uid}`}
+                clubNamePlaceholder="Ej. Deportivo Tarde"
+                title="Diseña tu Club antes de entrar"
+                subtitle="Cuando el administrador apruebe tu solicitud, tu club entrará con este escudo y colores."
+              />
+
               <button
                 type="submit"
-                className="w-full py-2.5 bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white text-sm font-semibold rounded-lg cursor-pointer"
+                disabled={joinSubmitting}
+                className="w-full py-2.5 bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white text-sm font-semibold rounded-lg cursor-pointer transition-colors disabled:opacity-60"
               >
-                Enviar Solicitud de Ingreso
+                {joinSubmitting ? 'Enviando solicitud...' : 'Enviar Solicitud de Ingreso'}
               </button>
             </form>
           )}
         </div>
+
+        {/* CONFIRMATION DIALOG OVERLAY */}
+        {confirmAction && activeLeague && (
+          <div className="absolute inset-0 z-50 bg-black/65 backdrop-blur-[2px] flex items-center justify-center p-4">
+            <div className="w-full max-w-md rounded-xl bg-[var(--bg-card)] border border-[var(--border-strong)] shadow-2xl p-5 space-y-4">
+              {confirmAction.type === 'transfer-admin' && (
+                <>
+                  <div className="flex items-start gap-3">
+                    <div className="p-2 rounded-lg bg-[#FEF3C7] dark:bg-[#B45309]/25 text-[#B45309] dark:text-[#FDE047] shrink-0">
+                      <Crown className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h3 className="font-display text-xl font-bold text-[var(--text-primary)]">
+                        Transferir Administración
+                      </h3>
+                      <p className="text-xs text-[var(--text-secondary)] mt-1 leading-relaxed">
+                        ¿Seguro que quieres nombrar a{' '}
+                        <strong className="text-[var(--text-primary)]">
+                          {confirmAction.targetClub.managerName}
+                        </strong>{' '}
+                        ({confirmAction.targetClub.clubName}) como nuevo administrador de{' '}
+                        <strong className="text-[var(--text-primary)]">{activeLeague.name}</strong>?
+                      </p>
+                      <p className="text-[11px] text-[var(--text-muted)] mt-1.5">
+                        Dejarás de tener permisos de administrador y pasarás a ser un mánager
+                        normal.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      disabled={actionBusy}
+                      onClick={() => setConfirmAction(null)}
+                      className="px-3.5 py-2 text-xs font-semibold rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="button"
+                      disabled={actionBusy}
+                      onClick={handleConfirmExecute}
+                      className="px-4 py-2 text-xs font-semibold rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white cursor-pointer disabled:opacity-60"
+                    >
+                      {actionBusy ? 'Transfiriendo...' : 'Sí, hacer Admin'}
+                    </button>
+                  </div>
+                </>
+              )}
+
+              {confirmAction.type === 'leave-member' && (
+                <>
+                  <div className="flex items-start gap-3">
+                    <div className="p-2 rounded-lg bg-[#FEE2E2] dark:bg-[#7F1D1D]/35 text-[var(--danger-text)] shrink-0">
+                      <LogOut className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h3 className="font-display text-xl font-bold text-[var(--text-primary)]">
+                        Salir de {activeLeague.name}
+                      </h3>
+                      <p className="text-xs text-[var(--text-secondary)] mt-1 leading-relaxed">
+                        {myClubInLeague?.status === 'pending'
+                          ? 'Se cancelará tu solicitud pendiente y la liga desaparecerá de tu cuenta.'
+                          : activeLeague.status === 'lobby'
+                            ? 'Al estar la liga en pretemporada, tu club se retirará del lobby y la liga desaparecerá de tu cuenta.'
+                            : 'Tu club pasará a ser controlado por un Bot IA (conservando su plantilla, puntos y partidos para no romper el calendario) y esta liga desaparecerá de tu cuenta.'}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      disabled={actionBusy}
+                      onClick={() => setConfirmAction(null)}
+                      className="px-3.5 py-2 text-xs font-semibold rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="button"
+                      disabled={actionBusy}
+                      onClick={handleConfirmExecute}
+                      className="px-4 py-2 text-xs font-semibold rounded-lg bg-[#DC2626] hover:bg-[#B91C1C] text-white cursor-pointer disabled:opacity-60"
+                    >
+                      {actionBusy ? 'Saliendo...' : 'Confirmar salida'}
+                    </button>
+                  </div>
+                </>
+              )}
+
+              {confirmAction.type === 'leave-admin-transfer' && (
+                <>
+                  <div className="flex items-start gap-3">
+                    <div className="p-2 rounded-lg bg-[#FEF3C7] dark:bg-[#B45309]/25 text-[#B45309] dark:text-[#FDE047] shrink-0">
+                      <Crown className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <h3 className="font-display text-xl font-bold text-[var(--text-primary)]">
+                        Elige al nuevo Admin antes de salir
+                      </h3>
+                      <p className="text-xs text-[var(--text-secondary)] mt-1 leading-relaxed">
+                        Como eres el administrador y hay otros mánagers humanos en la liga, elige a
+                        quién transfieres el rol para salir en un solo paso.
+                      </p>
+                      <div className="mt-3">
+                        <span className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1">
+                          Nuevo Administrador
+                        </span>
+                        <CustomSelect
+                          ariaLabel="Seleccionar nuevo administrador"
+                          options={successorOptions}
+                          value={selectedSuccessorClubId}
+                          onChange={setSelectedSuccessorClubId}
+                        />
+                      </div>
+                      <p className="text-[11px] text-[var(--text-muted)] mt-2.5 leading-snug">
+                        {activeLeague.status === 'lobby'
+                          ? 'Tu club se eliminará del lobby de pretemporada.'
+                          : 'Tu club pasará a ser un Bot IA para mantener intactos los puntos y el calendario.'}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      disabled={actionBusy}
+                      onClick={() => setConfirmAction(null)}
+                      className="px-3.5 py-2 text-xs font-semibold rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="button"
+                      disabled={actionBusy || !selectedSuccessorClubId}
+                      onClick={handleConfirmExecute}
+                      className="px-4 py-2 text-xs font-semibold rounded-lg bg-[#DC2626] hover:bg-[#B91C1C] text-white cursor-pointer disabled:opacity-50"
+                    >
+                      {actionBusy ? 'Procesando...' : 'Transferir Admin y Salir'}
+                    </button>
+                  </div>
+                </>
+              )}
+
+              {confirmAction.type === 'delete-league' && (
+                <>
+                  <div className="flex items-start gap-3">
+                    <div className="p-2 rounded-lg bg-[#FEE2E2] dark:bg-[#7F1D1D]/40 text-[var(--danger-text)] shrink-0">
+                      <AlertTriangle className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <h3 className="font-display text-xl font-bold text-[var(--danger-text)]">
+                        Eliminar liga permanentemente
+                      </h3>
+                      <p className="text-xs text-[var(--text-secondary)] mt-1 leading-relaxed">
+                        {confirmAction.soleHuman ? (
+                          <>
+                            Al ser el último mánager humano en{' '}
+                            <strong className="text-[var(--text-primary)]">
+                              {activeLeague.name}
+                            </strong>
+                            , la liga, su código de invitación y todo su historial se eliminarán de
+                            forma definitiva.
+                          </>
+                        ) : (
+                          <>
+                            Esta acción borrará{' '}
+                            <strong className="text-[var(--text-primary)]">
+                              {activeLeague.name}
+                            </strong>
+                            , su código de invitación y todos los clubes para{' '}
+                            <strong className="text-[var(--text-primary)]">
+                              todos los participantes
+                            </strong>
+                            . No se puede deshacer.
+                          </>
+                        )}
+                      </p>
+
+                      {!confirmAction.soleHuman && (
+                        <div className="mt-3">
+                          <label
+                            htmlFor="confirm-delete-league-name"
+                            className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1"
+                          >
+                            Escribe <strong className="text-[var(--text-primary)]">{activeLeague.name}</strong>{' '}
+                            para confirmar:
+                          </label>
+                          <input
+                            id="confirm-delete-league-name"
+                            type="text"
+                            value={deleteConfirmText}
+                            onChange={(e) => setDeleteConfirmText(e.target.value)}
+                            placeholder={activeLeague.name}
+                            className="w-full px-3 py-2 text-xs bg-[var(--bg-elevated)] border border-[#EF4444]/40 rounded-lg text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-[#EF4444]/40"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      disabled={actionBusy}
+                      onClick={() => setConfirmAction(null)}
+                      className="px-3.5 py-2 text-xs font-semibold rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="button"
+                      disabled={actionBusy || !deleteNameMatches}
+                      onClick={handleConfirmExecute}
+                      className="px-4 py-2 text-xs font-semibold rounded-lg bg-[#DC2626] hover:bg-[#B91C1C] text-white cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                    >
+                      {actionBusy ? 'Eliminando...' : 'Eliminar definitivamente'}
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

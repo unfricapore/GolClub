@@ -26,6 +26,7 @@ import {
 import { getCountryInfo } from '../engine/nationalities';
 import { buildAutoLineup } from '../engine/generators';
 import { CountryFlag } from '../components/CountryFlag';
+import { CustomSelect } from '../components/CustomSelect';
 import { PlayerProgressionBadge } from '../components/PlayerProgressionBadge';
 import {
   getOvrBadgeClass,
@@ -706,21 +707,17 @@ export const SquadTab: React.FC<SquadTabProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <label htmlFor="formation-select" className="sr-only">
-                Formación táctica
-              </label>
-              <select
-                id="formation-select"
+              <CustomSelect
+                ariaLabel="Formación táctica"
+                compact
+                className="min-w-[125px]"
                 value={draftTactics.formation}
-                onChange={(e) => handleFormationChange(e.target.value as FormationId)}
-                className="px-3 py-1.5 text-sm font-semibold bg-[var(--bg-elevated)] border border-[var(--border-subtle)] rounded-lg text-[var(--text-primary)] cursor-pointer"
-              >
-                {(Object.keys(FORMATIONS) as FormationId[]).map((f) => (
-                  <option key={f} value={f}>
-                    {FORMATIONS[f].label}
-                  </option>
-                ))}
-              </select>
+                onChange={(val) => handleFormationChange(val as FormationId)}
+                options={(Object.keys(FORMATIONS) as FormationId[]).map((f) => ({
+                  value: f,
+                  label: FORMATIONS[f].label,
+                }))}
+              />
               <button
                 type="button"
                 onClick={handleAutoPick}

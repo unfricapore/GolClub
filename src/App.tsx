@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { useTheme } from './context/ThemeContext';
 import type {
+  ClubCrestConfig,
   FormationId,
   LeagueGameMode,
   LeagueState,
@@ -46,6 +47,7 @@ import {
   getArcadeRequiredReadyClubs,
   getArcadeRoundPhase,
   isArcadeLeague,
+  leaveLeague,
   placeBlindMarketBid,
   recordMinigameAttempt,
   rejectOrRemoveMember,
@@ -62,14 +64,18 @@ import {
   startLeagueSeason,
   toggleArcadeReady,
   togglePlayerForSale,
+  transferLeagueAdmin,
+  updateClubIdentity,
   updateClubTactics,
   upgradeClubStadium,
 } from './engine/leagueActions';
 import { auth, googleProvider } from './services/firebase';
 import {
+  cancelPendingCloudJoinRequest,
   cleanupPendingMemberDoc,
   commitCloudLeagueMutation,
   createCloudLeague,
+  deleteCloudLeague,
   fetchCloudLeagueIfChanged,
   loadDemoLeagues,
   lookupAndJoinCloudLeague,
@@ -85,7 +91,7 @@ import { StadiumTab } from './views/StadiumTab';
 import { SquadTab } from './views/SquadTab';
 import { TrainingTab } from './views/TrainingTab';
 import { MarketTab } from './views/MarketTab';
-import { LeagueModal } from './views/LeagueModal';
+import { LeagueModal, type LeagueModalMode } from './views/LeagueModal';
 import { MatchSimulatorModal } from './views/MatchSimulatorModal';
 import type { ArcadeReadyControlProps } from './views/MatchPreviewView';
 import { MinigameCanvasModal } from './minigames/MinigameCanvasModal';
@@ -112,6 +118,8 @@ interface SyncToast {
 interface MutateOptions {
   conflictMode?: MutationConflictMode;
   requireAdmin?: boolean;
+  allowMemberInPreseason?: boolean;
+  isSelfLeave?: boolean;
   actionKey?: string;
   actionName?: string;
 }
@@ -131,7 +139,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<TabId>('dashboard');
 
   const [showLeagueModal, setShowLeagueModal] = useState(false);
-  const [leagueModalInitialMode, setLeagueModalInitialMode] = useState<'manage' | 'create' | 'join'>('manage');
+  const [leagueModalInitialMode, setLeagueModalInitialMode] = useState<LeagueModalMode>('manage');
   const [activeMinigame, setActiveMinigame] = useState<MinigameType | null>(null);
   const [activeMatchId, setActiveMatchId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(Date.now());
@@ -377,6 +385,8 @@ export default function App() {
 
       const conflictMode: MutationConflictMode = options?.conflictMode ?? 'merge_retry';
       const requireAdmin = options?.requireAdmin ?? false;
+      const allowMemberInPreseason = options?.allowMemberInPreseason ?? false;
+      const isSelfLeave = options?.isSelfLeave ?? false;
       const actionKey = options?.actionKey;
       const actionName = options?.actionName ?? actionKey ?? 'mutate_league';
 
@@ -429,6 +439,8 @@ export default function App() {
           knownLocalClubs: currentLeague.clubs,
           conflictMode,
           requireAdmin,
+          allowMemberInPreseason,
+          isSelfLeave,
           actionName,
           updater,
         });
@@ -487,8 +499,10 @@ export default function App() {
     marketSize: number;
     initialBudget: number;
     clubName: string;
+    shortName: string;
     primaryColor: string;
     secondaryColor: string;
+    crest: ClubCrestConfig;
   }) => {
     if (!user) return;
     const created = createNewLeagueLobby({
@@ -531,11 +545,174 @@ export default function App() {
     setActiveLeagueId(fresh.id);
   };
 
+  const removeLeagueFromLocalState = useCallback(
+    (leagueId: string) => {
+      confirmedLeaguesRef.current.delete(leagueId);
+      setLeagues((prev) => {
+        const remaining = prev.filter((l) => l.id !== leagueId);
+        if (user?.isDemo) {
+          saveDemoLeagues(remaining);
+        }
+        setActiveLeagueId((curId) => (curId === leagueId ? remaining[0]?.id ?? '' : curId));
+        return remaining;
+      });
+    },
+    [user?.isDemo]
+  );
+
+  const handleUpdateClubIdentity = async (updates: {
+    clubName: string;
+    shortName: string;
+    primaryColor: string;
+    secondaryColor: string;
+    crest: ClubCrestConfig;
+  }): Promise<boolean> => {
+    const lg = activeLeagueRef.current;
+    if (!user || !lg) return false;
+    if (lg.status === 'active') {
+      showToast('error', 'Solo puedes personalizar tu club en pretemporada o entre temporadas.');
+      return false;
+    }
+    const ok = await mutateActiveLeague((cur) => updateClubIdentity(cur, user.uid, updates), {
+      conflictMode: 'merge_retry',
+      allowMemberInPreseason: true,
+      actionKey: 'update_club_identity',
+      actionName: 'update_club_identity',
+    });
+    if (ok) {
+      showToast('info', `Identidad de "${updates.clubName}" actualizada.`);
+    }
+    return ok;
+  };
+
+  const handleTransferAdmin = async (targetClubId: string): Promise<boolean> => {
+    const lg = activeLeagueRef.current;
+    if (!user || !lg) return false;
+    const targetClub = lg.clubs.find((c) => c.id === targetClubId);
+    const ok = await mutateActiveLeague((cur) => transferLeagueAdmin(cur, user.uid, targetClubId), {
+      conflictMode: 'strict_conflict',
+      requireAdmin: true,
+      actionKey: 'transfer_admin',
+      actionName: 'transfer_admin',
+    });
+    if (ok && targetClub) {
+      showToast(
+        'info',
+        `Administración transferida a ${targetClub.managerName} (${targetClub.clubName}).`
+      );
+    }
+    return ok;
+  };
+
+  const handleDeleteLeague = async (): Promise<boolean> => {
+    const lg = activeLeagueRef.current;
+    if (!user || !lg) return false;
+
+    if (user.isDemo) {
+      removeLeagueFromLocalState(lg.id);
+      showToast('info', `Liga "${lg.name}" eliminada.`);
+      return true;
+    }
+
+    if (lg.adminId !== user.uid) {
+      showToast('error', 'Solo el administrador de la liga puede eliminarla.');
+      return false;
+    }
+
+    if (busyActionRef.current) return false;
+    busyActionRef.current = 'delete_league';
+    setBusyAction('delete_league');
+    try {
+      const pendingUids = lg.clubs
+        .filter((c) => c.status === 'pending' && c.userId)
+        .map((c) => c.userId!);
+      const res = await deleteCloudLeague(lg.id, lg.inviteCode, pendingUids);
+      if (!res.ok) {
+        showToast('error', res.errorMessage ?? 'No se pudo eliminar la liga.');
+        return false;
+      }
+      removeLeagueFromLocalState(lg.id);
+      showToast('info', `Liga "${lg.name}" eliminada de forma permanente.`);
+      return true;
+    } finally {
+      busyActionRef.current = null;
+      setBusyAction(null);
+    }
+  };
+
+  const handleLeaveLeague = async (transferAdminToClubId?: string): Promise<boolean> => {
+    const lg = activeLeagueRef.current;
+    if (!user || !lg) return false;
+
+    const preview = leaveLeague(lg, user.uid, transferAdminToClubId);
+    if (!preview.changed) {
+      showToast('error', 'No se pudo completar la salida de la liga.');
+      return false;
+    }
+
+    // 0-human safeguard: permanently delete league when last human leaves
+    if (preview.shouldDeleteLeague) {
+      return handleDeleteLeague();
+    }
+
+    if (user.isDemo) {
+      removeLeagueFromLocalState(lg.id);
+      showToast('info', `Has salido de "${lg.name}".`);
+      return true;
+    }
+
+    // Pending request cancellation
+    if (preview.wasPending) {
+      if (busyActionRef.current) return false;
+      busyActionRef.current = 'leave_league';
+      setBusyAction('leave_league');
+      try {
+        const res = await cancelPendingCloudJoinRequest(lg.id, user.uid);
+        if (!res.ok) {
+          showToast('error', res.errorMessage ?? 'No se pudo cancelar tu solicitud.');
+          return false;
+        }
+        removeLeagueFromLocalState(lg.id);
+        showToast('info', `Solicitud cancelada en "${lg.name}".`);
+        return true;
+      } finally {
+        busyActionRef.current = null;
+        setBusyAction(null);
+      }
+    }
+
+    const isCurrentAdmin = lg.adminId === user.uid;
+    const ok = await mutateActiveLeague(
+      (cur) => leaveLeague(cur, user.uid, transferAdminToClubId).league,
+      {
+        conflictMode: isCurrentAdmin ? 'strict_conflict' : 'merge_retry',
+        requireAdmin: isCurrentAdmin,
+        isSelfLeave: !isCurrentAdmin,
+        actionKey: 'leave_league',
+        actionName: isCurrentAdmin ? 'admin_transfer_and_leave' : 'member_leave_league',
+      }
+    );
+    if (ok) {
+      removeLeagueFromLocalState(lg.id);
+      showToast(
+        'info',
+        preview.convertedToBot
+          ? `Has salido de "${lg.name}". Tu club pasó a ser controlado por un Bot IA.`
+          : `Has salido de "${lg.name}".`
+      );
+    }
+    return ok;
+  };
+
   const handleJoinByCode = async (
     code: string,
     clubName: string,
     primaryColor: string,
-    secondaryColor: string
+    secondaryColor: string,
+    options?: {
+      shortName?: string;
+      crest?: ClubCrestConfig;
+    }
   ): Promise<string> => {
     if (!user) return 'Inicia sesión primero.';
     if (user.isDemo) {
@@ -552,7 +729,8 @@ export default function App() {
         'Invitado',
         clubName,
         primaryColor,
-        secondaryColor
+        secondaryColor,
+        options
       );
       setLeagues((prev) => {
         const next = prev.map((l) => (l.id === updated.id ? updated : l));
@@ -564,8 +742,10 @@ export default function App() {
     try {
       const res = await lookupAndJoinCloudLeague(code, user, {
         clubName,
+        shortName: options?.shortName,
         primaryColor,
         secondaryColor,
+        crest: options?.crest,
       });
       return res.message;
     } catch (err) {
@@ -1105,7 +1285,10 @@ export default function App() {
               primaryColor={myClub.primaryColor}
               secondaryColor={myClub.secondaryColor}
               shortName={myClub.shortName}
-              size={34}
+              crest={myClub.crest}
+              crestShape={myClub.crestShape}
+              crestPattern={myClub.crestPattern}
+              size={38}
             />
             <div className="min-w-0">
               <div className="font-display text-xl font-bold leading-none text-[var(--text-primary)] truncate">
@@ -1266,7 +1449,14 @@ export default function App() {
             busyAction={busyAction}
             onNavigate={handleTabChange}
             onOpenMatch={handleOpenMatch}
-            onOpenLeagueAdmin={() => setShowLeagueModal(true)}
+            onOpenLeagueAdmin={() => {
+              setLeagueModalInitialMode('manage');
+              setShowLeagueModal(true);
+            }}
+            onCustomizeClub={() => {
+              setLeagueModalInitialMode('edit-club');
+              setShowLeagueModal(true);
+            }}
           />
         )}
 
@@ -1481,6 +1671,10 @@ export default function App() {
           onCreateLeague={(params) => void handleCreateLeague(params)}
           onChangeGameMode={handleChangeGameMode}
           onJoinByCode={handleJoinByCode}
+          onUpdateClubIdentity={handleUpdateClubIdentity}
+          onTransferAdmin={handleTransferAdmin}
+          onLeaveLeague={handleLeaveLeague}
+          onDeleteLeague={handleDeleteLeague}
           onApproveMember={(clubId) => {
             const pendingClub = activeLeague.clubs.find((c) => c.id === clubId);
             void (async () => {

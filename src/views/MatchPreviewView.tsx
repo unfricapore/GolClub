@@ -133,7 +133,10 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
             primaryColor={club.primaryColor}
             secondaryColor={club.secondaryColor}
             shortName={club.shortName}
-            size={28}
+            crest={club.crest}
+            crestShape={club.crestShape}
+            crestPattern={club.crestPattern}
+            size={30}
           />
           <div className="min-w-0">
             <div className="text-sm font-bold text-white truncate">{club.clubName}</div>

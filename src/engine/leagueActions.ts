@@ -1,6 +1,9 @@
 import type {
   ArcadeRoundPhase,
   Club,
+  ClubCrestConfig,
+  CrestPattern,
+  CrestShape,
   FeedEvent,
   FormationId,
   LeagueGameMode,
@@ -32,8 +35,12 @@ import {
   getClubAvailableBidBudget,
   getEffectiveOvr,
   getTierFromOvr,
+  isClubCrestConfigEqual,
   MINIGAME_META,
+  normalizeClubShortName,
   recordPlayerProgression,
+  resolveClubCrestConfig,
+  sanitizeClubCrestConfig,
   sortStandings,
   SPONSOR_CATALOG,
   STAT_SHORT_LABELS,
@@ -172,8 +179,12 @@ export function createNewLeagueLobby(params: {
   adminId: string;
   managerName: string;
   clubName: string;
+  shortName?: string;
   primaryColor: string;
   secondaryColor: string;
+  crest?: Partial<ClubCrestConfig>;
+  crestShape?: CrestShape;
+  crestPattern?: CrestPattern;
 }): LeagueState {
   const gameMode: LeagueGameMode = params.gameMode === 'arcade' ? 'arcade' : 'classic';
   const maxTeams = Math.max(10, Math.min(20, Math.round(params.maxTeams)));
@@ -187,10 +198,8 @@ export function createNewLeagueLobby(params: {
   const clubId = `club_${params.adminId}_${Date.now().toString(36)}`;
   const squad = generateInitialSquad(clubId, leagueId);
   const lineup = buildAutoLineup(squad, '4-4-2');
-  const shortName = params.clubName
-    .replace(/[^a-zA-Z0-9]/g, '')
-    .slice(0, 3)
-    .toUpperCase() || 'CLB';
+  const shortName = normalizeClubShortName(params.shortName || params.clubName, 'CLB');
+  const crest = sanitizeClubCrestConfig(params.crest, params.crestShape, params.crestPattern);
 
   const adminClub: Club = {
     id: clubId,
@@ -202,6 +211,9 @@ export function createNewLeagueLobby(params: {
     shortName,
     primaryColor: params.primaryColor,
     secondaryColor: params.secondaryColor,
+    crest,
+    crestShape: crest.shape,
+    crestPattern: crest.pattern,
     budget: initialBudget,
     stadiumLevel: 1,
     ticketPrice: 'normal',
@@ -230,8 +242,8 @@ export function createNewLeagueLobby(params: {
       params.matchHours && params.matchHours.length >= params.matchesPerDay
         ? params.matchHours.slice(0, params.matchesPerDay)
         : params.matchesPerDay === 2
-        ? ['13:00', '20:00']
-        : ['20:00'],
+          ? ['13:00', '20:00']
+          : ['20:00'],
     marketSize,
     initialBudget,
     stateVersion: 1,
@@ -249,8 +261,7 @@ export function createNewLeagueLobby(params: {
     feed: [
       makeFeed(
         'league',
-        `${params.managerName} creó la liga "${params.leagueName.trim()}" (${
-          gameMode === 'arcade' ? 'Modo Arcade · Ready-Check' : 'Modo Clásico'
+        `${params.managerName} creó la liga "${params.leagueName.trim()}" (${gameMode === 'arcade' ? 'Modo Arcade · Ready-Check' : 'Modo Clásico'
         }, presupuesto inicial ${formatExactMoney(initialBudget)}). Código: ${inviteCode}.`
       ),
     ],
@@ -264,16 +275,20 @@ export function requestJoinLeague(
   managerName: string,
   clubName: string,
   primaryColor: string,
-  secondaryColor: string
+  secondaryColor: string,
+  options?: {
+    shortName?: string;
+    crest?: Partial<ClubCrestConfig>;
+    crestShape?: CrestShape;
+    crestPattern?: CrestPattern;
+  }
 ): LeagueState {
   if (league.status === 'active') return league;
   if (league.clubs.some((c) => c.userId === userId)) return league;
 
   const clubId = `club_${userId}_${Date.now().toString(36)}`;
-  const shortName = clubName
-    .replace(/[^a-zA-Z0-9]/g, '')
-    .slice(0, 3)
-    .toUpperCase() || 'MFC';
+  const shortName = normalizeClubShortName(options?.shortName || clubName, 'MFC');
+  const crest = sanitizeClubCrestConfig(options?.crest, options?.crestShape, options?.crestPattern);
 
   const pendingClub: Club = {
     id: clubId,
@@ -285,6 +300,9 @@ export function requestJoinLeague(
     shortName,
     primaryColor,
     secondaryColor,
+    crest,
+    crestShape: crest.shape,
+    crestPattern: crest.pattern,
     budget: league.initialBudget ?? DEFAULT_INITIAL_BUDGET,
     stadiumLevel: 1,
     ticketPrice: 'normal',
@@ -319,10 +337,10 @@ export function approvePendingMember(league: LeagueState, clubId: string): Leagu
   let clubs = league.clubs.map((c) =>
     c.id === clubId
       ? {
-          ...c,
-          status: 'approved' as const,
-          tactics: { ...c.tactics, starterIds: lineup.starterIds, benchIds: lineup.benchIds },
-        }
+        ...c,
+        status: 'approved' as const,
+        tactics: { ...c.tactics, starterIds: lineup.starterIds, benchIds: lineup.benchIds },
+      }
       : c
   );
   let players = [...league.players, ...squad];
@@ -352,14 +370,314 @@ export function rejectOrRemoveMember(league: LeagueState, clubId: string): Leagu
   const target = league.clubs.find((c) => c.id === clubId);
   if (!target || target.userId === league.adminId) return league;
 
+  // If season is active and club is approved, convert to Bot IA instead of breaking the schedule
+  if (league.status === 'active' && target.status === 'approved' && !target.isBot) {
+    return {
+      ...league,
+      clubs: league.clubs.map((c) =>
+        c.id === clubId
+          ? {
+            ...c,
+            isBot: true,
+            userId: null,
+            managerName: 'IA Bot',
+          }
+          : c
+      ),
+      arcadeReadyClubIds: (league.arcadeReadyClubIds ?? []).filter((id) => id !== clubId),
+      transferOffers: league.transferOffers.map((o) =>
+        o.status === 'pending' && (o.fromClubId === clubId || o.toClubId === clubId)
+          ? { ...o, status: 'rejected' as const }
+          : o
+      ),
+      feed: [
+        makeFeed(
+          'league',
+          `${target.managerName} dejó de dirigir a ${target.clubName}. El club pasa a ser controlado por un Bot IA.`
+        ),
+        ...league.feed,
+      ].slice(0, 40),
+    };
+  }
+
   return {
     ...league,
     clubs: league.clubs.filter((c) => c.id !== clubId),
     players: league.players.filter((p) => p.ownerClubId !== clubId),
+    arcadeReadyClubIds: (league.arcadeReadyClubIds ?? []).filter((id) => id !== clubId),
+    marketBids: league.marketBids.filter((b) => b.clubId !== clubId),
+    transferOffers: league.transferOffers.filter(
+      (o) => o.fromClubId !== clubId && o.toClubId !== clubId
+    ),
     feed: [
       makeFeed('league', `${target.clubName} salió de la liga.`),
       ...league.feed,
     ].slice(0, 40),
+  };
+}
+
+/**
+ * Counts active approved real human managers (excludes AI Bots and demo simulated friends).
+ */
+export function countHumanManagers(league: LeagueState): number {
+  return league.clubs.filter(
+    (c) => c.status === 'approved' && !c.isBot && !c.isSimulatedFriend && Boolean(c.userId)
+  ).length;
+}
+
+/**
+ * Lists approved real human clubs other than the specified userId (eligible Admin successors).
+ */
+export function getOtherHumanClubs(league: LeagueState, excludeUserId: string): Club[] {
+  return league.clubs.filter(
+    (c) =>
+      c.status === 'approved' &&
+      !c.isBot &&
+      !c.isSimulatedFriend &&
+      Boolean(c.userId) &&
+      c.userId !== excludeUserId
+  );
+}
+
+const HEX_COLOR_REGEX = /^#[0-9a-fA-F]{6}$/;
+
+/**
+ * Allows any human manager to customize their own club identity ONLY during
+ * preseason ('lobby') or between seasons ('offseason'). Strictly blocked in 'active'.
+ */
+export function updateClubIdentity(
+  league: LeagueState,
+  userId: string,
+  updates: {
+    clubName: string;
+    shortName?: string;
+    primaryColor: string;
+    secondaryColor: string;
+    crest?: Partial<ClubCrestConfig>;
+    crestShape?: CrestShape;
+    crestPattern?: CrestPattern;
+  }
+): LeagueState {
+  if (league.status !== 'lobby' && league.status !== 'offseason') return league;
+
+  const target = league.clubs.find((c) => c.userId === userId && !c.isBot);
+  if (!target) return league;
+
+  const cleanedName = updates.clubName.trim().slice(0, 32);
+  if (cleanedName.length < 2) return league;
+
+  const currentCrest = resolveClubCrestConfig(target);
+  const nextShort = normalizeClubShortName(updates.shortName || cleanedName, target.shortName);
+  const nextPrimary = HEX_COLOR_REGEX.test(updates.primaryColor)
+    ? updates.primaryColor
+    : target.primaryColor;
+  const nextSecondary = HEX_COLOR_REGEX.test(updates.secondaryColor)
+    ? updates.secondaryColor
+    : target.secondaryColor;
+  const nextCrest = sanitizeClubCrestConfig(
+    updates.crest ? { ...currentCrest, ...updates.crest } : currentCrest,
+    updates.crestShape ?? currentCrest.shape,
+    updates.crestPattern ?? currentCrest.pattern
+  );
+
+  const unchanged =
+    target.clubName === cleanedName &&
+    target.shortName === nextShort &&
+    target.primaryColor === nextPrimary &&
+    target.secondaryColor === nextSecondary &&
+  isClubCrestConfigEqual(currentCrest, nextCrest);
+  if (unchanged) return league;
+
+  const renamed = target.clubName !== cleanedName;
+  const feedMsg = renamed
+    ? `${target.managerName} renombró ${target.clubName} a ${cleanedName} (${nextShort}) y actualizó su escudo.`
+    : `${target.managerName} actualizó el escudo e identidad visual de ${cleanedName} (${nextShort}).`;
+
+  return {
+    ...league,
+    clubs: league.clubs.map((c) =>
+      c.id === target.id
+        ? {
+          ...c,
+          clubName: cleanedName,
+          shortName: nextShort,
+          primaryColor: nextPrimary,
+          secondaryColor: nextSecondary,
+          crest: nextCrest,
+          crestShape: nextCrest.shape,
+          crestPattern: nextCrest.pattern,
+        }
+        : c
+    ),
+    feed: [makeFeed('league', feedMsg), ...league.feed].slice(0, 40),
+  };
+}
+
+/**
+ * Atomically transfers the League Admin role from the current admin to another approved human club.
+ */
+export function transferLeagueAdmin(
+  league: LeagueState,
+  actorUserId: string,
+  targetClubId: string
+): LeagueState {
+  if (league.adminId !== actorUserId) return league;
+  const target = league.clubs.find(
+    (c) =>
+      c.id === targetClubId &&
+      c.status === 'approved' &&
+      !c.isBot &&
+      !c.isSimulatedFriend &&
+      Boolean(c.userId) &&
+      c.userId !== actorUserId
+  );
+  if (!target || !target.userId) return league;
+
+  const actorClub = league.clubs.find((c) => c.userId === actorUserId);
+  return {
+    ...league,
+    adminId: target.userId,
+    feed: [
+      makeFeed(
+        'league',
+        `${actorClub?.managerName ?? 'El administrador'} transfirió la administración de la liga a ${target.managerName} (${target.clubName}).`
+      ),
+      ...league.feed,
+    ].slice(0, 40),
+  };
+}
+
+export interface LeaveLeagueResult {
+  league: LeagueState;
+  changed: boolean;
+  shouldDeleteLeague: boolean;
+  wasPending: boolean;
+  convertedToBot: boolean;
+  newAdminId: string | null;
+}
+
+/**
+ * Safely removes a user from a league:
+ * - Pending request: removes pending club entry.
+ * - Lobby (pre-season): removes club & its players completely.
+ * - Active / Offseason: converts club into an AI Bot (preserving squad, points, standings & calendar).
+ * - Admin with other human managers: requires `transferAdminToClubId` to hand over Admin atomically first.
+ * - Zero-human safeguard: flags `shouldDeleteLeague: true` if 0 real human managers remain.
+ */
+export function leaveLeague(
+  league: LeagueState,
+  userId: string,
+  transferAdminToClubId?: string
+): LeaveLeagueResult {
+  const userClub = league.clubs.find((c) => c.userId === userId && !c.isBot);
+  if (!userClub) {
+    return {
+      league,
+      changed: false,
+      shouldDeleteLeague: false,
+      wasPending: false,
+      convertedToBot: false,
+      newAdminId: null,
+    };
+  }
+
+  // Case 1: User only had a pending join request
+  if (userClub.status === 'pending') {
+    return {
+      league: {
+        ...league,
+        clubs: league.clubs.filter((c) => c.id !== userClub.id),
+      },
+      changed: true,
+      shouldDeleteLeague: false,
+      wasPending: true,
+      convertedToBot: false,
+      newAdminId: null,
+    };
+  }
+
+  // Case 2: Approved human member
+  const otherHumans = getOtherHumanClubs(league, userId);
+  let workingLeague = league;
+  let newAdminId: string | null = null;
+
+  if (league.adminId === userId && otherHumans.length > 0) {
+    const successor = otherHumans.find((c) => c.id === transferAdminToClubId);
+    if (!successor || !successor.userId) {
+      // Admin MUST pick a human successor when other human managers exist
+      return {
+        league,
+        changed: false,
+        shouldDeleteLeague: false,
+        wasPending: false,
+        convertedToBot: false,
+        newAdminId: null,
+      };
+    }
+    workingLeague = transferLeagueAdmin(workingLeague, userId, successor.id);
+    newAdminId = successor.userId;
+  }
+
+  const shouldDeleteLeague = otherHumans.length === 0;
+  let convertedToBot = false;
+
+  if (workingLeague.status === 'lobby') {
+    workingLeague = {
+      ...workingLeague,
+      clubs: workingLeague.clubs.filter((c) => c.id !== userClub.id),
+      players: workingLeague.players.filter((p) => p.ownerClubId !== userClub.id),
+      arcadeReadyClubIds: (workingLeague.arcadeReadyClubIds ?? []).filter(
+        (id) => id !== userClub.id
+      ),
+      marketBids: workingLeague.marketBids.filter((b) => b.clubId !== userClub.id),
+      transferOffers: workingLeague.transferOffers.filter(
+        (o) => o.fromClubId !== userClub.id && o.toClubId !== userClub.id
+      ),
+      feed: [
+        makeFeed('league', `${userClub.managerName} (${userClub.clubName}) salió de la liga.`),
+        ...workingLeague.feed,
+      ].slice(0, 40),
+    };
+  } else {
+    // Active season or offseason: convert club to AI Bot to keep calendar & standings intact
+    convertedToBot = true;
+    workingLeague = {
+      ...workingLeague,
+      clubs: workingLeague.clubs.map((c) =>
+        c.id === userClub.id
+          ? {
+            ...c,
+            isBot: true,
+            userId: null,
+            managerName: 'IA Bot',
+          }
+          : c
+      ),
+      arcadeReadyClubIds: (workingLeague.arcadeReadyClubIds ?? []).filter(
+        (id) => id !== userClub.id
+      ),
+      transferOffers: workingLeague.transferOffers.map((o) =>
+        o.status === 'pending' && (o.fromClubId === userClub.id || o.toClubId === userClub.id)
+          ? { ...o, status: 'rejected' as const }
+          : o
+      ),
+      feed: [
+        makeFeed(
+          'league',
+          `${userClub.managerName} abandonó la liga. ${userClub.clubName} pasa a ser gestionado por un Bot IA para conservar el calendario.`
+        ),
+        ...workingLeague.feed,
+      ].slice(0, 40),
+    };
+  }
+
+  return {
+    league: workingLeague,
+    changed: true,
+    shouldDeleteLeague: shouldDeleteLeague || countHumanManagers(workingLeague) === 0,
+    wasPending: false,
+    convertedToBot,
+    newAdminId,
   };
 }
 
@@ -463,9 +781,9 @@ export function updateClubTactics(
     clubs: league.clubs.map((c) =>
       c.id === clubId
         ? {
-            ...c,
-            tactics: { formation, mentality, starterIds, benchIds },
-          }
+          ...c,
+          tactics: { formation, mentality, starterIds, benchIds },
+        }
         : c
     ),
   };
@@ -874,9 +1192,9 @@ export function resolveDailyMarketAndRotate(league: LeagueState): LeagueState {
         const refreshedLineup = club.isBot
           ? buildAutoLineup(clubSquad, club.tactics.formation)
           : {
-              starterIds: club.tactics.starterIds,
-              benchIds: [...club.tactics.benchIds, player.id],
-            };
+            starterIds: club.tactics.starterIds,
+            benchIds: [...club.tactics.benchIds, player.id],
+          };
 
         const updatedClub: Club = {
           ...club,
@@ -893,19 +1211,19 @@ export function resolveDailyMarketAndRotate(league: LeagueState): LeagueState {
         const bidBreakdown: TransferBidSummary[] | undefined =
           sortedBids.length >= 2
             ? sortedBids.map((b) => {
-                const bidderClub = clubs.find((c) => c.id === b.clubId);
-                return {
-                  clubId: b.clubId,
-                  clubName: bidderClub?.clubName ?? 'Club',
-                  ...(bidderClub && !bidderClub.isBot
-                    ? { managerName: bidderClub.managerName }
-                    : {}),
-                  ...(bidderClub?.isBot ? { isBot: true } : {}),
-                  amount: Math.round(b.amount),
-                  won: b.id === bid.id,
-                  ...(failedFundsBidIds.has(b.id) ? { insufficientFunds: true } : {}),
-                };
-              })
+              const bidderClub = clubs.find((c) => c.id === b.clubId);
+              return {
+                clubId: b.clubId,
+                clubName: bidderClub?.clubName ?? 'Club',
+                ...(bidderClub && !bidderClub.isBot
+                  ? { managerName: bidderClub.managerName }
+                  : {}),
+                ...(bidderClub?.isBot ? { isBot: true } : {}),
+                amount: Math.round(b.amount),
+                won: b.id === bid.id,
+                ...(failedFundsBidIds.has(b.id) ? { insufficientFunds: true } : {}),
+              };
+            })
             : undefined;
 
         newTransfers.push(
@@ -925,8 +1243,7 @@ export function resolveDailyMarketAndRotate(league: LeagueState): LeagueState {
         newFeeds.push(
           makeFeed(
             'transfer',
-            `${club.isBot ? club.clubName : `${club.managerName} (${club.clubName})`} fichó a ${player.name} (${player.position} · ${player.ovr} OVR) por ${formatExactMoney(bid.amount)}${
-              rivalCount > 0 ? ` (ganó subasta de ${sortedBids.length} pujas)` : ''
+            `${club.isBot ? club.clubName : `${club.managerName} (${club.clubName})`} fichó a ${player.name} (${player.position} · ${player.ovr} OVR) por ${formatExactMoney(bid.amount)}${rivalCount > 0 ? ` (ganó subasta de ${sortedBids.length} pujas)` : ''
             }.`,
             `_${player.id}`
           )
@@ -1086,14 +1403,14 @@ export function respondCpuOffer(
     clubs: league.clubs.map((c) =>
       c.id === clubId
         ? {
-            ...c,
-            budget: c.budget + salePrice,
-            tactics: {
-              ...c.tactics,
-              starterIds: autoLineup.starterIds,
-              benchIds: autoLineup.benchIds,
-            },
-          }
+          ...c,
+          budget: c.budget + salePrice,
+          tactics: {
+            ...c.tactics,
+            starterIds: autoLineup.starterIds,
+            benchIds: autoLineup.benchIds,
+          },
+        }
         : c
     ),
     players: league.players.filter((p) => p.id !== playerId),
@@ -1545,20 +1862,20 @@ export function completeCurrentRound(league: LeagueState): LeagueState {
 
     const champions = champion
       ? [
-          {
-            season: league.currentSeason,
-            clubId: champion.id,
-            clubName: champion.clubName,
-            shortName: champion.shortName,
-            primaryColor: champion.primaryColor,
-            secondaryColor: champion.secondaryColor,
-            managerName: champion.managerName,
-            points: champion.standing.points,
-            topScorerName: pichichi?.playerName,
-            topScorerGoals: pichichi?.goals,
-          },
-          ...league.champions,
-        ]
+        {
+          season: league.currentSeason,
+          clubId: champion.id,
+          clubName: champion.clubName,
+          shortName: champion.shortName,
+          primaryColor: champion.primaryColor,
+          secondaryColor: champion.secondaryColor,
+          managerName: champion.managerName,
+          points: champion.standing.points,
+          topScorerName: pichichi?.playerName,
+          topScorerGoals: pichichi?.goals,
+        },
+        ...league.champions,
+      ]
       : league.champions;
 
     newFeeds.unshift(

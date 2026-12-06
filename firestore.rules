@@ -104,6 +104,23 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidCrestConfig(crest) {
+      return crest is map
+        && crest.keys().hasOnly([
+          'shape', 'pattern', 'accentColor', 'stars', 'crown',
+          'frame', 'doubleBorder', 'textBanner', 'emblem'
+        ])
+        && (!('shape' in crest) || (crest.shape is string && crest.shape.size() >= 2 && crest.shape.size() <= 24))
+        && (!('pattern' in crest) || (crest.pattern is string && crest.pattern.size() >= 2 && crest.pattern.size() <= 24))
+        && (!('accentColor' in crest) || (crest.accentColor is string && crest.accentColor in ['gold', 'silver', 'black', 'bronze', 'secondary']))
+        && (!('stars' in crest) || (crest.stars is int && crest.stars >= 0 && crest.stars <= 5))
+        && (!('crown' in crest) || (crest.crown is string && crest.crown in ['none', 'royal', 'mural', 'modern']))
+        && (!('frame' in crest) || (crest.frame is string && crest.frame in ['none', 'laurel', 'wings']))
+        && (!('doubleBorder' in crest) || crest.doubleBorder is bool)
+        && (!('textBanner' in crest) || (crest.textBanner is string && crest.textBanner in ['horizontal', 'ribbon', 'diagonal', 'capsule', 'top_chief', 'none']))
+        && (!('emblem' in crest) || (crest.emblem is string && crest.emblem in ['none', 'ball', 'tower', 'bolt', 'lion', 'eagle', 'anchor', 'flame', 'sun']));
+    }
+
     function isValidLeagueMember(data, leagueId, clubId) {
       return data.keys().hasAll([
           'id', 'leagueId', 'isBot', 'status', 'clubName',
@@ -111,9 +128,9 @@ service cloud.firestore {
           'ticketPrice', 'fanHappiness', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'id', 'leagueId', 'userId', 'isBot', 'status', 'clubName',
-          'primaryColor', 'secondaryColor', 'budget', 'stadiumLevel',
-          'ticketPrice', 'fanHappiness', 'updatedAt'
+          'id', 'leagueId', 'userId', 'isBot', 'status', 'clubName', 'shortName',
+          'primaryColor', 'secondaryColor', 'crest', 'crestShape', 'crestPattern',
+          'budget', 'stadiumLevel', 'ticketPrice', 'fanHappiness', 'updatedAt'
         ])
         && data.id is string && data.id == clubId && isValidId(data.id)
         && data.leagueId is string && data.leagueId == leagueId && isValidId(data.leagueId)
@@ -121,8 +138,12 @@ service cloud.firestore {
         && data.isBot is bool
         && data.status is string && data.status in ['pending', 'approved']
         && data.clubName is string && data.clubName.size() >= 2 && data.clubName.size() <= 40
+        && (!('shortName' in data) || (data.shortName is string && data.shortName.size() >= 2 && data.shortName.size() <= 3))
         && data.primaryColor is string && data.primaryColor.size() >= 4 && data.primaryColor.size() <= 16
         && data.secondaryColor is string && data.secondaryColor.size() >= 4 && data.secondaryColor.size() <= 16
+        && (!('crest' in data) || isValidCrestConfig(data.crest))
+        && (!('crestShape' in data) || (data.crestShape is string && data.crestShape.size() >= 2 && data.crestShape.size() <= 24))
+        && (!('crestPattern' in data) || (data.crestPattern is string && data.crestPattern.size() >= 2 && data.crestPattern.size() <= 24))
         && data.budget is number && data.budget >= -50000000 && data.budget <= 1000000000
         && data.stadiumLevel is int && data.stadiumLevel >= 1 && data.stadiumLevel <= 10
         && data.ticketPrice is string && data.ticketPrice in ['low', 'normal', 'high', 'abusive']
@@ -213,8 +234,7 @@ service cloud.firestore {
         && (existing().adminId == request.auth.uid || isPlatformAdmin())
         && incoming().code == existing().code
         && incoming().leagueId == existing().leagueId
-        && incoming().adminId == existing().adminId
-        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'leagueName']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'leagueName', 'adminId']);
       allow delete: if isVerifiedUser()
         && isValidInviteCode(code)
         && (existing().adminId == request.auth.uid || isPlatformAdmin());
@@ -255,33 +275,61 @@ service cloud.firestore {
         && isValidId(leagueId)
         && isValidLeague(incoming(), leagueId)
         && incoming().id == existing().id
-        && incoming().adminId == existing().adminId
         && incoming().inviteCode == existing().inviteCode
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Action 1: Admin manages league status, rounds, members, and state snapshot
+          // Action 1: Admin manages league status, rounds, members, admin transfer, and state snapshot
           (
             isLeagueAdminDoc(existing())
+            && (incoming().adminId == existing().adminId || incoming().adminId in incoming().memberUids)
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'name', 'status', 'maxTeams', 'matchesPerDay', 'marketSize',
+              'name', 'adminId', 'status', 'maxTeams', 'matchesPerDay', 'marketSize',
               'currentSeason', 'totalRounds', 'currentRound', 'memberUids',
               'pendingUids', 'stateSnapshot', 'updatedAt'
             ])
           )
           // Action 2: Approved member syncs live league gameplay snapshot (tactics, bids, training, matches)
           || (
-            request.auth.uid in existing().memberUids
+            incoming().adminId == existing().adminId
+            && request.auth.uid in existing().memberUids
             && existing().status == 'active'
             && incoming().diff(existing()).affectedKeys().hasOnly(['stateSnapshot', 'currentRound', 'updatedAt'])
           )
           // Action 3: Outsider requests to join while league is in lobby or offseason
           || (
-            existing().status in ['lobby', 'offseason']
+            incoming().adminId == existing().adminId
+            && existing().status in ['lobby', 'offseason']
             && !(request.auth.uid in existing().memberUids)
             && !(request.auth.uid in existing().pendingUids)
             && request.auth.uid in incoming().pendingUids
             && incoming().pendingUids.size() == existing().pendingUids.size() + 1
+            && incoming().diff(existing()).affectedKeys().hasOnly(['pendingUids', 'updatedAt'])
+          )
+          // Action 4: Approved member customizes own club identity during lobby or offseason
+          || (
+            incoming().adminId == existing().adminId
+            && request.auth.uid in existing().memberUids
+            && existing().status in ['lobby', 'offseason']
+            && incoming().diff(existing()).affectedKeys().hasOnly(['stateSnapshot', 'updatedAt'])
+          )
+          // Action 5a: Non-admin approved member safely leaves the league (removes self from memberUids & updates snapshot)
+          || (
+            incoming().adminId == existing().adminId
+            && existing().adminId != request.auth.uid
+            && request.auth.uid in existing().memberUids
+            && !(request.auth.uid in incoming().memberUids)
+            && incoming().memberUids.size() == existing().memberUids.size() - 1
+            && incoming().memberUids.hasOnly(existing().memberUids)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'stateSnapshot', 'updatedAt'])
+          )
+          // Action 5b: Pending user cancels their own join request
+          || (
+            incoming().adminId == existing().adminId
+            && request.auth.uid in existing().pendingUids
+            && !(request.auth.uid in incoming().pendingUids)
+            && incoming().pendingUids.size() == existing().pendingUids.size() - 1
+            && incoming().pendingUids.hasOnly(existing().pendingUids)
             && incoming().diff(existing()).affectedKeys().hasOnly(['pendingUids', 'updatedAt'])
           )
         );
@@ -307,7 +355,10 @@ service cloud.firestore {
         }
 
         allow get: if isSignedIn() && isValidId(leagueId) && isValidId(clubId) && isMemberOfParent();
-        allow list: if isSignedIn() && existing().leagueId == leagueId && existing().userId == request.auth.uid;
+        allow list: if isSignedIn() && (
+          isAdminOfParent()
+          || (existing().leagueId == leagueId && existing().userId == request.auth.uid)
+        );
 
         allow create: if isVerifiedUser()
           && isValidId(leagueId) && isValidId(clubId)
@@ -327,21 +378,27 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && (
             (isAdminOfParent() && incoming().diff(existing()).affectedKeys().hasOnly([
-              'userId', 'isBot', 'status', 'clubName', 'primaryColor', 'secondaryColor',
-              'budget', 'stadiumLevel', 'ticketPrice', 'fanHappiness', 'updatedAt'
+              'userId', 'isBot', 'status', 'clubName', 'shortName', 'primaryColor', 'secondaryColor',
+              'crest', 'crestShape', 'crestPattern', 'budget', 'stadiumLevel', 'ticketPrice', 'fanHappiness', 'updatedAt'
             ]))
             || (
               isMemberOfParent()
               && !existing().isBot
               && existing().userId == request.auth.uid
               && incoming().diff(existing()).affectedKeys().hasOnly([
-                'clubName', 'primaryColor', 'secondaryColor', 'budget',
-                'stadiumLevel', 'ticketPrice', 'fanHappiness', 'updatedAt'
+                'clubName', 'shortName', 'primaryColor', 'secondaryColor', 'crest', 'crestShape', 'crestPattern',
+                'budget', 'stadiumLevel', 'ticketPrice', 'fanHappiness', 'updatedAt'
               ])
             )
           );
 
-        allow delete: if isVerifiedUser() && isValidId(leagueId) && isValidId(clubId) && isAdminOfParent();
+        allow delete: if isVerifiedUser()
+          && isValidId(leagueId)
+          && isValidId(clubId)
+          && (
+            isAdminOfParent()
+            || (!existing().isBot && existing().userId == request.auth.uid && existing().status == 'pending')
+          );
       }
 
       // Subcollection: Daily Minigame Scores
