@@ -3,6 +3,7 @@ import { Check, Copy, Play, Plus, RotateCcw, Trash2, UserPlus, X } from 'lucide-
 import type { LeagueState, UserProfile } from '../types/game';
 import { DEFAULT_INITIAL_BUDGET, formatExactMoney, INITIAL_BUDGET_PRESETS } from '../engine/calculations';
 import { ClubCrest } from '../components/ClubCrest';
+import { BrandLogo } from '../components/BrandLogo';
 
 interface LeagueModalProps {
   user: UserProfile;
@@ -140,14 +141,17 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
       aria-label="Gestión de Ligas Privadas"
     >
       <div className="w-full max-w-2xl max-h-[90vh] bg-[var(--bg-card)] border border-[var(--border-strong)] rounded-xl overflow-hidden shadow-2xl flex flex-col">
-        <div className="shrink-0 px-5 py-4 border-b border-[var(--border-inner)] flex items-center justify-between">
-          <div>
-            <h2 className="font-display text-2xl font-bold text-[var(--text-primary)]">
-              Ligas Privadas y Lobby
-            </h2>
-            <p className="text-xs text-[var(--text-secondary)]">
-              Crea tu liga entre amigos (10-20 equipos), aprueba solicitudes y lanza temporadas
-            </p>
+        <div className="shrink-0 px-5 py-4 border-b border-[var(--border-inner)] flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <BrandLogo variant="mark" size={32} />
+            <div className="min-w-0">
+              <h2 className="font-display text-2xl font-bold text-[var(--text-primary)] leading-tight">
+                Ligas Privadas y Lobby
+              </h2>
+              <p className="text-xs text-[var(--text-secondary)]">
+                Crea tu liga entre amigos (10-20 equipos), aprueba solicitudes y lanza temporadas
+              </p>
+            </div>
           </div>
           <button
             type="button"

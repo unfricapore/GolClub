@@ -79,6 +79,8 @@ import { LeagueModal } from './views/LeagueModal';
 import { MatchSimulatorModal } from './views/MatchSimulatorModal';
 import { MinigameCanvasModal } from './minigames/MinigameCanvasModal';
 import { ClubCrest } from './components/ClubCrest';
+import { BrandLogo } from './components/BrandLogo';
+import { StadiumBackground } from './components/StadiumBackground';
 
 const TABS: { id: TabId; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { id: 'dashboard', label: 'Inicio', icon: Home },
@@ -657,8 +659,9 @@ export default function App() {
   // Loading state while auth initializes
   if (!authReady && !user) {
     return (
-      <div className="min-h-screen bg-[#0D1A14] flex items-center justify-center text-[#9BB0A4] text-sm">
-        Cargando GolClub...
+      <div className="min-h-screen bg-[#0B140F] flex flex-col items-center justify-center gap-3 text-[#9AB3A3] text-sm">
+        <BrandLogo variant="mark" size={56} forceDark className="animate-pulse" />
+        <span>Cargando GolClub...</span>
       </div>
     );
   }
@@ -678,8 +681,9 @@ export default function App() {
   // Waiting for first cloud snapshot after Google sign-in
   if (!user.isDemo && !cloudLeaguesLoaded && leagues.length === 0) {
     return (
-      <div className="min-h-screen bg-[#0D1A14] flex items-center justify-center text-[#9BB0A4] text-sm">
-        Cargando tus ligas desde Firestore...
+      <div className="min-h-screen bg-[#0B140F] flex flex-col items-center justify-center gap-3 text-[#9AB3A3] text-sm">
+        <BrandLogo variant="mark" size={56} forceDark className="animate-pulse" />
+        <span>Cargando tus ligas desde Firestore...</span>
       </div>
     );
   }
@@ -687,28 +691,40 @@ export default function App() {
   // Signed-in Google user with no approved leagues yet (zero automatic writes!)
   if (!activeLeague || !myClub) {
     return (
-      <div className="min-h-screen bg-[var(--bg-app)] text-[var(--text-primary)] flex flex-col">
-        <header className="sticky top-0 z-30 bg-[var(--bg-card)] border-b border-[var(--border-subtle)]">
+      <div className="relative min-h-screen bg-[var(--bg-app)] text-[var(--text-primary)] flex flex-col overflow-x-hidden">
+        <StadiumBackground variant="app" />
+        <header className="sticky top-0 z-30 bg-[var(--bg-card)]/95 backdrop-blur-md border-b border-[var(--border-subtle)]">
           <div className="max-w-4xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between">
-            <span className="font-display text-2xl font-extrabold tracking-wide text-[var(--text-primary)]">
-              GolClub
-            </span>
-            <button
-              type="button"
-              onClick={() => void handleSignOut()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
-            >
-              <LogOut className="w-4 h-4" />
-              Salir
-            </button>
+            <BrandLogo variant="lockup" />
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={toggleTheme}
+                aria-label={isDark ? 'Cambiar a modo claro' : 'Cambiar a modo oscuro'}
+                title={isDark ? 'Cambiar a modo claro' : 'Cambiar a modo oscuro'}
+                className="p-2 rounded-lg bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-all duration-200 cursor-pointer"
+              >
+                {isDark ? (
+                  <Sun className="w-4 h-4 text-[#FDE047]" />
+                ) : (
+                  <Moon className="w-4 h-4 text-[#54665D]" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleSignOut()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+              >
+                <LogOut className="w-4 h-4" />
+                Salir
+              </button>
+            </div>
           </div>
         </header>
 
-        <main className="flex-1 flex items-center justify-center p-4">
+        <main className="relative z-10 flex-1 flex items-center justify-center p-4">
           <div className="w-full max-w-lg bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-2xl p-6 sm:p-8 text-center space-y-5 shadow-xl">
-            <div className="w-12 h-12 mx-auto rounded-xl bg-[var(--accent-primary)]/15 border border-[var(--accent-primary)]/40 flex items-center justify-center text-[var(--accent-bright)]">
-              <Trophy className="w-6 h-6" />
-            </div>
+            <BrandLogo variant="horizontal" className="justify-center" />
             <div className="space-y-1.5">
               <h1 className="font-display text-2xl sm:text-3xl font-bold text-[var(--text-primary)]">
                 Bienvenido, {user.username}
@@ -798,17 +814,21 @@ export default function App() {
     : undefined;
 
   return (
-    <div className="min-h-screen bg-[var(--bg-app)] text-[var(--text-primary)] flex flex-col pb-16 md:pb-0 overflow-x-hidden transition-colors duration-200">
+    <div className="relative min-h-screen bg-[var(--bg-app)] text-[var(--text-primary)] flex flex-col pb-16 md:pb-0 overflow-x-hidden transition-colors duration-200">
+      {/* Persistent Stadium Background (never unmounts or resets when switching tabs) */}
+      <StadiumBackground variant="app" />
+
       {/* Top Bar (Strict 3-Zone Contract) */}
-      <header className="sticky top-0 z-30 bg-[var(--bg-card)] border-b border-[var(--border-subtle)] transition-colors duration-200">
+      <header className="sticky top-0 z-30 bg-[var(--bg-card)]/95 backdrop-blur-md border-b border-[var(--border-subtle)] transition-colors duration-200">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4 sm:gap-8">
-          {/* Zone 1: Single-line Brand Wordmark */}
+          {/* Zone 1: Brand Lockup (Pixel-Art Shield Mark + GOLCLUB Wordmark) */}
           <button
             type="button"
             onClick={() => handleTabChange('dashboard')}
-            className="font-display text-2xl font-extrabold tracking-wide text-[var(--text-primary)] whitespace-nowrap shrink-0 cursor-pointer"
+            aria-label="GolClub — Ir a Inicio"
+            className="inline-flex items-center whitespace-nowrap shrink-0 cursor-pointer rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-bright)]"
           >
-            GolClub
+            <BrandLogo variant="lockup" />
           </button>
 
           {/* Zone 2: 6 Clean Single-Line Nav Tabs */}
@@ -875,7 +895,7 @@ export default function App() {
       </header>
 
       {/* Main Content Container */}
-      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-5 space-y-6">
+      <main className="relative z-10 flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-5 space-y-6">
         {/* Persistent Club Status & Economy Strip */}
         <section
           aria-label="Resumen persistente del club"

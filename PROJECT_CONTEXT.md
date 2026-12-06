@@ -1,0 +1,220 @@
+# GolClub — Contexto de Producto, Marca y Diseño
+
+> Documento vivo de referencia sobre qué es **GolClub**, cómo se ve, cómo se juega y qué tono utiliza. Pensado para colaboradores y sesiones de diseño, branding, copy y producto.
+
+---
+
+## 1. Concepto, Propósito y Tono de Marca
+
+**GolClub** es un juego web multijugador de gestión futbolística pensado para crear ligas privadas entre amigos o compañeros de oficina. Combina la gestión diaria de un club —alineación, economía, estadio y fichajes— con minijuegos arcade competitivos y partidos en directo de 6 minutos. Está diseñado para disfrutarse en sesiones breves cada día, manteniendo vivo el pique social entre jornadas.
+
+### Diferencial clave
+- **Frente al mánager clásico solitario:** aquí no juegas aislado contra la máquina; compites en ligas privadas con código de invitación contra tus amigos, mientras los Bots IA rellenan los huecos para que siempre haya un calendario completo desde el primer día.
+- **Frente al fantasy pasivo:** no dependes solo de resultados externos ni te limitas a esperar. Cada día puedes marcar diferencias entrenando en 5 minijuegos de habilidad cuyo ranking enfrenta únicamente a los mánagers humanos de tu liga, pujando a ciegas en el mercado diario y gestionando una economía de club real con taquilla, patrocinadores y salarios.
+
+### Personalidad y atmósfera
+- **Futbolero y táctico:** transmite sabor a vestuario, pizarra, previa de partido y estadio nocturno, sin perder claridad.
+- **Competitivo pero cercano:** pensado para comentar resultados en el grupo de amigos; celebra el mérito diario (el Pichichi, el MVP del partido, el líder del entrenamiento) y castiga el despiste de forma divertida (quien no entrena pierde estadísticas).
+- **Moderno con guiño retro pixel-art:** interfaz limpia, ordenada y sin ruido visual, donde los retratos pixel art de 32 bits, los escudos heráldicos y la vista cenital del campo aportan carácter propio y nostalgia bien medida.
+
+---
+
+## 2. Identidad y Sistema Visual Real
+
+### Nombre de marca y logotipo actual
+- **Nombre oficial:** `GolClub` (en la barra superior aparece como **`GOLCLUB`** en tipografía condensada en negrita, con `GOL` en color principal de texto y `CLUB` en verde acento `#15803D` en modo claro / `#56D382` en modo oscuro).
+- **Imagotipo oficial (pixel art 32-bit, adaptable Día/Noche):** GolClub cuenta con su identidad visual definitiva en estilo pixel art de 32 bits con dos variantes cromáticas coordinadas con el tema activo: una edición **Estadio Nocturno** para Modo Oscuro (cielo nocturno y contorno azul marino `#030A14`) y una edición **Estadio Diurno** para Modo Claro (cielo azul luminoso, césped vivo y contorno verde bosque `#165C34` en armonía con la cabecera blanca):
+  - **Emblema completo:** escudo nocturno de estadio con focos encendidos, portería, balón con estela verde neón y la tipografía pixel art **`GOLCLUB`** (`GOL` en verde degradado y `CLUB` en blanco y oro) integrada en la base. Preside la pantalla de acceso y la pantalla de bienvenida (sin ligas) sobre el subtítulo **`SOCIAL FOOTBALL MANAGER`**, y sirve como imagen principal al compartir enlaces.
+  - **Isotipo (escudo sin texto):** versión compacta del escudo con estadio, portería y balón con estela verde, utilizada en la barra de navegación superior junto al nombre tipográfico, en pantallas de carga y en la cabecera del modal de ligas.
+  - **Icono cuadrado de pestaña y app:** versión 1:1 a sangre completa con doble marco oscuro y verde, centrada en el balón con estela frente a la portería y los focos del estadio, utilizada como favicon del navegador e icono de acceso directo móvil.
+
+### Paleta de colores exacta
+
+#### Modo Oscuro — "Verde Estadio Nocturno"
+Inspirado en la iluminación de un estadio de noche: evita el negro puro o gris genérico y apoya toda la jerarquía en verdes profundos muy legibles.
+
+| Rol visual | Código HEX / RGBA | Uso principal |
+| :--- | :--- | :--- |
+| Fondo principal | `#0B140F` | Lienzo base de la aplicación |
+| Superficie de tarjetas y barra superior | `#111E17` | Contenedores principales, cabecera y navegación móvil |
+| Superficie elevada | `#17281F` | Sub-tarjetas, campos de formulario, cabeceras de tabla y pastillas |
+| Hover / estado activo suave | `#1E3529` | Interacción en filas y botones secundarios |
+| Selección / fila destacada | `#1A3526` | Tu club en tablas, contratos activos, avisos positivos |
+| Bordes sutiles / interiores | `rgba(148, 197, 165, 0.14)` / `0.12` | Separadores de tarjetas, filas y módulos |
+| Bordes destacados | `rgba(148, 197, 165, 0.28)` | Modales y elementos con mayor énfasis |
+| Texto principal | `#EDF5F0` | Títulos, nombres de clubes y valores clave |
+| Texto secundario | `#9AB3A3` | Descripciones, subtítulos y metadatos |
+| Texto terciario / etiquetas | `#6B8574` | Etiquetas de tabla, pistas y estados desactivados |
+| Acento principal | `#3E8E52` (hover `#4DA864`) | Botones principales y acciones clave |
+| Acento verde luminoso | `#56D382` | Pestaña activa, cifras económicas positivas y estados en vivo |
+| Alerta / negativo | `#F87171` | Balances negativos, derrotas, retiradas y errores |
+
+#### Modo Claro
+Aspecto editorial limpio sobre tonos piedra verdosos muy suaves, con verde césped como acento.
+
+| Rol visual | Código HEX | Uso principal |
+| :--- | :--- | :--- |
+| Fondo principal | `#F3F5F2` | Lienzo base de la aplicación |
+| Superficie de tarjetas y barra superior | `#FFFFFF` | Contenedores principales y barra de navegación |
+| Superficie elevada / pastillas | `#F7F9F6` / `#F1F4F0` | Cabeceras de tabla, inputs y selectores |
+| Hover / fila destacada | `#EEF3EE` / `#EEF7F0` | Interacción y club propio resaltado |
+| Bordes sutiles / interiores / fuertes | `#DCE3DC` / `#E6EBE5` / `#CBD6CD` | Separadores y contornos |
+| Texto principal / secundario / terciario | `#14201A` / `#54665D` / `#64756C` | Jerarquía tipográfica completa |
+| Acento principal / hover | `#15803D` / `#166534` | Botones primarios, pestaña activa y cifras positivas |
+| Alerta / negativo | `#B91C1C` | Gastos, pérdidas y acciones de riesgo |
+
+- **Césped táctico (pizarra y campo):** franjas alternas en `#1B6E3A` y `#176233`.
+- **Match Center (cabecera y paneles propios):** mantiene siempre estética nocturna de retransmisión sobre fondos `#0F1B15`, `#0D1812` y `#13221A`, acento verde `#86EFAC` y amarillo gol `#FDE047`.
+
+### Rangos de jugadores (`OVR`) y sus colores
+
+La media general (`OVR`, de 0 a 99) clasifica a cada futbolista en 4 rangos coherentes en tarjetas, filas, marcos de retrato, etiquetas y pastillas de estadísticas:
+
+| Rango | Umbral `OVR` | Modo Claro (fondo / borde / texto / badge) | Modo Oscuro (fondo / borde / texto / badge) | Marco del retrato (claro / oscuro) |
+| :--- | :---: | :--- | :--- | :--- |
+| **Bronce** | `0 – 59` | Degradado `#FFFDFB → #F7E8D9` · borde `#E3C6AB` · texto `#9A3412` · badge `rgba(253, 230, 206, 0.8)` | Degradado `rgba(180, 106, 60, 0.16) → rgba(17, 30, 23, 0.96)` · borde `rgba(216, 138, 86, 0.48)` · texto `#F2B082` · badge `rgba(180, 106, 60, 0.26)` | `#8B4513` / `#9A542A` (brillo `#E69F5C`) |
+| **Plata** | `60 – 75` | Degradado `#FFFFFF → #E9EFF5` · borde `#CBD5E1` · texto `#334155` · badge `#E6ECF2` | Degradado `rgba(168, 188, 206, 0.14) → rgba(17, 30, 23, 0.96)` · borde `rgba(190, 208, 224, 0.42)` · texto `#E3EDF5` · badge `rgba(156, 178, 198, 0.24)` | `#475569` / `#647C90` (brillo `#CBD5E1`) |
+| **Oro** | `76 – 90` | Degradado `#FFFEF7 → #FDF0B8` · borde `#E7CB68` · texto `#854D0E` · badge `#FEF3C7` (borde `#F5C84B`) | Degradado `rgba(234, 179, 8, 0.17) → rgba(17, 30, 23, 0.96)` · borde `rgba(245, 197, 66, 0.58)` con halo suave · texto `#FDE047` · badge `rgba(234, 179, 8, 0.24)` | `#A16207` / `#B8860B` (brillo `#FACC15` / `#FDE047`) |
+| **Diamante** | `91 – 99` | Degradado `#F9FDFF → #D6EFFE` · borde `#8CD0F7` · texto `#0369A1` · badge `#DFF3FF` (borde `#7DD3FC`) | Degradado `rgba(56, 189, 248, 0.20) → rgba(17, 30, 23, 0.96)` · borde `rgba(96, 215, 255, 0.65)` con halo luminoso · texto `#8CE0FF` · badge `rgba(56, 189, 248, 0.24)` | `#0369A1` / `#0E7CA8` (brillo `#38BDF8` / `#7DD3FC`) |
+
+### Tipografías
+- **Títulos y marcas (`Display`):** **Barlow Condensed** (pesos 600, 700 y 800) — condensada, deportiva y con presencia de marcador de estadio.
+- **Interfaz y cuerpo:** **Plus Jakarta Sans** (pesos 400, 500, 600 y 700) — geométrica, clara y amable para lectura prolongada.
+- **Cifras, marcadores y datos:** **JetBrains Mono** (pesos 500, 600 y 700, números tabulares) — alineación impecable en presupuestos, clasificaciones, cronómetros y estadísticas.
+
+### Estilo ilustrativo y de interfaz
+- **Retratos de futbolistas (pixel art 32-bit):** cada jugador tiene un retrato único y permanente en estética pixel art de 32 bits (estilo clásico de consola portátil), con contorno oscuro tintado, sombreado de piel y cabello, 6 tonos de piel, 7 colores de pelo con distribución realista (canoso poco frecuente), 7 peinados (incluida cinta con los colores del club), 5 colores de ojos, 4 expresiones, 3 estilos de vello facial y 3 patrones de camiseta que adoptan automáticamente los colores del club propietario, enmarcados según su rango (`Bronce` a `Diamante`).
+- **Escudos de clubes:** emblemas heráldicos geométricos de borde oscuro (`#14201A`) con color principal, banda central y sombreado diagonal en color secundario, más las siglas de 3 letras en mayúscula. Al crear o unirse a una liga se elige entre 6 combinaciones de equipación.
+- **Tarjetas y tablas:** diseño limpio con bordes definidos, esquinas redondeadas, escasa ornamentación y códigos de color funcionales (rango del jugador, alertas ámbar/rojo por fuera de posición, banderas de 24 nacionalidades).
+- **Match Center:** modalidad de retransmisión nocturna siempre oscura, con campo 2D cenital de césped rayado, fichas de los 11 jugadores posicionadas según la formación real de cada club (reflejando expulsiones en directo), balón animado con estela y pases fluidos, narración en vivo con iconos de evento y cartelas dramáticas a pantalla parcial para goles y descanso.
+
+---
+
+## 3. Mapa Actual del Producto
+
+El juego se estructura en una barra superior con el nombre `GolClub`, 6 pestañas principales (que en móvil pasan a una barra inferior fija), selector de tema claro/oscuro, acceso al gestor de **Ligas** y cierre de sesión, más una franja persistente con el resumen del club (escudo, nombre, posición, presupuesto, balance base por jornada y cuenta atrás al próximo partido).
+
+### Inicio
+Panel de mando diario del club:
+- **Aviso de pretemporada** (si la liga aún está en lobby o entre temporadas) con el código de invitación y acceso a gestionar la liga.
+- **Tarjeta del próximo partido:** muestra ambos escudos, mánagers, cuenta atrás o estado (`Próximo`, `En juego`, `Finalizado`), acceso directo a `Ajustar alineación` y el botón contextual del Match Center (`Ver Previa`, `Ver Partido en Vivo` o `Ver Resumen`). En modo pruebas el administrador dispone de un acceso para adelantar la jornada.
+- **Resumen de Entrenamiento Diario:** indicador de disciplinas completadas hoy (`X/5 jugados`), progreso de intentos por minijuego (`0/3`) y balance económico base por jornada.
+- **Clasificación compacta:** muestra el Top 3 y tu club (expandible a toda la tabla) con acceso directo a la vista de Liga.
+- **Muro de la Liga:** cronología social con fichajes, resultados de jornadas, lideratos diarios de entrenamiento, ampliaciones de estadio y novedades de la liga.
+
+### Liga
+Centro de competición organizado en 4 subpestañas:
+- **Clasificación:** tabla completa con posición, club, mánager o Bot IA, `PJ`, `G`, `E`, `P`, `GF`, `GC`, `DG` y `PTS`, destacando líder y podio.
+- **Calendario:** navegación jornada a jornada o filtro `Solo mis partidos`, con fechas, marcadores y acceso al Match Center de cada encuentro.
+- **Goleadores (Pichichi):** tabla de máximos artilleros de la temporada actual con retrato, bandera, posición, edad, rango, club, `OVR`, partidos marcando y total de goles.
+- **Palmarés:** vitrina histórica con ranking de títulos acumulados y registro de campeones y Pichichis de cada temporada completada.
+- **Gestor de Ligas Privadas y Lobby (modal):** permite cambiar entre varias ligas activas, crear una liga nueva configurando reglas (equipos, presupuesto inicial, tamaño de mercado, partidos al día y horarios), unirse mediante código de invitación, aprobar o rechazar solicitudes pendientes como administrador y lanzar la temporada (rellenando plazas vacías con Bots IA). También existe una **Liga Demo** local para probar el juego sin cuenta y acceso con cuenta de Google para ligas online.
+
+### Estadio
+Gestión de infraestructuras, grada e ingresos fijos:
+- **Vista del estadio y ampliaciones:** gráfico del estadio que evoluciona visualmente con el nivel (hasta 4 anillos de grada y focos nocturnos a partir del nivel 3), indicador de nivel (`1/10`) y aforo actual, taquilla estimada como local y botón `Ampliar Gradas`.
+- **Afición y Entradas:** barra de felicidad de la afición (`0% – 100%`) con mensaje de ambiente y selector de 4 precios de entrada (`Bajo`, `Normal`, `Alto`, `Abusivo`) que equilibran asistencia, ingresos por taquilla y humor de la grada.
+- **Patrocinadores de Temporada:** catálogo de 6 marcas con requisitos de nivel de estadio y pago prorrateado por jornada, junto con el desglose de caja base por jornada (patrocinadores menos salarios).
+
+### Plantilla
+Gestión táctica y deportiva del vestuario:
+- **Pizarra táctica interactiva:** campo verde con las 11 demarcaciones de la formación elegida. Permite cambiar entre 5 formaciones y 3 mentalidades, además de intercambiar titulares y suplentes arrastrando o haciendo clic. Los cambios se preparan en borrador y se confirman con `Guardar alineación`.
+- **Alertas tácticas visuales:** si un futbolista ocupa un puesto distinto al suyo, se muestra el porcentaje de penalización y su media efectiva en ese rol.
+- **Listado completo de jugadores:** ordenable por titularidad, nombre, posición, edad (con etapa de carrera), rango, `OVR`, energía y las 5 estadísticas (`ATK`, `DEF`, `POR`, `PAS`, `REG`), con bandera de nacionalidad, valor de mercado, salario anual y acceso rápido para poner o quitar al jugador del mercado (`Poner en venta`). Incluye una guía consultable de los 4 rangos.
+
+### Entreno
+Gimnasio competitivo diario basado en habilidad:
+- **5 minijuegos arcade:** `Regate`, `Ataque`, `Defensa`, `Pases` y `Portería`, cada uno vinculado a una estadística concreta y a unas líneas principales del campo. Cada disciplina admite **3 intentos diarios** y guarda tu mejor marca del día.
+- **Ranking Diario (solo humanos):** tabla por disciplina que enfrenta exclusivamente a los mánagers humanos de la liga (los Bots IA no participan) y previsualiza el impacto en estadísticas al cierre del día (`Cerrar Día y Aplicar Stats`).
+
+### Mercado
+Economía de fichajes estructurada en 4 subpestañas:
+- **Mercado Diario:** catálogo rotatorio de agentes libres con filtros y ordenación, donde los mánagers envían **pujas ciegas** (mostrando saldo comprometido y saldo disponible para pujar) que se resuelven al cerrar el mercado frente a otros clubes y Bots IA.
+- **Ventas y CPU:** gestión de jugadores propios puestos a la venta; cada jugador listado recibe una oferta automática de la CPU (alrededor del valor de mercado) que puede aceptarse o rechazarse.
+- **Clubes Rivales:** consulta de las plantillas del resto de clubes de la liga para enviar **ofertas directas de traspaso**, así como gestionar las ofertas recibidas de otros mánagers.
+- **Historial:** registro cronológico de todos los movimientos de la temporada (`Fichaje de mercado`, `Venta a CPU`, `Traspaso directo`) filtrable por alcance, tipo de operación y club.
+
+### Match Center
+Experiencia unificada en 3 fases para vivir cada encuentro en un modal dedicado con sonido activable/silenciable:
+1. **Previa del Partido:** cabecera enfrentada con escudos, posición en tabla, puntos, formación, mentalidad y cuenta atrás hasta el pitido inicial; barra comparativa de fuerza del XI y alineaciones titulares completas con retratos, banderas, edades, energía, alertas de posición y media efectiva, más acceso a `Ajustar alineación`.
+2. **Simulación en Vivo (6 minutos reales):** reloj sincronizado que recorre los `90+4'` del partido sobre el campo 2D animado a la izquierda y un panel lateral de eventos clave en tiempo real (`Gol`, `Penalti`, `Parada`, `Amarilla`, `Roja`, `Lesión`, `Descanso`, `Final`). Incluye pausas dramáticas celebratorias en cada gol (~5 s con goleador, asistente y marcador) y en el descanso (~4,5 s con estadísticas parciales), además de un botón `Ir al Final` para saltar directamente al acta.
+3. **Resumen Post-Partido:** marcador final, lista de goleadores, resumen económico de la jornada (taquilla, patrocinadores, salarios y balance neto) y dos subvistas: **Resumen y Estadísticas** (posesión, disparos totales y a puerta, faltas, tarjetas, penaltis y tarjeta destacada del **MVP**) y **Notas de Jugadores** (calificación individual de los 22 participantes con iconos de goles, asistencias, paradas y tarjetas). Desde aquí se ejecuta `Liquidar Jornada` cuando procede.
+
+---
+
+## 4. Reglas y Mecánicas Clave Vigentes
+
+- **Estructura de liga:** entre **10 y 20 equipos** (número par); temporada a doble vuelta (`(N − 1) × 2` jornadas). Si faltan humanos al iniciar, el sistema completa las plazas con **Bots IA**.
+- **Ritmo de competición:** configurable en **1 o 2 partidos al día** en los horarios locales elegidos por el administrador. Cada partido en directo dura **6 minutos reales** (`90+4'`).
+- **Plantilla inicial:** exactamente **14 jugadores** por club cubriendo las 12 posiciones específicas (`2 POR`, `4 DEF`, `5 MED`, `3 DEL`) con media inicial entre **40 y 65 `OVR`**. Todos los futbolistas tienen nacionalidad (24 países), edad (17–42 años) y etapa de carrera (`Promesa`, `Plenitud`, `Veterano`, `Leyenda`).
+- **Evolución por edad:** al cierre de cada temporada los jugadores con club cumplen `+1 año`; las promesas (`≤ 21 años`) ganan `+1` natural en su atributo principal y los veteranos tardíos (`≥ 35 años`, `≥ 36` en porteros) pierden `-1` (suelo 40).
+- **12 posiciones y penalizaciones tácticas:** `POR` | `DFC`, `LI`, `LD` | `MCD`, `MC`, `MCO`, `MI`, `MD` | `EI`, `ED`, `DC`.
+  - Posición exacta: `0%`
+  - Otro rol dentro de la misma línea: `-5%`
+  - A 1 línea de distancia (`DEF ↔ MED` o `MED ↔ DEL`): `-10%`
+  - A 2 líneas de distancia (`DEF ↔ DEL`): `-30%`
+  - Portero de campo o jugador de campo de portero: `-50%`
+- **Formaciones y mentalidades:** 5 sistemas (`4-4-2 Clásico`, `4-3-3 Ofensivo`, `3-5-2 Control`, `5-3-2 Cerrojazo`, `4-2-3-1 Equilibrio`) y 3 mentalidades (`Defensiva`: +9% Defensa / -9% Ataque; `Equilibrada`; `Ofensiva`: +9% Ataque / -8% Defensa).
+- **Rangos, valores y salarios:**
+  - **Bronce (`0–59`):** valor €150.000 – €550.000 · salario anual ~15% del valor.
+  - **Plata (`60–75`):** valor €650.000 – €2.400.000 · salario anual ~18% del valor.
+  - **Oro (`76–90`):** valor €3.000.000 – €9.500.000 · salario anual ~22% del valor.
+  - **Diamante (`91–99`):** valor €11.000.000 – €24.000.000 · salario anual ~25% del valor.
+- **Economía del club:**
+  - Presupuesto inicial elegible al crear liga: **Bajo (€1.500.000)**, **Estándar (€2.500.000)** o **Alto (€4.000.000)**.
+  - Tanto **patrocinadores** como **salarios** de temporada se **prorratean** entre el total de jornadas y se liquidan en cada partido, junto con la **taquilla** cuando juegas como local.
+  - Al terminar la temporada se reparten premios por posición final (desde **€5.000.000** para el campeón hasta un mínimo de **€500.000**).
+- **Estadio y afición:**
+  - 10 niveles de estadio, desde **4.500** hasta **45.000 asientos** (`+4.500` por nivel).
+  - Desbloqueo de espacios de patrocinio: 1 (Niv. 1), 2 (Niv. 2), 3 (Niv. 4) y 4 (Niv. 7), entre 6 patrocinadores disponibles (de €1,8M a €19M por temporada).
+  - 4 tarifas de entradas: `Bajo` (€12, +3 felicidad), `Normal` (€22, 0), `Alto` (€36, -3) y `Abusivo` (€55, -7). Los resultados también modifican la felicidad (`+6` victoria, `+1` empate, `-6` derrota).
+- **Entrenamiento diario competitivo:**
+  - 5 disciplinas (`Regate`, `Ataque`, `Defensa`, `Pases`, `Portería`), 3 intentos al día por disciplina.
+  - `Ataque` es contrarreloj (35 s); las otras 4 son modo supervivencia a un fallo sin límite de tiempo.
+  - Reparto diario entre mánagers humanos: **1º** `+3` en posiciones principales y `+1` en el resto; **2º** `+2` principales; **3º** `+1` principales; **4º+** `0`; **último clasificado y todos los empatados a 0 puntos** sufren **`-1`** en posiciones principales.
+- **Mercado y traspasos:**
+  - Mercado diario configurable entre **10 y 50 jugadores** con puja ciega.
+  - Venta a CPU con oferta automática en torno al **±5%** del valor de mercado.
+  - Traspasos directos entre clubes respetando el mínimo de **11 jugadores** en plantilla del club vendedor.
+
+---
+
+## 5. Vocabulario y Copy de la UI
+
+Glosario de términos exactos empleados en la interfaz para mantener coherencia en textos, cartelería y futuras piezas de diseño:
+
+| Término oficial | Uso en GolClub |
+| :--- | :--- |
+| **GolClub** | Nombre principal de la marca (en portada también `GOLCLUB · SOCIAL FOOTBALL MANAGER`). |
+| **Míster / Mánager** | Forma de dirigirse al jugador humano (ej. `Míster Rubén`, `Compite contra los mánagers humanos`). |
+| **Bot IA** | Club controlado por la inteligencia artificial que completa la liga. |
+| **Jornada** | Cada fecha del calendario de liga (`Jornada 1/18`, `Liquidar Jornada`, `Balance/Jor`). |
+| **Temporada / Pretemporada** | Ciclo completo de liga y periodo de espera o lobby entre temporadas. |
+| **OVR** | Media general de un futbolista (`0–99`). |
+| **Bronce / Plata / Oro / Diamante** | Los cuatro rangos de calidad de jugadores. |
+| **Promesa / Plenitud / Veterano / Leyenda** | Etapas de carrera según la edad del futbolista. |
+| **POR · DEF · MED · DEL** | Las 4 grandes líneas tácticas (con las 12 posiciones específicas `POR`, `DFC`, `LI`, `LD`, `MCD`, `MC`, `MCO`, `MI`, `MD`, `EI`, `ED`, `DC`). |
+| **ATK · DEF · POR · PAS · REG** | Abreviaturas de las 5 estadísticas de cada jugador. |
+| **Energía** | Estado físico del futbolista expresado en porcentaje (`100%`). |
+| **Match Center** | Centro del partido que agrupa `Previa`, `En juego` (simulación en vivo) y `Resumen` (acta, estadísticas, `Notas de Jugadores` y `MVP`). |
+| **Muro de la Liga** | Feed social de eventos de la liga en `Inicio`. |
+| **Pichichi** | Clasificación de máximos goleadores de la temporada en `Liga`. |
+| **Palmarés** | Historial de campeones y títulos acumulados en `Liga`. |
+| **Puja ciega / Saldo comprometido** | Mecánica de oferta secreta en el `Mercado Diario` y dinero reservado mientras las pujas siguen abiertas. |
+| **Taquilla / Balance base por jornada** | Ingreso de entradas como local y resultado fijo de patrocinadores menos salarios por jornada. |
+| **Ligas Privadas y Lobby** | Modal de creación, unión por código de invitación y administración de ligas. |
+| **Liga Demo** | Modo de acceso instantáneo sin cuenta para probar el juego. |
+
+---
+
+## 6. Estado del Proyecto e Ideas en Exploración (Sección Manual)
+
+**GolClub** se encuentra en **desarrollo activo**: el núcleo jugable (ligas privadas con Bots IA, pizarra táctica, 5 minijuegos diarios, mercado con pujas e historial, estadio con patrocinadores, Match Center de 6 minutos y modo oscuro *Verde Estadio Nocturno*) ya está operativo, mientras se siguen puliendo la identidad visual, el equilibrio y nuevas mecánicas.
+
+<!-- MANUAL_NOTES_START -->
+*(Espacio reservado para añadir a mano ideas futuras, cambios en estudio o objetivos de diseño sin que se sobreescriban al actualizar el documento).*
+<!-- MANUAL_NOTES_END -->
+
+---
+
+*Última actualización: 5 de diciembre de 2026.*

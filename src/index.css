@@ -310,3 +310,106 @@
   color: #8CE0FF;
   font-weight: 700;
 }
+
+.brand-pixel-art {
+  image-rendering: auto;
+}
+
+/* ==========================================================================
+   Persistent Pixel-Art Stadium Background Animations (GPU-composited)
+   ========================================================================== */
+@keyframes stadium-pan {
+  0% {
+    transform: scale(1.08) translate3d(-2.5%, 0, 0);
+  }
+  100% {
+    transform: scale(1.08) translate3d(2.5%, 0, 0);
+  }
+}
+
+/* Discrete 3-step pixel-art floodlight pulse */
+@keyframes stadium-floodlight-steps {
+  0% {
+    opacity: 0.38;
+    transform: translate(-50%, -50%) scale(0.95);
+  }
+  33.333% {
+    opacity: 0.68;
+    transform: translate(-50%, -50%) scale(1.02);
+  }
+  66.666% {
+    opacity: 0.92;
+    transform: translate(-50%, -50%) scale(1.07);
+  }
+  100% {
+    opacity: 0.38;
+    transform: translate(-50%, -50%) scale(0.95);
+  }
+}
+
+/* Discrete 2-3 frame distant crowd camera flash */
+@keyframes stadium-crowd-flash {
+  0%,
+  89% {
+    opacity: 0;
+  }
+  91% {
+    opacity: 0.95;
+  }
+  94% {
+    opacity: 0.4;
+  }
+  96%,
+  100% {
+    opacity: 0;
+  }
+}
+
+/* 3-frame horizontal pixel-art corner flag breeze sprite (0%, -33.333%, -66.666%) */
+@keyframes stadium-flag-sprite {
+  0% {
+    transform: translate3d(0%, 0, 0);
+  }
+  100% {
+    transform: translate3d(-100%, 0, 0);
+  }
+}
+
+.stadium-pan-layer {
+  transform: scale(1.08);
+  animation: stadium-pan 75s ease-in-out infinite alternate;
+  will-change: transform;
+}
+
+.stadium-cover-frame {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: max(100vw, calc(100vh * 1024 / 571));
+  height: max(100vh, calc(100vw * 571 / 1024));
+}
+
+.stadium-floodlight-glow {
+  animation: stadium-floodlight-steps var(--pulse-dur, 4.2s) steps(3, end) var(--pulse-delay, 0s) infinite;
+  will-change: opacity, transform;
+}
+
+.stadium-crowd-flash {
+  animation: stadium-crowd-flash var(--flash-dur, 11s) steps(2, end) var(--flash-delay, 0s) infinite;
+  will-change: opacity;
+}
+
+.stadium-flag-strip {
+  animation: stadium-flag-sprite 2.1s steps(3, end) infinite;
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stadium-pan-layer,
+  .stadium-floodlight-glow,
+  .stadium-crowd-flash,
+  .stadium-flag-strip {
+    animation: none !important;
+  }
+}
