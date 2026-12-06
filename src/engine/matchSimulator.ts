@@ -3,6 +3,7 @@ import type {
   MatchAnalytics,
   MatchEconomicsBreakdown,
   MatchEvent,
+  MatchForfeitInfo,
   MatchPlayerRating,
   MatchRecord,
   MatchTeamStats,
@@ -10,8 +11,10 @@ import type {
   Player,
   PlayerStats,
   Position,
+  SuspensionReason,
 } from '../types/game';
 import {
+  applyAgeRecoveryMultiplier,
   applyMatchPerformanceDeltaToPlayer,
   calculateAttendanceAndGateReceipts,
   calculateFanHappinessDelta,
@@ -20,10 +23,17 @@ import {
   FORMATIONS,
   getEffectiveOvr,
   getMatchPerformanceStatChange,
+  getPlayerHealthStatus,
+  getPlayerInjuryRounds,
+  getPlayerSuspensionRounds,
+  getPlayerYellowCards,
   getPositionCompatibility,
   getPositionLine,
   getStatPriorityForPosition,
+  getSuspensionReasonLabel,
   getTierFromOvr,
+  isPlayerAvailableForMatch,
+  isPlayerKnocked,
   recordPlayerProgression,
   type PositionCompatibility,
 } from './calculations';
@@ -32,6 +42,8 @@ import { createSeededRng } from './generators';
 export const REAL_MATCH_DURATION_MS = 6 * 60 * 1000; // 6 real minutes (360s) = 94 match minutes (~3.83s/match min)
 export const ARCADE_MATCH_DURATION_MS = 60 * 1000; // 1 real minute (60s) = 94 match minutes (~0.64s/match min)
 export const TOTAL_MATCH_MINUTES = 94;
+export const MAX_INJURY_SUBS_PER_TEAM = 5;
+export const MIN_PLAYERS_TO_START_MATCH = 7;
 
 export interface MatchPerformanceChange {
   playerId: string;
@@ -43,12 +55,37 @@ export interface MatchPerformanceChange {
   ovrAfter: number;
 }
 
+export interface MatchSettlementIncident {
+  kind: 'forfeit' | 'injury' | 'suspension';
+  message: string;
+}
+
 export interface StartingXISlot {
   slotIndex: number;
   slotPosition: Position;
   player: Player;
   compatibility: PositionCompatibility;
   effectiveOvr: number;
+}
+
+export interface AutoReplacementRecord {
+  slotIndex: number;
+  slotPosition: Position;
+  replacedPlayer: Player | null;
+  replacementPlayer: Player;
+}
+
+export interface EffectiveMatchLineup {
+  /** Exactly 11 formation slots; null indicates an unfilled empty hole (0 effective OVR). */
+  slots: (StartingXISlot | null)[];
+  /** Remaining available bench players eligible for in-match injury auto-substitutions. */
+  bench: Player[];
+  /** Total healthy/knocked & non-suspended players in the club squad. */
+  availableCount: number;
+  /** Number of unavailable players found in club.tactics.starterIds that the Assistant Coach replaced. */
+  autoReplacements: AutoReplacementRecord[];
+  /** True when availableCount < 7 (triggers 0-3 technical forfeit). */
+  isForfeit: boolean;
 }
 
 interface TeamRatings {
@@ -64,97 +101,461 @@ interface TeamRatings {
   slotMultiplierByPlayerId: Map<string, number>;
 }
 
+const SHORT_INJURIES = ['Sobrecarga', 'Contusión fuerte', 'Esguince leve'] as const;
+const MEDIUM_INJURIES = ['Esguince de tobillo', 'Microrrotura fibrilar', 'Distensión muscular'] as const;
+const LONG_INJURIES = ['Rotura muscular', 'Lesión de menisco'] as const;
+const KNOCK_LABELS = ['Contusión', 'Sobrecarga leve', 'Molestias musculares'] as const;
+
 function getMentalityMods(mentality: Mentality): { atk: number; def: number } {
   if (mentality === 'offensive') return { atk: 1.09, def: 0.92 };
   if (mentality === 'defensive') return { atk: 0.91, def: 1.09 };
   return { atk: 1.0, def: 1.0 };
 }
 
-export function getClubStartingXI(club: Club, clubPlayers: Player[]): Player[] {
+function getPlayerStaminaFactor(p: Player): number {
+  return 0.72 + (Math.max(10, p.stamina) / 100) * 0.28;
+}
+
+/**
+ * Picks the best available substitute from `bench` for a specific tactical slot position,
+ * maximizing effective OVR (with out-of-position penalties, stamina factor, and -12% knock penalty),
+ * with a slight preference for fully healthy players over knocked players on close ties.
+ */
+export function pickBestInjurySubstitute(
+  bench: Player[],
+  slotPosition: Position
+): Player | null {
+  const eligible = bench.filter((p) => isPlayerAvailableForMatch(p));
+  if (eligible.length === 0) return null;
+
+  let best: Player | null = null;
+  let bestScore = -Infinity;
+
+  for (const candidate of eligible) {
+    const effOvr = getEffectiveOvr(candidate, slotPosition);
+    const staminaFactor = getPlayerStaminaFactor(candidate);
+    const knockBias = isPlayerKnocked(candidate) ? -1.5 : 0;
+    const score = effOvr * staminaFactor + knockBias;
+    if (score > bestScore) {
+      bestScore = score;
+      best = candidate;
+    }
+  }
+  return best;
+}
+
+/**
+ * Resolves a club's effective matchday lineup applying "Segundo Entrenador" (Option A):
+ * - Any injured or suspended player left in `club.tactics.starterIds` is automatically replaced
+ *   by the best available bench player maximizing effective OVR for that exact tactical slot.
+ * - If total available players are 7..10, unfilled slots remain `null` (0 effective OVR).
+ * - If total available players < 7, `isForfeit` is true (triggers automatic 0-3 defeat).
+ */
+export function resolveEffectiveMatchLineup(
+  club: Club,
+  clubPlayers: Player[]
+): EffectiveMatchLineup {
+  const slotsDef = FORMATIONS[club.tactics.formation].slots;
   const byId = new Map(clubPlayers.map((p) => [p.id, p]));
-  const ordered = club.tactics.starterIds
-    .map((id) => byId.get(id))
-    .filter((p): p is Player => Boolean(p));
-  if (ordered.length >= 11) return ordered.slice(0, 11);
-  const used = new Set(ordered.map((p) => p.id));
-  const fill = clubPlayers
-    .filter((p) => !used.has(p.id))
-    .sort((a, b) => b.ovr - a.ovr);
-  return [...ordered, ...fill].slice(0, 11);
+  const availablePlayers = clubPlayers.filter((p) => isPlayerAvailableForMatch(p));
+  const availableCount = availablePlayers.length;
+  const isForfeit = availableCount < MIN_PLAYERS_TO_START_MATCH;
+
+  const assigned: (StartingXISlot | null)[] = new Array(slotsDef.length).fill(null);
+  const usedIds = new Set<string>();
+  const vacantSlotIndices: { slotIndex: number; replacedPlayer: Player | null }[] = [];
+
+  for (let i = 0; i < slotsDef.length; i++) {
+    const starterId = club.tactics.starterIds[i];
+    const p = starterId ? byId.get(starterId) : undefined;
+    const slotPosition = slotsDef[i].position;
+    if (p && isPlayerAvailableForMatch(p) && !usedIds.has(p.id)) {
+      usedIds.add(p.id);
+      assigned[i] = {
+        slotIndex: i,
+        slotPosition,
+        player: p,
+        compatibility: getPositionCompatibility(p.position, slotPosition),
+        effectiveOvr: getEffectiveOvr(p, slotPosition),
+      };
+    } else {
+      vacantSlotIndices.push({ slotIndex: i, replacedPlayer: p ?? null });
+    }
+  }
+
+  // Fill vacant slots using Assistant Coach logic (prioritize POR slot first so GK is covered if available)
+  vacantSlotIndices.sort((a, b) => {
+    const aGk = slotsDef[a.slotIndex].position === 'POR' ? 0 : 1;
+    const bGk = slotsDef[b.slotIndex].position === 'POR' ? 0 : 1;
+    return aGk - bGk || a.slotIndex - b.slotIndex;
+  });
+
+  const autoReplacements: AutoReplacementRecord[] = [];
+  for (const vacant of vacantSlotIndices) {
+    const slotPosition = slotsDef[vacant.slotIndex].position;
+    const remainingPool = availablePlayers.filter((p) => !usedIds.has(p.id));
+    const sub = pickBestInjurySubstitute(remainingPool, slotPosition);
+    if (!sub) continue;
+    usedIds.add(sub.id);
+    assigned[vacant.slotIndex] = {
+      slotIndex: vacant.slotIndex,
+      slotPosition,
+      player: sub,
+      compatibility: getPositionCompatibility(sub.position, slotPosition),
+      effectiveOvr: getEffectiveOvr(sub, slotPosition),
+    };
+    if (vacant.replacedPlayer) {
+      autoReplacements.push({
+        slotIndex: vacant.slotIndex,
+        slotPosition,
+        replacedPlayer: vacant.replacedPlayer,
+        replacementPlayer: sub,
+      });
+    }
+  }
+
+  const bench = availablePlayers
+    .filter((p) => !usedIds.has(p.id))
+    .sort((a, b) => b.ovr - a.ovr || b.stamina - a.stamina);
+
+  return {
+    slots: assigned,
+    bench,
+    availableCount,
+    autoReplacements,
+    isForfeit,
+  };
+}
+
+export function getClubStartingXI(club: Club, clubPlayers: Player[]): Player[] {
+  const effective = resolveEffectiveMatchLineup(club, clubPlayers);
+  return effective.slots
+    .filter((s): s is StartingXISlot => s !== null)
+    .map((s) => s.player);
 }
 
 export function getClubStartingXISlots(club: Club, clubPlayers: Player[]): StartingXISlot[] {
-  const starters = getClubStartingXI(club, clubPlayers);
-  const slots = FORMATIONS[club.tactics.formation].slots;
-  return starters.map((player, idx) => {
-    const slotPosition = slots[idx]?.position ?? player.position;
-    const compatibility = getPositionCompatibility(player.position, slotPosition);
-    const effectiveOvr = getEffectiveOvr(player, slotPosition);
-    return {
-      slotIndex: idx,
-      slotPosition,
-      player,
-      compatibility,
-      effectiveOvr,
-    };
-  });
+  const effective = resolveEffectiveMatchLineup(club, clubPlayers);
+  return effective.slots.filter((s): s is StartingXISlot => s !== null);
 }
 
-export function computeTeamRatings(club: Club, clubPlayers: Player[], isHome: boolean): TeamRatings {
-  const slotted = getClubStartingXISlots(club, clubPlayers);
-  const active = slotted.map((s) => s.player);
-
-  const staminaFactor = (p: Player) => 0.72 + (Math.max(10, p.stamina) / 100) * 0.28;
+/**
+ * Computes team ratings from the 11 formation slots (null slots count as 0 effective OVR!).
+ */
+function computeRatingsFromSlots(
+  club: Club,
+  slots: (StartingXISlot | null)[],
+  isHome: boolean,
+  knockedRuntimeIds?: ReadonlySet<string>
+): TeamRatings {
+  const slotsDef = FORMATIONS[club.tactics.formation].slots;
   const homeBonus = isHome ? 1.02 + (club.fanHappiness / 100) * 0.05 : 1.0;
   const mods = getMentalityMods(club.tactics.mentality);
 
-  const avg = (list: StartingXISlot[], fn: (p: Player) => number, fallback: number) =>
-    list.length === 0
-      ? fallback
-      : list.reduce(
-          (acc, s) => acc + fn(s.player) * s.compatibility.multiplier * staminaFactor(s.player),
-          0
-        ) / list.length;
+  const playerMult = (s: StartingXISlot) => {
+    const knock =
+      isPlayerKnocked(s.player) || knockedRuntimeIds?.has(s.player.id) ? 0.88 : 1.0;
+    return s.compatibility.multiplier * knock * getPlayerStaminaFactor(s.player);
+  };
 
-  const gks = slotted.filter((s) => getPositionLine(s.slotPosition) === 'POR');
-  const defs = slotted.filter((s) => getPositionLine(s.slotPosition) === 'DEF');
-  const meds = slotted.filter((s) => getPositionLine(s.slotPosition) === 'MED');
-  const dels = slotted.filter((s) => getPositionLine(s.slotPosition) === 'DEL');
+  // Average over ALL formation slots of that line (null slots count as 0!)
+  const avgOverLine = (
+    indices: number[],
+    fn: (p: Player) => number
+  ): number => {
+    if (indices.length === 0) return 0;
+    let sum = 0;
+    for (const idx of indices) {
+      const slot = slots[idx];
+      if (slot) {
+        sum += fn(slot.player) * playerMult(slot);
+      }
+    }
+    return sum / indices.length;
+  };
 
-  const baseOvr = avg(slotted, (p) => p.ovr, 48);
+  const gkIndices: number[] = [];
+  const defIndices: number[] = [];
+  const medIndices: number[] = [];
+  const delIndices: number[] = [];
+  const allIndices: number[] = [];
+
+  for (let i = 0; i < slotsDef.length; i++) {
+    allIndices.push(i);
+    const line = getPositionLine(slotsDef[i].position);
+    if (line === 'POR') gkIndices.push(i);
+    else if (line === 'DEF') defIndices.push(i);
+    else if (line === 'MED') medIndices.push(i);
+    else delIndices.push(i);
+  }
+
+  const activeSlots = slots.filter((s): s is StartingXISlot => s !== null);
+  const active = activeSlots.map((s) => s.player);
 
   const atk =
-    avg([...dels, ...meds], (p) => p.stats.atk * 0.65 + p.stats.dri * 0.35, baseOvr) *
+    avgOverLine([...delIndices, ...medIndices], (p) => p.stats.atk * 0.65 + p.stats.dri * 0.35) *
     mods.atk *
     homeBonus;
   const mid =
-    avg(meds.length ? meds : slotted, (p) => p.stats.pas * 0.55 + p.stats.dri * 0.45, baseOvr) *
+    avgOverLine(medIndices.length ? medIndices : allIndices, (p) => p.stats.pas * 0.55 + p.stats.dri * 0.45) *
     homeBonus;
   const def =
-    avg(defs.length ? defs : slotted, (p) => p.stats.def * 0.75 + p.stats.pas * 0.25, baseOvr) *
+    avgOverLine(defIndices.length ? defIndices : allIndices, (p) => p.stats.def * 0.75 + p.stats.pas * 0.25) *
     mods.def *
     homeBonus;
-  const gk = avg(gks.length ? gks : slotted, (p) => p.stats.gk, baseOvr * 0.85) * homeBonus;
+  const gk = avgOverLine(gkIndices.length ? gkIndices : allIndices, (p) => p.stats.gk) * homeBonus;
 
-  const attackers = [...dels, ...meds].map((s) => s.player);
-  const defenders = [...defs, ...meds].map((s) => s.player);
-  const outfield = slotted.filter((s) => getPositionLine(s.slotPosition) !== 'POR').map((s) => s.player);
+  const attackers = activeSlots
+    .filter((s) => {
+      const line = getPositionLine(s.slotPosition);
+      return line === 'DEL' || line === 'MED';
+    })
+    .map((s) => s.player);
+  const defenders = activeSlots
+    .filter((s) => {
+      const line = getPositionLine(s.slotPosition);
+      return line === 'DEF' || line === 'MED';
+    })
+    .map((s) => s.player);
+  const outfield = activeSlots
+    .filter((s) => getPositionLine(s.slotPosition) !== 'POR')
+    .map((s) => s.player);
+  const gkSlot = activeSlots.find((s) => getPositionLine(s.slotPosition) === 'POR');
+
   const slotMultiplierByPlayerId = new Map(
-    slotted.map((s) => [s.player.id, s.compatibility.multiplier])
+    activeSlots.map((s) => [
+      s.player.id,
+      s.compatibility.multiplier *
+        (isPlayerKnocked(s.player) || knockedRuntimeIds?.has(s.player.id) ? 0.88 : 1.0),
+    ])
   );
 
   return {
-    atk,
-    mid,
-    def,
-    gk,
+    atk: Math.max(1, atk),
+    mid: Math.max(1, mid),
+    def: Math.max(1, def),
+    gk: Math.max(1, gk),
     starters: active,
     outfield: outfield.length ? outfield : active,
     attackers: attackers.length ? attackers : active,
     defenders: defenders.length ? defenders : active,
-    keeper: gks[0]?.player ?? active[0] ?? null,
+    keeper: gkSlot?.player ?? active[0] ?? null,
     slotMultiplierByPlayerId,
   };
+}
+
+export function computeTeamRatings(club: Club, clubPlayers: Player[], isHome: boolean): TeamRatings {
+  const effective = resolveEffectiveMatchLineup(club, clubPlayers);
+  return computeRatingsFromSlots(club, effective.slots, isHome);
+}
+
+/**
+ * Weighted straight-red suspension duration:
+ * 72% -> 1 round, 18% -> 2 rounds, 7% -> 3 rounds, 3% -> 4 rounds.
+ */
+export function rollStraightRedSuspensionRounds(rand01: number): 1 | 2 | 3 | 4 {
+  const r = Math.max(0, Math.min(0.999999, rand01));
+  if (r < 0.72) return 1;
+  if (r < 0.9) return 2;
+  if (r < 0.97) return 3;
+  return 4;
+}
+
+export interface MedicalIncidentRoll {
+  isKnock: boolean;
+  injuryType: string;
+  injuryRounds: number; // 0 for knock, >= 1 for injured
+  forcedSub: boolean;
+}
+
+/**
+ * Rolls a deterministic medical incident (knock vs short/medium/long/season-ending injury)
+ * incorporating the player's age recovery multiplier and exact remaining season rounds for severe injuries.
+ */
+export function rollMedicalIncident(
+  rng: () => number,
+  player: Pick<Player, 'age'>,
+  currentRound: number,
+  totalRounds: number,
+  forceRealInjury = false
+): MedicalIncidentRoll {
+  const remainingSeasonRounds = Math.max(1, totalRounds - currentRound);
+  const r = forceRealInjury ? 0.4 + rng() * 0.6 : rng();
+
+  if (r < 0.4) {
+    // Knock ('Tocado', ~40%): stays on pitch in 75% of cases, subbed off if heavy knock (~25%)
+    const label = KNOCK_LABELS[Math.floor(rng() * KNOCK_LABELS.length)];
+    return {
+      isKnock: true,
+      injuryType: label,
+      injuryRounds: 0,
+      forcedSub: rng() < 0.25,
+    };
+  }
+  if (r < 0.76) {
+    // Short injury (~36%): 1-2 base rounds
+    const base = rng() < 0.55 ? 1 : 2;
+    const label = SHORT_INJURIES[Math.floor(rng() * SHORT_INJURIES.length)];
+    return {
+      isKnock: false,
+      injuryType: label,
+      injuryRounds: applyAgeRecoveryMultiplier(base, player.age, remainingSeasonRounds),
+      forcedSub: true,
+    };
+  }
+  if (r < 0.93) {
+    // Medium injury (~17%): 3-5 base rounds
+    const base = 3 + Math.floor(rng() * 3); // 3, 4, or 5
+    const label = MEDIUM_INJURIES[Math.floor(rng() * MEDIUM_INJURIES.length)];
+    return {
+      isKnock: false,
+      injuryType: label,
+      injuryRounds: applyAgeRecoveryMultiplier(base, player.age, remainingSeasonRounds),
+      forcedSub: true,
+    };
+  }
+  if (r < 0.985) {
+    // Long injury (~5.5%): 6-9 base rounds
+    const base = 6 + Math.floor(rng() * 4); // 6..9
+    const label = LONG_INJURIES[Math.floor(rng() * LONG_INJURIES.length)];
+    return {
+      isKnock: false,
+      injuryType: label,
+      injuryRounds: applyAgeRecoveryMultiplier(base, player.age, remainingSeasonRounds),
+      forcedSub: true,
+    };
+  }
+  // Severe / Season-ending (~1.5%): exact remaining rounds in the current season
+  return {
+    isKnock: false,
+    injuryType: 'Rotura de ligamento cruzado',
+    injuryRounds: remainingSeasonRounds,
+    forcedSub: true,
+  };
+}
+
+/**
+ * Computes medical risk multiplier from low stamina and older age.
+ */
+export function getMedicalRiskMultiplier(player: Pick<Player, 'stamina' | 'age'>): number {
+  let mult = 1.0;
+  if (player.stamina < 25) mult *= 2.3;
+  else if (player.stamina < 45) mult *= 1.55;
+
+  if (player.age >= 34) mult *= 1.65;
+  else if (player.age >= 31) mult *= 1.35;
+
+  return mult;
+}
+
+/**
+ * Computes exact minutes played (0..90), minuteIn and minuteOut for all participants of a match
+ * using its recorded starting lineups and timeline (substitutions, forced injuries without sub, red cards).
+ */
+export function computeMatchParticipation(
+  match: MatchRecord,
+  homeClub: Club,
+  awayClub: Club,
+  homePlayers: Player[],
+  awayPlayers: Player[]
+): Map<string, { clubId: string; side: 'home' | 'away'; slotPosition: Position; minuteIn: number; minuteOut: number; minutesPlayed: number }> {
+  const result = new Map<
+    string,
+    { clubId: string; side: 'home' | 'away'; slotPosition: Position; minuteIn: number; minuteOut: number; minutesPlayed: number }
+  >();
+
+  if (match.forfeit) return result;
+
+  const homeById = new Map(homePlayers.map((p) => [p.id, p]));
+  const awayById = new Map(awayPlayers.map((p) => [p.id, p]));
+  const homeSlotsDef = FORMATIONS[homeClub.tactics.formation].slots;
+  const awaySlotsDef = FORMATIONS[awayClub.tactics.formation].slots;
+
+  const seedSide = (
+    club: Club,
+    side: 'home' | 'away',
+    byId: Map<string, Player>,
+    slotsDef: { position: Position }[],
+    recordedIds?: (string | null)[]
+  ) => {
+    if (recordedIds) {
+      recordedIds.forEach((id, idx) => {
+        if (!id) return;
+        const p = byId.get(id);
+        if (!p) return;
+        result.set(p.id, {
+          clubId: club.id,
+          side,
+          slotPosition: slotsDef[idx]?.position ?? p.position,
+          minuteIn: 0,
+          minuteOut: 90,
+          minutesPlayed: 90,
+        });
+      });
+    } else {
+      const fallback = getClubStartingXISlots(club, Array.from(byId.values()));
+      for (const s of fallback) {
+        result.set(s.player.id, {
+          clubId: club.id,
+          side,
+          slotPosition: s.slotPosition,
+          minuteIn: 0,
+          minuteOut: 90,
+          minutesPlayed: 90,
+        });
+      }
+    }
+  };
+
+  seedSide(homeClub, 'home', homeById, homeSlotsDef, match.lineups?.home);
+  seedSide(awayClub, 'away', awayById, awaySlotsDef, match.lineups?.away);
+
+  for (const ev of match.timeline) {
+    const clampedMin = Math.max(1, Math.min(90, ev.minute));
+    if (ev.kind === 'red_card' && ev.playerId) {
+      const rec = result.get(ev.playerId);
+      if (rec) {
+        rec.minuteOut = Math.min(rec.minuteOut, clampedMin);
+      }
+    } else if (ev.kind === 'injury' && ev.forcedSub && ev.playerId) {
+      const rec = result.get(ev.playerId);
+      if (rec) {
+        rec.minuteOut = Math.min(rec.minuteOut, clampedMin);
+      }
+    } else if (ev.kind === 'substitution') {
+      if (ev.playerId) {
+        const outRec = result.get(ev.playerId);
+        if (outRec) {
+          outRec.minuteOut = Math.min(outRec.minuteOut, clampedMin);
+        }
+      }
+      if (ev.subInPlayerId) {
+        const side = ev.team === 'away' ? 'away' : 'home';
+        const club = side === 'home' ? homeClub : awayClub;
+        const byId = side === 'home' ? homeById : awayById;
+        const slotsDef = side === 'home' ? homeSlotsDef : awaySlotsDef;
+        const subPlayer = byId.get(ev.subInPlayerId);
+        const slotPos =
+          ev.slotIndex !== undefined && slotsDef[ev.slotIndex]
+            ? slotsDef[ev.slotIndex].position
+            : subPlayer?.position ?? 'MC';
+        result.set(ev.subInPlayerId, {
+          clubId: club.id,
+          side,
+          slotPosition: slotPos,
+          minuteIn: clampedMin,
+          minuteOut: 90,
+          minutesPlayed: Math.max(1, 90 - clampedMin),
+        });
+      }
+    }
+  }
+
+  for (const rec of result.values()) {
+    rec.minutesPlayed = Math.max(1, Math.min(90, rec.minuteOut - rec.minuteIn));
+  }
+
+  return result;
 }
 
 /**
@@ -244,8 +645,8 @@ export function computePartialMatchStats(
 }
 
 /**
- * Deterministically computes full post-match analytics (team stats, 11-player 0.0-10.0 ratings per side, MVP).
- * Works both during match generation and as a pure fallback for previously saved matches.
+ * Deterministically computes full post-match analytics (team stats, ratings for EVERY participant
+ * including injury substitutes with minuteIn/minuteOut/minutesPlayed, and MVP).
  */
 export function computeMatchAnalytics(
   match: MatchRecord,
@@ -255,14 +656,21 @@ export function computeMatchAnalytics(
   awayPlayers: Player[]
 ): MatchAnalytics {
   const { homeStats, awayStats } = computePartialMatchStats(match.timeline, TOTAL_MATCH_MINUTES);
-  const homeSlots = getClubStartingXISlots(homeClub, homePlayers);
-  const awaySlots = getClubStartingXISlots(awayClub, awayPlayers);
+  if (match.forfeit) {
+    return {
+      homeStats,
+      awayStats,
+      playerRatings: [],
+      mvpPlayerId: '',
+    };
+  }
 
+  const participation = computeMatchParticipation(match, homeClub, awayClub, homePlayers, awayPlayers);
+  const allPlayersById = new Map([...homePlayers, ...awayPlayers].map((p) => [p.id, p]));
   const ratingRng = createSeededRng(`ratings_${match.id}_s${match.season}_r${match.round}`);
 
-  const buildClubRatings = (
+  const buildRatingsForSide = (
     club: Club,
-    xiSlots: StartingXISlot[],
     side: 'home' | 'away',
     goalsFor: number,
     goalsAgainst: number
@@ -271,94 +679,111 @@ export function computeMatchAnalytics(
     const lost = goalsFor < goalsAgainst;
     const cleanSheet = goalsAgainst === 0;
 
-    return xiSlots.map(({ player: p, slotPosition, effectiveOvr }) => {
-      let goals = 0;
-      let penaltyGoals = 0;
-      let assists = 0;
-      let saves = 0;
-      let yellowCards = 0;
-      let redCard = false;
-      let injured = false;
-      let penaltyMissed = false;
+    const sideParticipants = Array.from(participation.entries()).filter(
+      ([, info]) => info.side === side
+    );
 
-      for (const ev of match.timeline) {
-        if (ev.team === side) {
-          if (ev.kind === 'goal' && ev.playerId === p.id) goals += 1;
-          if (ev.kind === 'penalty_goal' && ev.playerId === p.id) {
-            goals += 1;
-            penaltyGoals += 1;
-          }
-          if (ev.kind === 'goal' && ev.assistPlayerId === p.id) assists += 1;
-          if (ev.kind === 'penalty_missed' && ev.playerId === p.id) penaltyMissed = true;
-          if (ev.kind === 'yellow_card' && ev.playerId === p.id) yellowCards += 1;
-          if (ev.kind === 'red_card' && ev.playerId === p.id) {
-            redCard = true;
-            if (ev.isSecondYellow) yellowCards += 1;
-          }
-          if (ev.kind === 'injury' && ev.playerId === p.id) injured = true;
-        } else if (ev.team !== 'neutral') {
-          // Saves credited to opposing goalkeeper (player assigned to POR slot)
-          if (
-            (ev.kind === 'shot_saved' || (ev.kind === 'penalty_missed' && ev.keeperId)) &&
-            (ev.keeperId === p.id || (slotPosition === 'POR' && ev.keeperName === p.name))
-          ) {
-            saves += 1;
+    return sideParticipants
+      .map(([playerId, info]) => {
+        const p = allPlayersById.get(playerId);
+        if (!p) return null;
+        const effectiveOvr = getEffectiveOvr(p, info.slotPosition);
+
+        let goals = 0;
+        let penaltyGoals = 0;
+        let assists = 0;
+        let saves = 0;
+        let yellowCards = 0;
+        let redCard = false;
+        let injured = false;
+        let knocked = false;
+        let penaltyMissed = false;
+
+        for (const ev of match.timeline) {
+          if (ev.team === side) {
+            if (ev.kind === 'goal' && ev.playerId === p.id) goals += 1;
+            if (ev.kind === 'penalty_goal' && ev.playerId === p.id) {
+              goals += 1;
+              penaltyGoals += 1;
+            }
+            if (ev.kind === 'goal' && ev.assistPlayerId === p.id) assists += 1;
+            if (ev.kind === 'penalty_missed' && ev.playerId === p.id) penaltyMissed = true;
+            if (ev.kind === 'yellow_card' && ev.playerId === p.id) yellowCards += 1;
+            if (ev.kind === 'red_card' && ev.playerId === p.id) {
+              redCard = true;
+              if (ev.isSecondYellow) yellowCards += 1;
+            }
+            if (ev.kind === 'injury' && ev.playerId === p.id) {
+              if (ev.isKnock) knocked = true;
+              else injured = true;
+            }
+          } else if (ev.team !== 'neutral') {
+            if (
+              (ev.kind === 'shot_saved' || (ev.kind === 'penalty_missed' && ev.keeperId)) &&
+              (ev.keeperId === p.id || (info.slotPosition === 'POR' && ev.keeperName === p.name))
+            ) {
+              saves += 1;
+            }
           }
         }
-      }
 
-      // Base rating around 6.0 with small realistic effective OVR + match-flow jitter
-      const jitter = (ratingRng() - 0.42) * 0.7;
-      const ovrInfluence = ((effectiveOvr - 55) / 100) * 0.5;
-      let score = 6.0 + jitter + ovrInfluence;
+        const jitter = (ratingRng() - 0.42) * 0.7;
+        const ovrInfluence = ((effectiveOvr - 55) / 100) * 0.5;
+        let score = 6.0 + jitter + ovrInfluence;
 
-      if (won) score += 0.55;
-      else if (lost) score -= 0.35;
-      else score += 0.1;
+        if (won) score += 0.55;
+        else if (lost) score -= 0.35;
+        else score += 0.1;
 
-      const openPlayGoals = goals - penaltyGoals;
-      score += openPlayGoals * 1.15 + penaltyGoals * 0.85;
-      score += assists * 0.7;
-      score += Math.min(2.4, saves * 0.38);
+        const openPlayGoals = goals - penaltyGoals;
+        score += openPlayGoals * 1.15 + penaltyGoals * 0.85;
+        score += assists * 0.7;
+        score += Math.min(2.4, saves * 0.38);
 
-      const slotLine = getPositionLine(slotPosition);
-      if (slotLine === 'POR' || slotLine === 'DEF') {
-        if (cleanSheet) score += 0.65;
-        else score -= Math.min(1.6, goalsAgainst * 0.32);
-      }
+        const slotLine = getPositionLine(info.slotPosition);
+        if (slotLine === 'POR' || slotLine === 'DEF') {
+          if (cleanSheet) score += 0.65;
+          else score -= Math.min(1.6, goalsAgainst * 0.32);
+        }
 
-      score -= yellowCards * 0.35;
-      if (redCard) score -= 1.45;
-      if (penaltyMissed) score -= 0.85;
-      if (injured) score -= 0.15;
+        score -= yellowCards * 0.35;
+        if (redCard) score -= 1.45;
+        if (penaltyMissed) score -= 0.85;
+        if (injured) score -= 0.15;
 
-      const clamped = Math.max(3.0, Math.min(10.0, score));
-      const rounded = Math.round(clamped * 10) / 10;
+        const clamped = Math.max(3.0, Math.min(10.0, score));
+        const rounded = Math.round(clamped * 10) / 10;
 
-      return {
-        playerId: p.id,
-        clubId: club.id,
-        name: p.name,
-        nationality: p.nationality,
-        age: p.age,
-        position: p.position,
-        avatarSeed: p.avatarSeed,
-        ovr: p.ovr,
-        tier: getTierFromOvr(p.ovr),
-        goals,
-        assists,
-        saves,
-        yellowCards,
-        redCard,
-        injured,
-        penaltyMissed,
-        rating: rounded,
-      };
-    });
+        const ratingObj: MatchPlayerRating = {
+          playerId: p.id,
+          clubId: club.id,
+          name: p.name,
+          nationality: p.nationality,
+          age: p.age,
+          position: p.position,
+          avatarSeed: p.avatarSeed,
+          ovr: p.ovr,
+          tier: getTierFromOvr(p.ovr),
+          goals,
+          assists,
+          saves,
+          yellowCards,
+          redCard,
+          injured,
+          ...(knocked ? { knocked: true } : {}),
+          penaltyMissed,
+          minutesPlayed: info.minutesPlayed,
+          ...(info.minuteIn > 0 ? { minuteIn: info.minuteIn } : {}),
+          ...(info.minuteOut < 90 ? { minuteOut: info.minuteOut } : {}),
+          rating: rounded,
+        };
+        return ratingObj;
+      })
+      .filter((r): r is MatchPlayerRating => r !== null);
   };
 
-  const homeRatings = buildClubRatings(homeClub, homeSlots, 'home', match.homeScore, match.awayScore);
-  const awayRatings = buildClubRatings(awayClub, awaySlots, 'away', match.awayScore, match.homeScore);
+  const homeRatings = buildRatingsForSide(homeClub, 'home', match.homeScore, match.awayScore);
+  const awayRatings = buildRatingsForSide(awayClub, 'away', match.awayScore, match.homeScore);
   const allRatings = [...homeRatings, ...awayRatings];
 
   const winnerClubId =
@@ -387,35 +812,218 @@ export function computeMatchAnalytics(
 }
 
 /**
- * Deterministic match simulator: same inputs always produce identical timeline, score & analytics.
+ * Deterministic match simulator:
+ * - Resolves effective lineups via Assistant Coach (Option A) and handles < 7 player forfeits (0-3).
+ * - Handles realistic yellow cards, double yellow (1 round), weighted straight reds (72/18/7/3%).
+ * - Handles realistic medical incidents (knocks + short/medium/long/season-ending injuries),
+ *   low-stamina & age risk modifiers, knock relapse (~30%), and intelligent auto-subs (max 5/side).
  */
 export function simulateDeterministicMatch(
   match: MatchRecord,
   homeClub: Club,
   awayClub: Club,
   homePlayers: Player[],
-  awayPlayers: Player[]
+  awayPlayers: Player[],
+  totalRounds = 18
 ): MatchRecord {
   const rng = createSeededRng(
     `match_${match.id}_s${match.season}_r${match.round}_${homeClub.id}_${awayClub.id}`
   );
-  const homeR = computeTeamRatings(homeClub, homePlayers, true);
-  const awayR = computeTeamRatings(awayClub, awayPlayers, false);
+
+  const homeEff = resolveEffectiveMatchLineup(homeClub, homePlayers);
+  const awayEff = resolveEffectiveMatchLineup(awayClub, awayPlayers);
+
+  const recordedLineups = {
+    home: homeEff.slots.map((s) => s?.player.id ?? null),
+    away: awayEff.slots.map((s) => s?.player.id ?? null),
+  };
+
+  // Technical forfeit if either club has fewer than 7 available players
+  if (homeEff.isForfeit || awayEff.isForfeit) {
+    const bothForfeit = homeEff.isForfeit && awayEff.isForfeit;
+    const homeScore = bothForfeit ? 0 : homeEff.isForfeit ? 0 : 3;
+    const awayScore = bothForfeit ? 0 : awayEff.isForfeit ? 0 : 3;
+    const reason = bothForfeit
+      ? `Doble incomparecencia técnica (${homeClub.shortName}: ${homeEff.availableCount} disp., ${awayClub.shortName}: ${awayEff.availableCount} disp.; mínimo 7). Sin puntos para ambos clubes.`
+      : homeEff.isForfeit
+        ? `Derrota técnica 0–3 de ${homeClub.clubName} por incomparecencia (${homeEff.availableCount} jugadores disponibles; mínimo 7).`
+        : `Derrota técnica 3–0 de ${awayClub.clubName} por incomparecencia (${awayEff.availableCount} jugadores disponibles; mínimo 7).`;
+
+    const forfeit: MatchForfeitInfo = {
+      homeForfeit: homeEff.isForfeit,
+      awayForfeit: awayEff.isForfeit,
+      homeAvailable: homeEff.availableCount,
+      awayAvailable: awayEff.availableCount,
+      reason,
+    };
+
+    const timeline: MatchEvent[] = [
+      {
+        minute: 0,
+        kind: 'kickoff',
+        team: 'neutral',
+        ballZone: 0,
+        ballY: 0.5,
+        text: reason,
+        homeScore,
+        awayScore,
+      },
+      {
+        minute: TOTAL_MATCH_MINUTES,
+        kind: 'fulltime',
+        team: 'neutral',
+        ballZone: 0,
+        ballY: 0.5,
+        text: `Acta cerrada: ${homeClub.clubName} ${homeScore} - ${awayScore} ${awayClub.clubName}. ${reason}`,
+        homeScore,
+        awayScore,
+      },
+    ];
+
+    const forfeitRecord: MatchRecord = {
+      ...match,
+      status: 'finished',
+      homeScore,
+      awayScore,
+      timeline,
+      lineups: recordedLineups,
+      forfeit,
+    };
+    return {
+      ...forfeitRecord,
+      analytics: computeMatchAnalytics(forfeitRecord, homeClub, awayClub, homePlayers, awayPlayers),
+    };
+  }
+
+  // Mutable live pitch state (11 slots per team + remaining available bench)
+  const homeSlots: (StartingXISlot | null)[] = [...homeEff.slots];
+  const awaySlots: (StartingXISlot | null)[] = [...awayEff.slots];
+  const homeBench: Player[] = [...homeEff.bench];
+  const awayBench: Player[] = [...awayEff.bench];
+  const subsUsed = { home: 0, away: 0 };
+
+  const yellowSet = new Set<string>();
+  const redSet = new Set<string>();
+  const hurtThisMatchSet = new Set<string>();
+  const knockedRuntimeIds = new Set<string>();
+
+  // Pre-schedule ~30% relapse risk for any player entering the match already 'Tocado'
+  const scheduledRelapseMinute = new Map<string, number>();
+  for (const s of [...homeSlots, ...awaySlots]) {
+    if (s && isPlayerKnocked(s.player) && rng() < 0.3) {
+      scheduledRelapseMinute.set(s.player.id, 18 + Math.floor(rng() * 65)); // min 18..82
+    }
+  }
+
+  let homeR = computeRatingsFromSlots(homeClub, homeSlots, true, knockedRuntimeIds);
+  let awayR = computeRatingsFromSlots(awayClub, awaySlots, false, knockedRuntimeIds);
+
+  const refreshRatings = () => {
+    homeR = computeRatingsFromSlots(homeClub, homeSlots, true, knockedRuntimeIds);
+    awayR = computeRatingsFromSlots(awayClub, awaySlots, false, knockedRuntimeIds);
+  };
 
   const timeline: MatchEvent[] = [];
   let homeScore = 0;
   let awayScore = 0;
   let ballZone = 0;
 
-  const yellowSet = new Set<string>();
-  const redSet = new Set<string>();
-  const injuredSet = new Set<string>();
-
   const pickActive = (list: Player[], fallback: Player[]): Player | undefined => {
-    const avail = list.filter((p) => !redSet.has(p.id) && !injuredSet.has(p.id));
+    const avail = list.filter((p) => !redSet.has(p.id));
     const pool = avail.length > 0 ? avail : fallback.filter((p) => !redSet.has(p.id));
-    if (pool.length === 0) return fallback[0];
+    if (pool.length === 0) return undefined;
     return pool[Math.floor(rng() * pool.length)];
+  };
+
+  const triggerInjuryOnSlot = (
+    side: 'home' | 'away',
+    slotIdx: number,
+    minute: number,
+    forceRealInjury: boolean
+  ) => {
+    const slotsArr = side === 'home' ? homeSlots : awaySlots;
+    const benchArr = side === 'home' ? homeBench : awayBench;
+    const club = side === 'home' ? homeClub : awayClub;
+    const slot = slotsArr[slotIdx];
+    if (!slot || redSet.has(slot.player.id) || hurtThisMatchSet.has(slot.player.id)) return;
+
+    const hurt = slot.player;
+    const incident = rollMedicalIncident(rng, hurt, match.round, totalRounds, forceRealInjury);
+    hurtThisMatchSet.add(hurt.id);
+
+    if (incident.isKnock) {
+      knockedRuntimeIds.add(hurt.id);
+    }
+
+    const relapsePrefix = forceRealInjury ? '¡Recaída! ' : '';
+    const injuryText = incident.isKnock
+      ? `${hurt.name} (${club.shortName}) queda tocado (${incident.injuryType}).${incident.forcedSub ? ' No puede seguir.' : ' Aguanta sobre el césped.'}`
+      : `${relapsePrefix}Lesión de ${hurt.name} (${club.shortName}): ${incident.injuryType} (${incident.injuryRounds} jor.).`;
+
+    timeline.push({
+      minute,
+      kind: 'injury',
+      team: side,
+      ballZone,
+      ballY: 0.5,
+      playerId: hurt.id,
+      playerName: hurt.name,
+      slotIndex: slotIdx,
+      isKnock: incident.isKnock,
+      injuryType: incident.injuryType,
+      injuryRounds: incident.injuryRounds,
+      forcedSub: incident.forcedSub,
+      text: injuryText,
+      homeScore,
+      awayScore,
+    });
+
+    if (incident.forcedSub) {
+      if (subsUsed[side] < MAX_INJURY_SUBS_PER_TEAM) {
+        const sub = pickBestInjurySubstitute(benchArr, slot.slotPosition);
+        if (sub) {
+          const bIdx = benchArr.findIndex((b) => b.id === sub.id);
+          if (bIdx >= 0) benchArr.splice(bIdx, 1);
+          subsUsed[side] += 1;
+          slotsArr[slotIdx] = {
+            slotIndex: slotIdx,
+            slotPosition: slot.slotPosition,
+            player: sub,
+            compatibility: getPositionCompatibility(sub.position, slot.slotPosition),
+            effectiveOvr: getEffectiveOvr(sub, slot.slotPosition),
+          };
+          if (isPlayerKnocked(sub) && minute < 78 && rng() < 0.3) {
+            scheduledRelapseMinute.set(
+              sub.id,
+              Math.min(88, minute + 6 + Math.floor(rng() * Math.max(1, 82 - minute)))
+            );
+          }
+          timeline.push({
+            minute,
+            kind: 'substitution',
+            team: side,
+            ballZone,
+            ballY: 0.5,
+            playerId: hurt.id,
+            playerName: hurt.name,
+            subInPlayerId: sub.id,
+            subInPlayerName: sub.name,
+            slotIndex: slotIdx,
+            text: `Cambio automático (${club.shortName}): entra ${sub.name} por ${hurt.name}.`,
+            homeScore,
+            awayScore,
+          });
+        } else {
+          // No available bench players left -> team plays short-handed
+          slotsArr[slotIdx] = null;
+        }
+      } else {
+        // Already used all 5 substitutions -> team plays short-handed
+        slotsArr[slotIdx] = null;
+      }
+    }
+
+    refreshRatings();
   };
 
   timeline.push({
@@ -428,8 +1036,6 @@ export function simulateDeterministicMatch(
     homeScore: 0,
     awayScore: 0,
   });
-
-  const homeMidShare = homeR.mid / (homeR.mid + awayR.mid);
 
   for (let minute = 1; minute <= TOTAL_MATCH_MINUTES; minute++) {
     if (minute === 46) {
@@ -445,12 +1051,26 @@ export function simulateDeterministicMatch(
       });
     }
 
-    // Red-card numerical disadvantage slightly affects possession share
-    const homeReds = homeR.starters.filter((p) => redSet.has(p.id)).length;
-    const awayReds = awayR.starters.filter((p) => redSet.has(p.id)).length;
+    // Check scheduled knock relapses for players currently on the pitch
+    for (const side of ['home', 'away'] as const) {
+      const slotsArr = side === 'home' ? homeSlots : awaySlots;
+      for (let i = 0; i < slotsArr.length; i++) {
+        const s = slotsArr[i];
+        if (!s) continue;
+        if (scheduledRelapseMinute.get(s.player.id) === minute) {
+          scheduledRelapseMinute.delete(s.player.id);
+          triggerInjuryOnSlot(side, i, minute, true);
+        }
+      }
+    }
+
+    // Count active players on pitch per team (accounts for red cards AND empty slots)
+    const homeActiveCount = homeSlots.filter((s) => s !== null && !redSet.has(s.player.id)).length;
+    const awayActiveCount = awaySlots.filter((s) => s !== null && !redSet.has(s.player.id)).length;
+    const homeMidShare = homeR.mid / (homeR.mid + awayR.mid);
     const adjMidShare = Math.max(
-      0.22,
-      Math.min(0.78, homeMidShare + (awayReds - homeReds) * 0.07)
+      0.18,
+      Math.min(0.82, homeMidShare + (homeActiveCount - awayActiveCount) * 0.06)
     );
 
     const homeHasBall = rng() < adjMidShare * 0.92 + 0.04;
@@ -472,13 +1092,13 @@ export function simulateDeterministicMatch(
     if (roll < 0.0022) {
       // Rare Penalty kick (~18-20% of matches)
       const taker = pickActive(atkR.attackers, atkR.starters);
-      const keeper = defR.keeper;
+      const keeper = defR.keeper && !redSet.has(defR.keeper.id) ? defR.keeper : undefined;
       const takerName = taker?.name ?? atkClub.shortName;
       const keeperName = keeper?.name ?? `Portero ${defClub.shortName}`;
       const takerMult = taker ? (atkR.slotMultiplierByPlayerId.get(taker.id) ?? 1) : 1;
       const keeperMult = keeper ? (defR.slotMultiplierByPlayerId.get(keeper.id) ?? 1) : 1;
       const effTakerAtk = (taker?.stats.atk ?? 60) * takerMult;
-      const effKeeperGk = (keeper?.stats.gk ?? 58) * keeperMult;
+      const effKeeperGk = (keeper?.stats.gk ?? 50) * keeperMult;
       const convProb = Math.max(0.64, Math.min(0.88, 0.76 + (effTakerAtk - effKeeperGk) / 220));
 
       if (rng() < convProb) {
@@ -522,7 +1142,7 @@ export function simulateDeterministicMatch(
       }
     } else if (roll < chanceProb) {
       const shooter = pickActive(atkR.attackers, atkR.starters);
-      const keeper = defR.keeper;
+      const keeper = defR.keeper && !redSet.has(defR.keeper.id) ? defR.keeper : undefined;
       const shooterName = shooter?.name ?? atkClub.shortName;
       const keeperName = keeper?.name ?? `Portero ${defClub.shortName}`;
 
@@ -537,7 +1157,6 @@ export function simulateDeterministicMatch(
         if (homeHasBall) homeScore++;
         else awayScore++;
 
-        // Pick realistic assistant (~72% of open-play goals)
         const assistCandidates = atkR.outfield.filter((p) => p.id !== shooter?.id && !redSet.has(p.id));
         const assister =
           assistCandidates.length > 0 && rng() < 0.72
@@ -592,15 +1211,25 @@ export function simulateDeterministicMatch(
           awayScore,
         });
       }
-    } else if (roll < chanceProb + 0.024) {
-      // Disciplinary card (yellow, second yellow -> red, or rare straight red)
+    } else if (roll < chanceProb + 0.036) {
+      // Realistic card frequency (~3-4 yellows total per match; ~0.13-0.15 reds including double yellows)
       const offender = pickActive(defR.defenders, defR.outfield);
       const offenderName = offender?.name ?? defClub.shortName;
-      const straightRed = rng() < 0.05 && redSet.size < 2;
+      const alreadyYellow = offender ? yellowSet.has(offender.id) : false;
+      const straightRed = rng() < 0.022 && redSet.size < 2;
+      // Avoid excessive double yellows while keeping them realistically present
+      const triggerSecondYellow = alreadyYellow && rng() < 0.32 && redSet.size < 3;
 
-      if (offender && (straightRed || yellowSet.has(offender.id)) && redSet.size < 3) {
-        const isSecond = yellowSet.has(offender.id);
+      if (offender && (straightRed || triggerSecondYellow) && redSet.size < 3) {
+        const isSecond = triggerSecondYellow && !straightRed;
+        const suspRounds = isSecond ? 1 : rollStraightRedSuspensionRounds(rng());
         redSet.add(offender.id);
+        // Remove sent-off player from live slot (cannot be substituted)
+        const defSlotsArr = defendingTeam === 'home' ? homeSlots : awaySlots;
+        const offSlotIdx = defSlotsArr.findIndex((s) => s?.player.id === offender.id);
+        if (offSlotIdx >= 0) defSlotsArr[offSlotIdx] = null;
+        refreshRatings();
+
         timeline.push({
           minute,
           kind: 'red_card',
@@ -609,48 +1238,72 @@ export function simulateDeterministicMatch(
           ballY,
           playerId: offender.id,
           playerName: offenderName,
+          slotIndex: offSlotIdx >= 0 ? offSlotIdx : undefined,
           isSecondYellow: isSecond,
+          suspensionRounds: suspRounds,
           text: isSecond
-            ? `¡Segunda amarilla y ROJA para ${offenderName} (${defClub.shortName})! Su equipo queda con uno menos.`
-            : `¡TARJETA ROJA directa para ${offenderName} (${defClub.shortName}) por entrada muy dura!`,
+            ? `¡Segunda amarilla y ROJA para ${offenderName} (${defClub.shortName})! Sanción: 1 jornada.`
+            : `¡TARJETA ROJA directa para ${offenderName} (${defClub.shortName})! (${suspRounds} ${suspRounds === 1 ? 'jornada' : 'jornadas'}).`,
           homeScore,
           awayScore,
         });
-      } else {
-        if (offender) yellowSet.add(offender.id);
+      } else if (offender && !alreadyYellow) {
+        yellowSet.add(offender.id);
         timeline.push({
           minute,
           kind: 'yellow_card',
           team: defendingTeam,
           ballZone,
           ballY,
-          playerId: offender?.id,
+          playerId: offender.id,
           playerName: offenderName,
           text: `Tarjeta amarilla para ${offenderName} (${defClub.shortName}) por cortar la contra.`,
           homeScore,
           awayScore,
         });
-      }
-    } else if (roll < chanceProb + 0.0255 && injuredSet.size < 1 && minute > 15 && minute < 85) {
-      // Occasional injury (~10-12% of matches)
-      const hurt = pickActive(atkR.outfield, atkR.starters);
-      if (hurt) {
-        injuredSet.add(hurt.id);
+      } else if (offender) {
+        // Already on a yellow and spared a second booking -> warning foul
         timeline.push({
           minute,
-          kind: 'injury',
-          team: attackingTeam,
+          kind: 'foul',
+          team: defendingTeam,
           ballZone,
           ballY,
-          playerId: hurt.id,
-          playerName: hurt.name,
-          text: `Lesión muscular de ${hurt.name} (${atkClub.shortName}). Recibe asistencia en la banda.`,
+          playerId: offender.id,
+          playerName: offenderName,
+          text: `Falta de ${offenderName} (${defClub.shortName}); el árbitro le advierte al tener amarilla.`,
           homeScore,
           awayScore,
         });
       }
-    } else if (roll < chanceProb + 0.115) {
-      // Tactical foul (tracks team foul stats cleanly)
+    } else if (roll < chanceProb + 0.0392 && hurtThisMatchSet.size < 3 && minute > 8 && minute < 88) {
+      // Medical incident (~0.18-0.22/match base, dynamically weighted by low stamina & age)
+      const side: 'home' | 'away' = rng() < 0.5 ? attackingTeam : defendingTeam;
+      const slotsArr = side === 'home' ? homeSlots : awaySlots;
+      const candidateIndices = slotsArr
+        .map((s, idx) => (s && !redSet.has(s.player.id) && !hurtThisMatchSet.has(s.player.id) ? idx : -1))
+        .filter((idx) => idx >= 0);
+
+      if (candidateIndices.length > 0) {
+        // Weighted pick favoring tired (<45% / <25%) and older (>=31) players
+        const weights = candidateIndices.map((idx) => getMedicalRiskMultiplier(slotsArr[idx]!.player));
+        const totalWeight = weights.reduce((a, b) => a + b, 0);
+        const avgMult = totalWeight / weights.length;
+        // Base acceptance scales gently with team fatigue/age average
+        if (rng() < Math.min(1, 0.65 * avgMult)) {
+          let target = rng() * totalWeight;
+          let chosenIdx = candidateIndices[0];
+          for (let k = 0; k < candidateIndices.length; k++) {
+            target -= weights[k];
+            if (target <= 0) {
+              chosenIdx = candidateIndices[k];
+              break;
+            }
+          }
+          triggerInjuryOnSlot(side, chosenIdx, minute, false);
+        }
+      }
+    } else if (roll < chanceProb + 0.125) {
       const offender = pickActive(defR.defenders, defR.outfield);
       timeline.push({
         minute,
@@ -695,6 +1348,7 @@ export function simulateDeterministicMatch(
     homeScore,
     awayScore,
     timeline,
+    lineups: recordedLineups,
   };
 
   const analytics = computeMatchAnalytics(
@@ -713,7 +1367,6 @@ export function simulateDeterministicMatch(
 
 /**
  * Computes the synchronized match minute for all clients from match start timestamp.
- * 1x speed = 6 real minutes (360s) for 94 game minutes (~3.83s per match minute, ~15.7 match min / real min).
  */
 export function getSynchronizedMatchMinute(
   startMs: number,
@@ -728,8 +1381,14 @@ export function getSynchronizedMatchMinute(
 }
 
 /**
- * Settles a finished match: gate receipts (home), prorated sponsors, prorated salaries,
- * fan happiness, standings, stamina drain/recovery, and (in Arcade Mode) performance-based stat evolution.
+ * Settles a finished match:
+ * - Standings (including 0-3 forfeit & 0-pt double forfeit), gate receipts, sponsors, salaries, fan happiness.
+ * - Ticks down existing pre-match injuries & suspensions (-1 round).
+ * - Heals pre-match 'Tocado' players who rested (0 minutes played).
+ * - Applies proportional stamina drain (-14 * minutesPlayed / 90) and bench recovery (+18 for 0 min).
+ * - Applies NEW yellow cards (5 yellows -> 1 round + reset), double yellows (1 round, no yellow cycle add),
+ *   straight reds (1-4 rounds), and NEW knocks/injuries earned during this match.
+ * - Applies Arcade Mode performance-based stat evolution when enabled.
  */
 export function applyMatchSettlement(
   match: MatchRecord,
@@ -742,6 +1401,7 @@ export function applyMatchSettlement(
   updatedClubs: Club[];
   updatedPlayers: Player[];
   performanceChanges: MatchPerformanceChange[];
+  incidents: MatchSettlementIncident[];
 } {
   const home = clubs.find((c) => c.id === match.homeClubId);
   const away = clubs.find((c) => c.id === match.awayClubId);
@@ -751,22 +1411,32 @@ export function applyMatchSettlement(
       updatedClubs: clubs,
       updatedPlayers: players,
       performanceChanges: [],
+      incidents: [],
     };
   }
 
-  const homeOutcome: 'win' | 'draw' | 'loss' =
-    match.homeScore > match.awayScore ? 'win' : match.homeScore === match.awayScore ? 'draw' : 'loss';
-  const awayOutcome: 'win' | 'draw' | 'loss' =
-    match.awayScore > match.homeScore ? 'win' : match.awayScore === match.homeScore ? 'draw' : 'loss';
+  const doubleForfeit = Boolean(match.forfeit?.homeForfeit && match.forfeit?.awayForfeit);
+  const homeOutcome: 'win' | 'draw' | 'loss' = doubleForfeit
+    ? 'loss'
+    : match.homeScore > match.awayScore
+      ? 'win'
+      : match.homeScore === match.awayScore
+        ? 'draw'
+        : 'loss';
+  const awayOutcome: 'win' | 'draw' | 'loss' = doubleForfeit
+    ? 'loss'
+    : match.awayScore > match.homeScore
+      ? 'win'
+      : match.awayScore === match.homeScore
+        ? 'draw'
+        : 'loss';
 
   const homePlayers = players.filter((p) => p.ownerClubId === home.id);
   const awayPlayers = players.filter((p) => p.ownerClubId === away.id);
 
-  const homeGate = calculateAttendanceAndGateReceipts(
-    home.stadiumLevel,
-    home.ticketPrice,
-    home.fanHappiness
-  );
+  const homeGate = match.forfeit
+    ? { attendance: 0, gateReceipts: 0 }
+    : calculateAttendanceAndGateReceipts(home.stadiumLevel, home.ticketPrice, home.fanHappiness);
   const homeSponsor = calculateProratedSponsorIncome(home.sponsors, totalRounds);
   const homeSalary = calculateProratedSalaryExpense(homePlayers, totalRounds);
   const homeHappyDelta = calculateFanHappinessDelta(homeOutcome, home.ticketPrice, true);
@@ -795,10 +1465,16 @@ export function applyMatchSettlement(
     fanHappinessDelta: awayHappyDelta,
   };
 
-  const updateStanding = (club: Club, gf: number, ga: number, econ: MatchEconomicsBreakdown): Club => {
-    const win = gf > ga ? 1 : 0;
-    const draw = gf === ga ? 1 : 0;
-    const loss = gf < ga ? 1 : 0;
+  const updateStanding = (
+    club: Club,
+    gf: number,
+    ga: number,
+    econ: MatchEconomicsBreakdown,
+    isDoubleForfeit: boolean
+  ): Club => {
+    const win = !isDoubleForfeit && gf > ga ? 1 : 0;
+    const draw = !isDoubleForfeit && gf === ga ? 1 : 0;
+    const loss = isDoubleForfeit || gf < ga ? 1 : 0;
     return {
       ...club,
       budget: Math.round(club.budget + econ.netBalance),
@@ -816,20 +1492,59 @@ export function applyMatchSettlement(
   };
 
   const updatedClubs = clubs.map((c) => {
-    if (c.id === home.id) return updateStanding(c, match.homeScore, match.awayScore, homeEcon);
-    if (c.id === away.id) return updateStanding(c, match.awayScore, match.homeScore, awayEcon);
+    if (c.id === home.id) return updateStanding(c, match.homeScore, match.awayScore, homeEcon, doubleForfeit);
+    if (c.id === away.id) return updateStanding(c, match.awayScore, match.homeScore, awayEcon, doubleForfeit);
     return c;
   });
 
   const analytics =
     match.analytics ?? computeMatchAnalytics(match, home, away, homePlayers, awayPlayers);
 
-  // Build performance-based stat deltas for Arcade Mode (replaces daily minigame training)
+  // Extract minutes played and in-match disciplinary / medical events
+  const participation = computeMatchParticipation(match, home, away, homePlayers, awayPlayers);
+
+  const singleYellowIds = new Set<string>();
+  const redCardByPlayerId = new Map<string, { reason: SuspensionReason; rounds: number }>();
+  const injuryByPlayerId = new Map<
+    string,
+    { isKnock: boolean; injuryType: string; injuryRounds: number }
+  >();
+
+  if (!match.forfeit) {
+    for (const ev of match.timeline) {
+      if (ev.kind === 'yellow_card' && ev.playerId) {
+        singleYellowIds.add(ev.playerId);
+      } else if (ev.kind === 'red_card' && ev.playerId) {
+        if (ev.isSecondYellow) {
+          // Double yellow does NOT add to the 5-yellow accumulation cycle
+          singleYellowIds.delete(ev.playerId);
+          redCardByPlayerId.set(ev.playerId, {
+            reason: 'double_yellow',
+            rounds: Math.max(1, ev.suspensionRounds ?? 1),
+          });
+        } else {
+          redCardByPlayerId.set(ev.playerId, {
+            reason: 'red_direct',
+            rounds: Math.max(1, ev.suspensionRounds ?? 1),
+          });
+        }
+      } else if (ev.kind === 'injury' && ev.playerId) {
+        const isKnock = Boolean(ev.isKnock);
+        injuryByPlayerId.set(ev.playerId, {
+          isKnock,
+          injuryType: ev.injuryType ?? (isKnock ? 'Molestias' : 'Lesión muscular'),
+          injuryRounds: isKnock ? 0 : Math.max(1, ev.injuryRounds ?? 1),
+        });
+      }
+    }
+  }
+
+  // Build performance-based stat deltas for Arcade Mode
   const perfDeltaByPlayerId = new Map<
     string,
     { statKey: keyof PlayerStats; delta: number; rating: number }
   >();
-  if (options?.applyPerformanceStats) {
+  if (options?.applyPerformanceStats && !match.forfeit) {
     for (const r of analytics.playerRatings) {
       const change = getMatchPerformanceStatChange(
         r.rating,
@@ -842,19 +1557,117 @@ export function applyMatchSettlement(
     }
   }
 
-  // Stamina drain for starters (-14), recovery for bench (+18), plus optional Arcade performance stats
-  const starterIds = new Set([...home.tactics.starterIds, ...away.tactics.starterIds]);
   const involvedClubIds = new Set([home.id, away.id]);
+  const clubById = new Map(clubs.map((c) => [c.id, c]));
   const performanceChanges: MatchPerformanceChange[] = [];
+  const incidents: MatchSettlementIncident[] = [];
+
+  if (match.forfeit) {
+    incidents.push({
+      kind: 'forfeit',
+      message: match.forfeit.reason,
+    });
+  }
 
   const updatedPlayers = players.map((p) => {
     if (!p.ownerClubId || !involvedClubIds.has(p.ownerClubId)) return p;
-    const staminaDelta = starterIds.has(p.id) ? -14 : 18;
+
+    const part = participation.get(p.id);
+    const minutesPlayed = part?.minutesPlayed ?? 0;
+
+    // 1. Proportional stamina drain for minutes played, or +18 recovery if rested (0 min)
+    const staminaDelta =
+      minutesPlayed > 0 ? -Math.round(14 * (minutesPlayed / 90)) : 18;
+    const nextStamina = Math.max(15, Math.min(100, p.stamina + staminaDelta));
+
+    // 2. Tick down PRE-MATCH injuries and suspensions (-1 round served during this round)
+    let healthStatus = getPlayerHealthStatus(p);
+    let injuryRounds = getPlayerInjuryRounds(p);
+    let injuryType = p.injuryType;
+
+    if (healthStatus === 'injured' && injuryRounds > 0) {
+      injuryRounds = Math.max(0, injuryRounds - 1);
+      if (injuryRounds === 0) {
+        healthStatus = 'healthy';
+        injuryType = undefined;
+      }
+    } else if (healthStatus === 'knock' && minutesPlayed === 0) {
+      // Rested 'Tocado' players heal automatically to healthy after 0 minutes played
+      healthStatus = 'healthy';
+      injuryType = undefined;
+    }
+
+    let suspRounds = getPlayerSuspensionRounds(p);
+    let suspReason = p.suspensionReason;
+    if (suspRounds > 0) {
+      suspRounds = Math.max(0, suspRounds - 1);
+      if (suspRounds === 0) {
+        suspReason = undefined;
+      }
+    }
+
+    let yellows = getPlayerYellowCards(p);
+
+    // 3. Apply NEW disciplinary sanctions earned during this match (served starting next round)
+    const redCard = redCardByPlayerId.get(p.id);
+    if (redCard) {
+      suspRounds = Math.max(suspRounds, redCard.rounds);
+      suspReason = redCard.reason;
+      if (redCard.rounds >= 2) {
+        const clubName = clubById.get(p.ownerClubId)?.shortName ?? '';
+        incidents.push({
+          kind: 'suspension',
+          message: `🟥 ${p.name} (${clubName}) sancionado ${redCard.rounds} jornadas (${getSuspensionReasonLabel(redCard.reason)}).`,
+        });
+      }
+    }
+
+    if (singleYellowIds.has(p.id)) {
+      yellows += 1;
+      if (yellows >= 5) {
+        yellows = 0;
+        if (!redCard) {
+          suspRounds = Math.max(suspRounds, 1);
+          suspReason = 'yellow_accumulation';
+        }
+      }
+    }
+
+    // 4. Apply NEW medical incidents suffered during this match (served starting next round)
+    const newInjury = injuryByPlayerId.get(p.id);
+    if (newInjury) {
+      if (newInjury.isKnock) {
+        healthStatus = 'knock';
+        injuryRounds = 0;
+        injuryType = newInjury.injuryType;
+      } else {
+        healthStatus = 'injured';
+        injuryRounds = newInjury.injuryRounds;
+        injuryType = newInjury.injuryType;
+        if (newInjury.injuryRounds >= 3) {
+          const clubName = clubById.get(p.ownerClubId)?.shortName ?? '';
+          incidents.push({
+            kind: 'injury',
+            message: `🚑 ${p.name} (${clubName}): ${newInjury.injuryType} (${newInjury.injuryRounds} jornadas de baja).`,
+          });
+        }
+      }
+    }
+
     let nextPlayer: Player = {
       ...p,
-      stamina: Math.max(25, Math.min(100, p.stamina + staminaDelta)),
+      stamina: nextStamina,
+      healthStatus,
+      injuryRoundsRemaining: injuryRounds,
+      yellowCardsSeason: yellows,
+      suspensionRoundsRemaining: suspRounds,
     };
+    if (injuryType && healthStatus !== 'healthy') nextPlayer.injuryType = injuryType;
+    else delete nextPlayer.injuryType;
+    if (suspReason && suspRounds > 0) nextPlayer.suspensionReason = suspReason;
+    else delete nextPlayer.suspensionReason;
 
+    // 5. Arcade Mode match performance stat progression
     const perfChange = perfDeltaByPlayerId.get(p.id);
     if (perfChange) {
       const ovrBefore = nextPlayer.ovr;
@@ -904,5 +1717,6 @@ export function applyMatchSettlement(
     updatedClubs,
     updatedPlayers,
     performanceChanges,
+    incidents,
   };
 }

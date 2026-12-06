@@ -12,7 +12,7 @@ import { ClubCrest } from '../components/ClubCrest';
 import { CountryFlag } from '../components/CountryFlag';
 import { getTierFromOvr, PlayerAvatar } from '../components/PlayerAvatar';
 import { isAudioMuted, setAudioMuted, sfx } from '../components/AudioFx';
-import { MatchPitchCanvas } from './MatchPitchCanvas';
+import { MatchPitchCanvas, type PitchSlotVisual } from './MatchPitchCanvas';
 import { MatchPreviewView, type ArcadeReadyControlProps } from './MatchPreviewView';
 import { MatchSummaryView } from './MatchSummaryView';
 
@@ -56,6 +56,7 @@ function isFeedEvent(ev: MatchEvent): boolean {
     ev.kind === 'yellow_card' ||
     ev.kind === 'red_card' ||
     ev.kind === 'injury' ||
+    ev.kind === 'substitution' ||
     ev.kind === 'shot_saved' ||
     ev.kind === 'halftime' ||
     ev.kind === 'fulltime'
@@ -76,6 +77,8 @@ function getEventBadge(kind: MatchEvent['kind']): { icon: string; accent: string
       return { icon: '🟥', accent: 'text-[#FCA5A5] bg-[#DC2626]/20 border-[#DC2626]/45', label: 'ROJA' };
     case 'injury':
       return { icon: '🚑', accent: 'text-[#FDBA74] bg-[#EA580C]/15 border-[#EA580C]/40', label: 'LESIÓN' };
+    case 'substitution':
+      return { icon: '🔄', accent: 'text-[#7DD3FC] bg-[#0284C7]/20 border-[#38BDF8]/45', label: 'CAMBIO' };
     case 'shot_saved':
       return { icon: '🧤', accent: 'text-[#7DD3FC] bg-[#0284C7]/15 border-[#38BDF8]/35', label: 'PARADA' };
     case 'halftime':
@@ -209,7 +212,7 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
   const viewPhase: 'preview' | 'live' | 'summary' =
     match.status === 'scheduled'
       ? 'preview'
-      : match.status === 'finished' || skippedToEnd || (currentMinute >= TOTAL_MATCH_MINUTES && !visualPause)
+      : match.forfeit || match.status === 'finished' || skippedToEnd || (currentMinute >= TOTAL_MATCH_MINUTES && !visualPause)
         ? 'summary'
         : 'live';
 
@@ -328,18 +331,77 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
     else if (latestEvent.kind === 'kickoff' || latestEvent.kind === 'fulltime') sfx.whistle();
   }, [latestEvent, viewPhase]);
 
-  // Active red card counts by currentMinute (so pitch reflects expulsions live)
-  const { homeRedCards, awayRedCards } = useMemo(() => {
-    let h = 0;
-    let a = 0;
+  // Active red cards & live pitch slot states (empty slots, expulsions, and injury substitutions)
+  const { homeRedCards, awayRedCards, homeSlotStates, awaySlotStates } = useMemo(() => {
+    let hRed = 0;
+    let aRed = 0;
+    const hStates: PitchSlotVisual[] = Array.from({ length: 11 }, (_, idx) => ({
+      active: match.lineups ? match.lineups.home[idx] !== null : true,
+      isSub: false,
+    }));
+    const aStates: PitchSlotVisual[] = Array.from({ length: 11 }, (_, idx) => ({
+      active: match.lineups ? match.lineups.away[idx] !== null : true,
+      isSub: false,
+    }));
+    const hIds: (string | null)[] = match.lineups
+      ? [...match.lineups.home]
+      : Array.from({ length: 11 }, () => 'p');
+    const aIds: (string | null)[] = match.lineups
+      ? [...match.lineups.away]
+      : Array.from({ length: 11 }, () => 'p');
+
+    const findSlotIdx = (
+      ids: (string | null)[],
+      states: PitchSlotVisual[],
+      ev: MatchEvent
+    ): number => {
+      if (typeof ev.slotIndex === 'number' && ev.slotIndex >= 0 && ev.slotIndex < 11) {
+        return ev.slotIndex;
+      }
+      if (ev.playerId) {
+        const idx = ids.indexOf(ev.playerId);
+        if (idx >= 0) return idx;
+      }
+      for (let i = 10; i >= 1; i--) {
+        if (states[i].active) return i;
+      }
+      return -1;
+    };
+
     for (const ev of visibleEvents) {
+      const states = ev.team === 'home' ? hStates : ev.team === 'away' ? aStates : null;
+      const ids = ev.team === 'home' ? hIds : ev.team === 'away' ? aIds : null;
+      if (!states || !ids) continue;
+
       if (ev.kind === 'red_card') {
-        if (ev.team === 'home') h++;
-        else if (ev.team === 'away') a++;
+        if (ev.team === 'home') hRed++;
+        else aRed++;
+        const idx = findSlotIdx(ids, states, ev);
+        if (idx >= 0) {
+          states[idx] = { active: false, isSub: false };
+          ids[idx] = null;
+        }
+      } else if (ev.kind === 'injury' && ev.forcedSub) {
+        const idx = findSlotIdx(ids, states, ev);
+        if (idx >= 0) {
+          states[idx] = { active: false, isSub: false };
+          ids[idx] = null;
+        }
+      } else if (ev.kind === 'substitution') {
+        const idx = findSlotIdx(ids, states, ev);
+        if (idx >= 0) {
+          states[idx] = { active: true, isSub: true };
+          ids[idx] = ev.subInPlayerId ?? 'sub';
+        }
       }
     }
-    return { homeRedCards: h, awayRedCards: a };
-  }, [visibleEvents]);
+    return {
+      homeRedCards: hRed,
+      awayRedCards: aRed,
+      homeSlotStates: hStates,
+      awaySlotStates: aStates,
+    };
+  }, [match.lineups, visibleEvents]);
 
   // First-half stats for Halftime overlay
   const halftimeStats = useMemo(
@@ -541,6 +603,8 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
                     latestEvent={latestEvent}
                     homeRedCards={homeRedCards}
                     awayRedCards={awayRedCards}
+                    homeSlotStates={homeSlotStates}
+                    awaySlotStates={awaySlotStates}
                     isPaused={visualPause !== null}
                   />
 

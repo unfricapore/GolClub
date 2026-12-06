@@ -2,12 +2,19 @@ import React, { useEffect, useRef } from 'react';
 import type { Club, FormationId, MatchEvent } from '../types/game';
 import { drawSoccerBall } from '../minigames/arcadeSprites';
 
+export interface PitchSlotVisual {
+  active: boolean;
+  isSub?: boolean;
+}
+
 interface MatchPitchCanvasProps {
   homeClub: Club;
   awayClub: Club;
   latestEvent?: MatchEvent;
   homeRedCards: number;
   awayRedCards: number;
+  homeSlotStates?: PitchSlotVisual[];
+  awaySlotStates?: PitchSlotVisual[];
   isPaused: boolean;
 }
 
@@ -156,6 +163,8 @@ export const MatchPitchCanvas: React.FC<MatchPitchCanvasProps> = ({
   latestEvent,
   homeRedCards,
   awayRedCards,
+  homeSlotStates,
+  awaySlotStates,
   isPaused,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -163,9 +172,18 @@ export const MatchPitchCanvas: React.FC<MatchPitchCanvasProps> = ({
     latestEvent,
     homeRedCards,
     awayRedCards,
+    homeSlotStates,
+    awaySlotStates,
     isPaused,
   });
-  stateRef.current = { latestEvent, homeRedCards, awayRedCards, isPaused };
+  stateRef.current = {
+    latestEvent,
+    homeRedCards,
+    awayRedCards,
+    homeSlotStates,
+    awaySlotStates,
+    isPaused,
+  };
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -219,8 +237,14 @@ export const MatchPitchCanvas: React.FC<MatchPitchCanvasProps> = ({
     };
 
     const render = () => {
-      const { latestEvent: ev, homeRedCards: hRed, awayRedCards: aRed, isPaused: paused } =
-        stateRef.current;
+      const {
+        latestEvent: ev,
+        homeRedCards: hRed,
+        awayRedCards: aRed,
+        homeSlotStates: hSlots,
+        awaySlotStates: aSlots,
+        isPaused: paused,
+      } = stateRef.current;
 
       const targetX = PITCH_W / 2 + (ev?.ballZone ?? 0) * (fieldW * 0.46);
       const targetY = PAD_Y + 18 + (ev?.ballY ?? 0.5) * (fieldH - 36);
@@ -316,25 +340,34 @@ export const MatchPitchCanvas: React.FC<MatchPitchCanvasProps> = ({
       drawGoalNet(PAD_X - 15, goalY, 15, goalH);
       drawGoalNet(PITCH_W - PAD_X, goalY, 15, goalH);
 
-      // 3. Compute dynamic tactical team positions (11 - redCards players per team)
+      // 3. Compute dynamic tactical team positions (respecting empty slots, red cards, and live injury subs)
       const zone = ev?.ballZone ?? 0;
       const ballYNorm = ev?.ballY ?? 0.5;
-      const homeActiveCount = Math.max(7, 11 - hRed);
-      const awayActiveCount = Math.max(7, 11 - aRed);
+      const defaultHomeSlots: PitchSlotVisual[] = homeFormation.map((_, idx) => ({
+        active: idx < Math.max(7, 11 - hRed),
+      }));
+      const defaultAwaySlots: PitchSlotVisual[] = awayFormation.map((_, idx) => ({
+        active: idx < Math.max(7, 11 - aRed),
+      }));
+      const effHomeSlots = hSlots && hSlots.length === homeFormation.length ? hSlots : defaultHomeSlots;
+      const effAwaySlots = aSlots && aSlots.length === awayFormation.length ? aSlots : defaultAwaySlots;
+      const homeActiveCount = effHomeSlots.filter((s) => s.active).length;
+      const awayActiveCount = effAwaySlots.filter((s) => s.active).length;
       const homeHasPossession = ev?.team === 'home';
       const awayHasPossession = ev?.team === 'away';
 
       const computeTeamTargets = (
         formation: TacticalPoint[],
         isHome: boolean,
-        activeCount: number,
+        slotStates: PitchSlotVisual[],
         inPossession: boolean
       ) => {
-        const targets: { x: number; y: number; pt: TacticalPoint }[] = [];
+        const targets: { slotIdx: number; x: number; y: number; pt: TacticalPoint; isSub: boolean }[] = [];
         const dir = isHome ? 1 : -1;
         const attackPush = inPossession ? 0.045 * dir : -0.025 * dir;
 
-        for (let i = 0; i < activeCount; i++) {
+        for (let i = 0; i < formation.length; i++) {
+          if (!slotStates[i]?.active) continue;
           const pt = formation[i];
           const baseX = isHome ? pt.x : 1 - pt.x;
           const baseY = isHome ? pt.y : 1 - pt.y;
@@ -353,56 +386,63 @@ export const MatchPitchCanvas: React.FC<MatchPitchCanvasProps> = ({
           const clampedX = Math.max(0.045, Math.min(0.955, baseX + shiftX));
           const clampedY = Math.max(0.08, Math.min(0.92, baseY + shiftY));
           targets.push({
+            slotIdx: i,
             x: PAD_X + clampedX * fieldW + Math.cos(phase + i * 1.1) * 1.8,
             y: PAD_Y + clampedY * fieldH + Math.sin(phase * 1.1 + i * 1.4) * 2.2,
             pt,
+            isSub: Boolean(slotStates[i]?.isSub),
           });
         }
         return targets;
       };
 
-      const homeTargets = computeTeamTargets(homeFormation, true, homeActiveCount, homeHasPossession);
-      const awayTargets = computeTeamTargets(awayFormation, false, awayActiveCount, awayHasPossession);
+      const homeTargets = computeTeamTargets(homeFormation, true, effHomeSlots, homeHasPossession);
+      const awayTargets = computeTeamTargets(awayFormation, false, effAwaySlots, awayHasPossession);
 
       // Find nearest outfield player of the possessing team to act as ball carrier
-      let homeCarrierIdx = -1;
-      let awayCarrierIdx = -1;
-      const findNearestOutfield = (targets: { x: number; y: number; pt: TacticalPoint }[]) => {
-        let bestIdx = -1;
+      let homeCarrierSlotIdx = -1;
+      let awayCarrierSlotIdx = -1;
+      const findNearestOutfield = (
+        targets: { slotIdx: number; x: number; y: number; pt: TacticalPoint }[]
+      ) => {
+        let bestTargetIdx = -1;
         let bestDist = Infinity;
-        for (let i = 1; i < targets.length; i++) {
+        for (let i = 0; i < targets.length; i++) {
+          if (targets[i].pt.role === 'gk') continue;
           const d = Math.hypot(targets[i].x - ballX, targets[i].y - ballY);
           if (d < bestDist) {
             bestDist = d;
-            bestIdx = i;
+            bestTargetIdx = i;
           }
         }
-        return bestIdx;
+        return bestTargetIdx;
       };
 
       if (homeHasPossession) {
-        homeCarrierIdx = findNearestOutfield(homeTargets);
-        if (homeCarrierIdx > 0) {
-          homeTargets[homeCarrierIdx].x += (ballX - homeTargets[homeCarrierIdx].x) * 0.45;
-          homeTargets[homeCarrierIdx].y += (ballY - homeTargets[homeCarrierIdx].y) * 0.45;
+        const idx = findNearestOutfield(homeTargets);
+        if (idx >= 0) {
+          homeCarrierSlotIdx = homeTargets[idx].slotIdx;
+          homeTargets[idx].x += (ballX - homeTargets[idx].x) * 0.45;
+          homeTargets[idx].y += (ballY - homeTargets[idx].y) * 0.45;
         }
       } else if (awayHasPossession) {
-        awayCarrierIdx = findNearestOutfield(awayTargets);
-        if (awayCarrierIdx > 0) {
-          awayTargets[awayCarrierIdx].x += (ballX - awayTargets[awayCarrierIdx].x) * 0.45;
-          awayTargets[awayCarrierIdx].y += (ballY - awayTargets[awayCarrierIdx].y) * 0.45;
+        const idx = findNearestOutfield(awayTargets);
+        if (idx >= 0) {
+          awayCarrierSlotIdx = awayTargets[idx].slotIdx;
+          awayTargets[idx].x += (ballX - awayTargets[idx].x) * 0.45;
+          awayTargets[idx].y += (ballY - awayTargets[idx].y) * 0.45;
         }
       }
 
       // Interpolate positions smoothly (calibrated for 6-minute real-time match pace)
       if (!paused) {
-        homeTargets.forEach((t, i) => {
-          homePos[i].x += (t.x - homePos[i].x) * 0.105;
-          homePos[i].y += (t.y - homePos[i].y) * 0.105;
+        homeTargets.forEach((t) => {
+          homePos[t.slotIdx].x += (t.x - homePos[t.slotIdx].x) * 0.105;
+          homePos[t.slotIdx].y += (t.y - homePos[t.slotIdx].y) * 0.105;
         });
-        awayTargets.forEach((t, i) => {
-          awayPos[i].x += (t.x - awayPos[i].x) * 0.105;
-          awayPos[i].y += (t.y - awayPos[i].y) * 0.105;
+        awayTargets.forEach((t) => {
+          awayPos[t.slotIdx].x += (t.x - awayPos[t.slotIdx].x) * 0.105;
+          awayPos[t.slotIdx].y += (t.y - awayPos[t.slotIdx].y) * 0.105;
         });
       }
 
@@ -434,18 +474,18 @@ export const MatchPitchCanvas: React.FC<MatchPitchCanvasProps> = ({
         ctx.stroke();
       }
 
-      // 5. Render players with drop shadows, kit numbers, goalkeeper differentiation & possession halo
+      // 5. Render players with drop shadows, kit numbers, goalkeeper differentiation, sub ring & possession halo
       const drawPlayers = (
         positions: { x: number; y: number }[],
-        targets: { pt: TacticalPoint }[],
+        targets: { slotIdx: number; pt: TacticalPoint; isSub: boolean }[],
         kit: typeof kits.home,
-        carrierIdx: number
+        carrierSlotIdx: number
       ) => {
         for (let i = 0; i < targets.length; i++) {
-          const { x, y } = positions[i];
-          const pt = targets[i].pt;
+          const { slotIdx, pt, isSub } = targets[i];
+          const { x, y } = positions[slotIdx];
           const isGk = pt.role === 'gk';
-          const isCarrier = i === carrierIdx;
+          const isCarrier = slotIdx === carrierSlotIdx;
 
           // Active ball carrier pulsing possession halo
           if (isCarrier) {
@@ -473,9 +513,9 @@ export const MatchPitchCanvas: React.FC<MatchPitchCanvasProps> = ({
           ctx.arc(x, y, 10.5, 0, Math.PI * 2);
           ctx.fill();
 
-          // Contrast ring
-          ctx.strokeStyle = isGk ? kit.gkBorder : kit.border;
-          ctx.lineWidth = isCarrier ? 2.6 : 2;
+          // Contrast ring (cyan accent when substituted on for an injured player)
+          ctx.strokeStyle = isSub ? '#38BDF8' : isGk ? kit.gkBorder : kit.border;
+          ctx.lineWidth = isCarrier ? 2.6 : isSub ? 2.4 : 2;
           ctx.stroke();
 
           // Subtle top specular dot
@@ -484,19 +524,19 @@ export const MatchPitchCanvas: React.FC<MatchPitchCanvasProps> = ({
           ctx.arc(x - 3, y - 3.5, 3, 0, Math.PI * 2);
           ctx.fill();
 
-          // Shirt number
+          // Shirt number (subbed players get 12+ squad number visual cue)
           ctx.fillStyle = isGk ? '#FFFFFF' : kit.text;
           ctx.font = '700 9px "JetBrains Mono", monospace';
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
-          ctx.fillText(String(pt.num), x, y + 0.5);
+          ctx.fillText(String(isSub ? pt.num + 11 : pt.num), x, y + 0.5);
         }
         ctx.textAlign = 'left';
         ctx.textBaseline = 'alphabetic';
       };
 
-      drawPlayers(homePos, homeTargets, kits.home, homeCarrierIdx);
-      drawPlayers(awayPos, awayTargets, kits.away, awayCarrierIdx);
+      drawPlayers(homePos, homeTargets, kits.home, homeCarrierSlotIdx);
+      drawPlayers(awayPos, awayTargets, kits.away, awayCarrierSlotIdx);
 
       // 6. Real classic black-and-white rotating soccer ball with drop shadow
       drawSoccerBall(ctx, ballX, ballY, 8.5, ballSpin, true);

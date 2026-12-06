@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeftRight, Check, GripVertical, Info, RotateCcw, Save, Sparkles, X } from 'lucide-react';
+import { AlertTriangle, ArrowLeftRight, Check, GripVertical, Info, RotateCcw, Save, Sparkles, X } from 'lucide-react';
 import type {
   Club,
   FormationId,
@@ -21,6 +21,8 @@ import {
   getPositionFullName,
   getPositionLine,
   getTierLabel,
+  isPlayerAvailableForMatch,
+  isPlayerKnocked,
   POSITION_TACTICAL_ORDER,
 } from '../engine/calculations';
 import { getCountryInfo } from '../engine/nationalities';
@@ -28,6 +30,7 @@ import { buildAutoLineup } from '../engine/generators';
 import { CountryFlag } from '../components/CountryFlag';
 import { CustomSelect } from '../components/CustomSelect';
 import { PlayerProgressionBadge } from '../components/PlayerProgressionBadge';
+import { PlayerStatusBadges } from '../components/PlayerStatusBadges';
 import {
   getOvrBadgeClass,
   getStatBadgeClass,
@@ -772,6 +775,37 @@ export const SquadTab: React.FC<SquadTabProps> = ({
             </div>
           )}
 
+          {(() => {
+            const availableCount = myPlayers.filter((p) => isPlayerAvailableForMatch(p)).length;
+            const unavailableStarters = starters.filter((p) => !isPlayerAvailableForMatch(p));
+            if (availableCount < 7) {
+              return (
+                <div className="mb-3 px-3 py-2.5 rounded-lg bg-[#FEE2E2] dark:bg-[#991B1B]/35 border border-[#EF4444]/60 flex items-start gap-2 text-xs text-[#991B1B] dark:text-[#FECACA]">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>
+                    <strong>Riesgo de incomparecencia (0–3):</strong> solo tienes{' '}
+                    <strong>{availableCount}</strong> jugadores disponibles (mínimo 7). Ficha o espera recuperaciones antes del partido.
+                  </span>
+                </div>
+              );
+            }
+            if (unavailableStarters.length > 0 || availableCount < 11) {
+              return (
+                <div className="mb-3 px-3 py-2 rounded-lg bg-[#FEF3C7] dark:bg-[#B45309]/25 border border-[#F59E0B]/55 flex flex-wrap items-center justify-between gap-2 text-xs text-[#92400E] dark:text-[#FDE68A]">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>
+                      {unavailableStarters.length > 0
+                        ? `Tu XI incluye ${unavailableStarters.length} ${unavailableStarters.length === 1 ? 'jugador no disponible' : 'jugadores no disponibles'} (${unavailableStarters.map((p) => p.name).join(', ')}). Si no los cambias, el segundo entrenador cubrirá su puesto automáticamente.`
+                        : `Solo dispones de ${availableCount}/11 futbolistas sanos y sin sanción; los huecos vacíos contarán con media 0.`}
+                    </span>
+                  </div>
+                </div>
+              );
+            }
+            return null;
+          })()}
+
           {/* Interactive 2D Mowed-Grass Pitch */}
           <div className="relative w-full aspect-[4/3] sm:aspect-[16/11] pitch-stripes rounded-lg border-2 border-[#14532D] overflow-visible select-none">
             {/* Clipped pitch markings */}
@@ -797,17 +831,23 @@ export const SquadTab: React.FC<SquadTabProps> = ({
               const tooltip = getOutOfPositionTooltip(player, slot.position) ?? undefined;
               const slotFullName = getPositionFullName(slot.position);
 
+              const isUnavailable = !isPlayerAvailableForMatch(player);
+              const isKnocked = isPlayerKnocked(player);
               const avatarFrameClass = isDropHighlight
                 ? 'ring-3 ring-[#4ADE80] bg-[#4ADE80]/30 shadow-[0_0_20px_rgba(74,222,128,0.8)]'
                 : isSelected
                   ? 'ring-3 ring-[#FDE047] bg-[#FDE047]'
-                  : outOfPos
-                    ? isSevere
-                      ? 'ring-2 ring-[#EF4444] bg-[#EF4444]/30 shadow-[0_0_14px_rgba(239,68,68,0.75)]'
-                      : isMinor
-                        ? 'ring-2 ring-[#FBBF24]/80 bg-[#FBBF24]/20 shadow-[0_0_10px_rgba(251,191,36,0.45)]'
-                        : 'ring-2 ring-[#F59E0B] bg-[#F59E0B]/25 shadow-[0_0_12px_rgba(245,158,11,0.6)]'
-                    : 'bg-[#0B1410]/70';
+                  : isUnavailable
+                    ? 'ring-2 ring-[#EF4444] bg-[#DC2626]/40 shadow-[0_0_16px_rgba(239,68,68,0.85)] opacity-85'
+                    : isKnocked
+                      ? 'ring-2 ring-[#F59E0B] bg-[#F59E0B]/25 shadow-[0_0_12px_rgba(245,158,11,0.65)]'
+                      : outOfPos
+                        ? isSevere
+                          ? 'ring-2 ring-[#EF4444] bg-[#EF4444]/30 shadow-[0_0_14px_rgba(239,68,68,0.75)]'
+                          : isMinor
+                            ? 'ring-2 ring-[#FBBF24]/80 bg-[#FBBF24]/20 shadow-[0_0_10px_rgba(251,191,36,0.45)]'
+                            : 'ring-2 ring-[#F59E0B] bg-[#F59E0B]/25 shadow-[0_0_12px_rgba(245,158,11,0.6)]'
+                        : 'bg-[#0B1410]/70';
 
               const ovrBadgeClass = outOfPos
                 ? isSevere
@@ -893,7 +933,11 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                     </span>
                   </div>
 
-                  {outOfPos ? (
+                  {isUnavailable || isKnocked ? (
+                    <div className="mt-0.5">
+                      <PlayerStatusBadges player={player} compact />
+                    </div>
+                  ) : outOfPos ? (
                     <div
                       className={`mt-0.5 inline-flex items-center gap-0.5 text-[9px] font-mono font-bold px-1.5 py-0.5 rounded backdrop-blur-[2px] whitespace-nowrap ${penaltyPillClass}`}
                     >
@@ -1009,9 +1053,10 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                         size={36}
                       />
                       <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)] min-w-0">
+                        <div className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)] min-w-0 flex-wrap">
                           <CountryFlag code={p.nationality} size={15} />
                           <span className="truncate">{p.name}</span>
+                          <PlayerStatusBadges player={p} compact />
                         </div>
                         <div className="text-xs text-[var(--text-secondary)] font-mono tabular-nums">
                           <span
@@ -1172,9 +1217,10 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                           size={38}
                         />
                         <div className="min-w-0">
-                          <div className="flex items-center gap-1.5 font-semibold text-[var(--text-primary)] whitespace-nowrap">
+                          <div className="flex items-center gap-1.5 font-semibold text-[var(--text-primary)] flex-wrap">
                             <CountryFlag code={p.nationality} size={16} />
                             <span>{p.name}</span>
+                            <PlayerStatusBadges player={p} />
                           </div>
                           <div className="text-[11px] text-[var(--text-secondary)]">
                             {country.name} · {isStarter ? 'Titular' : 'Suplente'} · Energía {p.stamina}%

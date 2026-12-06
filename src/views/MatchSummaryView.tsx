@@ -101,7 +101,7 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
       return computeMatchAnalytics(match, homeClub, awayClub, homePlayers, awayPlayers);
     }
     // For older compacted matches where only MVP was persisted in playerRatings, reconstruct full ratings on-demand
-    if (match.analytics.playerRatings.length <= 1) {
+    if (!match.forfeit && match.analytics.playerRatings.length <= 1) {
       const rebuilt = computeMatchAnalytics(match, homeClub, awayClub, homePlayers, awayPlayers);
       return {
         ...match.analytics,
@@ -300,8 +300,22 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
                     )}
                     {p.yellowCards > 0 && <span>🟨{p.yellowCards > 1 ? `×${p.yellowCards}` : ''}</span>}
                     {p.redCard && <span>🟥</span>}
-                    {p.injured && <span>🚑</span>}
+                    {p.injured && <span title="Lesionado">🚑</span>}
+                    {p.knocked && <span title="Tocado (-12%)">🩹</span>}
                     {p.penaltyMissed && <span className="text-[#FCA5A5]">🎯❌</span>}
+                    {typeof p.minuteIn === 'number' && p.minuteIn > 0 && (
+                      <span className="text-[#86EFAC]" title={`Entró en el minuto ${p.minuteIn}'`}>
+                        ↑{p.minuteIn}&apos;
+                      </span>
+                    )}
+                    {typeof p.minuteOut === 'number' && p.minuteOut < 90 && (
+                      <span className="text-[#FCA5A5]" title={`Salió en el minuto ${p.minuteOut}'`}>
+                        ↓{p.minuteOut}&apos;
+                      </span>
+                    )}
+                    {typeof p.minutesPlayed === 'number' && p.minutesPlayed < 90 && (
+                      <span className="text-[#6D8578]">({p.minutesPlayed}&apos;)</span>
+                    )}
                   </div>
                 </div>
               </div>
@@ -345,6 +359,16 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
 
   return (
     <div className="p-4 sm:p-5 bg-[#0E1914] space-y-4">
+      {/* Technical Forfeit Banner (when a club had < 7 available players) */}
+      {match.forfeit && (
+        <div className="px-4 py-3.5 bg-[#991B1B]/35 border border-[#EF4444]/60 rounded-xl space-y-1">
+          <div className="text-xs font-mono font-bold uppercase tracking-wider text-[#FCA5A5]">
+            ⚠️ Derrota técnica por incomparecencia
+          </div>
+          <p className="text-sm font-medium text-white">{match.forfeit.reason}</p>
+        </div>
+      )}
+
       {/* Goalscorers Summary Strip */}
       {(homeGoalEvents.length > 0 || awayGoalEvents.length > 0) && (
         <div className="px-4 py-3 bg-[#13221A] border border-[#24392E] rounded-xl grid grid-cols-2 gap-4 text-xs">
@@ -534,7 +558,13 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
         )}
       </div>
 
-      {/* Sub-Tabs: Stats & MVP vs Player Ratings */}
+      {/* Sub-Tabs: Stats & MVP vs Player Ratings (hidden on 0-3 technical forfeit where no minutes were played) */}
+      {match.forfeit ? (
+        <div className="p-4 bg-[#13221A] border border-[#24392E] rounded-xl text-center text-xs text-[#9BB0A4]">
+          Partido resuelto administrativamente por incomparecencia · No se disputaron minutos, estadísticas ni valoraciones individuales. Los jugadores lesionados y sancionados cumplen 1 jornada de recuperación/sanción.
+        </div>
+      ) : (
+      <>
       <div className="grid grid-cols-2 gap-1.5 p-1 bg-[#14231B] border border-[#24392E] rounded-lg">
         <button
           type="button"
@@ -556,7 +586,7 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
             }`}
         >
           <Users className="w-3.5 h-3.5" />
-          Notas de Jugadores (22)
+          Notas de Jugadores ({analytics.playerRatings.length})
         </button>
       </div>
 
@@ -722,12 +752,14 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
         </div>
       )}
 
-      {/* TAB 2: INDIVIDUAL PLAYER RATINGS (11 + 11) */}
+      {/* TAB 2: INDIVIDUAL PLAYER RATINGS */}
       {summaryTab === 'ratings' && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {renderRatingsColumn(homeClub, homeRatings)}
           {renderRatingsColumn(awayClub, awayRatings)}
         </div>
+      )}
+      </>
       )}
     </div>
   );

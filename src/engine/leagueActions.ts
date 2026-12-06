@@ -28,6 +28,7 @@ import {
   calculateProratedSponsorIncome,
   calculateStadiumUpgradeCost,
   calculateTopScorers,
+  clearPlayerMedicalAndDisciplineForNewSeason,
   DEFAULT_INITIAL_BUDGET,
   formatExactMoney,
   formatMoney,
@@ -61,6 +62,7 @@ import {
   getClubStartingXISlots,
   simulateDeterministicMatch,
   type MatchPerformanceChange,
+  type MatchSettlementIncident,
 } from './matchSimulator';
 
 function makeFeed(
@@ -734,7 +736,7 @@ export function startLeagueSeason(league: LeagueState): LeagueState {
     usedNames
   );
   const finalPlayers = [...players, ...botPack.players, ...marketPlayers].map((p) => ({
-    ...p,
+    ...clearPlayerMedicalAndDisciplineForNewSeason(p),
     stamina: 100,
   }));
 
@@ -1342,7 +1344,7 @@ export function resolveDailyMarketAndRotate(league: LeagueState): LeagueState {
       const discard = benchCandidates[0];
       if (!discard) break;
 
-      const salePrice = generateCpuOffer(discard.marketValue, rng());
+      const salePrice = generateCpuOffer(discard.marketValue, rng(), discard);
       players = players.filter((p) => p.id !== discard.id);
       botSquad = players.filter((p) => p.ownerClubId === botId);
       const autoLineup = buildAutoLineup(botSquad, bot.tactics.formation);
@@ -1495,7 +1497,7 @@ export function resolveDailyMarketAndRotate(league: LeagueState): LeagueState {
   // 3. Generate deferred CPU offers for owned players marked isForSale without an active offer
   players = players.map((p) => {
     if (p.ownerClubId && p.isForSale && p.cpuOfferAmount === null) {
-      return { ...p, cpuOfferAmount: generateCpuOffer(p.marketValue, rng()) };
+      return { ...p, cpuOfferAmount: generateCpuOffer(p.marketValue, rng(), p) };
     }
     return p;
   });
@@ -1809,7 +1811,14 @@ export function startCurrentRoundMatches(league: LeagueState, nowMs = Date.now()
     if (!home || !away) return m;
     const homePlayers = league.players.filter((p) => p.ownerClubId === home.id);
     const awayPlayers = league.players.filter((p) => p.ownerClubId === away.id);
-    const simulated = simulateDeterministicMatch(m, home, away, homePlayers, awayPlayers);
+    const simulated = simulateDeterministicMatch(
+      m,
+      home,
+      away,
+      homePlayers,
+      awayPlayers,
+      league.totalRounds
+    );
     return {
       ...simulated,
       scheduledAt: nowMs,
@@ -1966,6 +1975,7 @@ export function completeCurrentRound(league: LeagueState): LeagueState {
   let players = [...league.players];
   const newFeeds: FeedEvent[] = [];
   const allPerfChanges: MatchPerformanceChange[] = [];
+  const allIncidents: MatchSettlementIncident[] = [];
 
   const updatedMatches = league.matches.map((m) => {
     if (m.season !== league.currentSeason || m.round !== round || m.status === 'finished') {
@@ -1981,7 +1991,8 @@ export function completeCurrentRound(league: LeagueState): LeagueState {
           home,
           away,
           players.filter((p) => p.ownerClubId === home.id),
-          players.filter((p) => p.ownerClubId === away.id)
+          players.filter((p) => p.ownerClubId === away.id),
+          league.totalRounds
         );
       }
     }
@@ -1993,7 +2004,25 @@ export function completeCurrentRound(league: LeagueState): LeagueState {
     if (settled.performanceChanges.length > 0) {
       allPerfChanges.push(...settled.performanceChanges);
     }
+    if (settled.incidents.length > 0) {
+      allIncidents.push(...settled.incidents);
+    }
     return settled.updatedMatch;
+  });
+
+  // Auto-refresh Bot AI lineups after settlement so injured/suspended Bot players are rotated out cleanly
+  clubs = clubs.map((c) => {
+    if (!c.isBot || c.status !== 'approved') return c;
+    const botSquad = players.filter((p) => p.ownerClubId === c.id);
+    const refreshed = buildAutoLineup(botSquad, c.tactics.formation);
+    return {
+      ...c,
+      tactics: {
+        ...c.tactics,
+        starterIds: refreshed.starterIds,
+        benchIds: refreshed.benchIds,
+      },
+    };
   });
 
   const finishedRoundMatches = updatedMatches.filter(
@@ -2015,6 +2044,21 @@ export function completeCurrentRound(league: LeagueState): LeagueState {
       `Jornada ${round} liquidada (taquilla, patrocinadores y salarios aplicados). ${summaryScores}`
     )
   );
+
+  // Publish concise notable medical / disciplinary / forfeit incidents (capped at 3 to avoid feed spam)
+  if (allIncidents.length > 0) {
+    const priorityOrder: Record<MatchSettlementIncident['kind'], number> = {
+      forfeit: 0,
+      suspension: 1,
+      injury: 2,
+    };
+    const notable = [...allIncidents]
+      .sort((a, b) => priorityOrder[a.kind] - priorityOrder[b.kind])
+      .slice(0, 3);
+    notable.forEach((inc, idx) => {
+      newFeeds.push(makeFeed('match', inc.message, `_inc_${round}_${idx}`));
+    });
+  }
 
   if (arcadeMode) {
     // Highlight notable human-club (or overall) performance-based stat changes in the League Feed
@@ -2115,8 +2159,12 @@ export function completeCurrentRound(league: LeagueState): LeagueState {
       ...feedAfterTraining,
     ].slice(0, 45);
 
-    // Advance age (+1 year) for all owned players at the close of the season
-    players = players.map((p) => (p.ownerClubId ? agePlayerForNewSeason(p, league.currentSeason) : p));
+    // Advance age (+1 year) and clear all injuries, knocks, suspensions & season yellows at season close
+    players = players.map((p) =>
+      p.ownerClubId
+        ? clearPlayerMedicalAndDisciplineForNewSeason(agePlayerForNewSeason(p, league.currentSeason))
+        : p
+    );
 
     const seasonClosedState: LeagueState = {
       ...afterTraining,

@@ -8,6 +8,7 @@ import type {
   MinigameDailyScore,
   MinigameType,
   Player,
+  PlayerHealthStatus,
   PlayerProgression,
   PlayerProgressionEvent,
   PlayerProgressionSource,
@@ -16,6 +17,7 @@ import type {
   Position,
   PositionLine,
   SponsorContract,
+  SuspensionReason,
   TicketPriceLevel,
   TransferOffer,
 } from '../types/game';
@@ -270,34 +272,144 @@ export function getPositionCompatibility(
   };
 }
 
+export const KNOCK_OVR_MULTIPLIER = 0.88; // -12% effective OVR when playing with a knock ('Tocado')
+
+export function getPlayerHealthStatus(
+  player: Pick<Player, 'healthStatus' | 'injuryRoundsRemaining'>
+): PlayerHealthStatus {
+  if (player.healthStatus === 'injured' || (player.injuryRoundsRemaining ?? 0) > 0) {
+    return 'injured';
+  }
+  if (player.healthStatus === 'knock') return 'knock';
+  return 'healthy';
+}
+
+export function getPlayerInjuryRounds(
+  player: Pick<Player, 'injuryRoundsRemaining' | 'healthStatus'>
+): number {
+  if (player.healthStatus === 'injured' || (player.injuryRoundsRemaining ?? 0) > 0) {
+    return Math.max(1, Math.floor(player.injuryRoundsRemaining ?? 1));
+  }
+  return 0;
+}
+
+export function getPlayerSuspensionRounds(
+  player: Pick<Player, 'suspensionRoundsRemaining'>
+): number {
+  return Math.max(0, Math.floor(player.suspensionRoundsRemaining ?? 0));
+}
+
+export function getPlayerYellowCards(player: Pick<Player, 'yellowCardsSeason'>): number {
+  return Math.max(0, Math.floor(player.yellowCardsSeason ?? 0));
+}
+
+export function isPlayerAvailableForMatch(
+  player: Pick<Player, 'healthStatus' | 'injuryRoundsRemaining' | 'suspensionRoundsRemaining'>
+): boolean {
+  return getPlayerHealthStatus(player) !== 'injured' && getPlayerSuspensionRounds(player) <= 0;
+}
+
+export function isPlayerKnocked(
+  player: Pick<Player, 'healthStatus' | 'injuryRoundsRemaining'>
+): boolean {
+  return getPlayerHealthStatus(player) === 'knock';
+}
+
+export function getSuspensionReasonLabel(reason?: SuspensionReason): string {
+  switch (reason) {
+    case 'red_direct':
+      return 'Roja directa';
+    case 'double_yellow':
+      return 'Doble amarilla';
+    case 'yellow_accumulation':
+      return 'Acumulación (5 amarillas)';
+    default:
+      return 'Sanción disciplinaria';
+  }
+}
+
+/**
+ * Applies realistic age-based recovery multiplier to base injury duration:
+ * - <= 23 years: x0.85 (min 1)
+ * - 24-29 years: x1.00
+ * - 30-33 years: x1.25 (ceil)
+ * - >= 34 years: x1.50 (ceil)
+ * Optionally caps to remaining rounds in the current season.
+ */
+export function applyAgeRecoveryMultiplier(
+  baseRounds: number,
+  age: number,
+  remainingSeasonRounds?: number
+): number {
+  const safeBase = Math.max(1, Math.round(baseRounds));
+  let adjusted = safeBase;
+  if (age <= 23) {
+    adjusted = Math.max(1, Math.round(safeBase * 0.85));
+  } else if (age >= 34) {
+    adjusted = Math.ceil(safeBase * 1.5);
+  } else if (age >= 30) {
+    adjusted = Math.ceil(safeBase * 1.25);
+  }
+  if (typeof remainingSeasonRounds === 'number' && remainingSeasonRounds > 0) {
+    return Math.max(1, Math.min(adjusted, remainingSeasonRounds));
+  }
+  return Math.max(1, adjusted);
+}
+
+/**
+ * Resets all injuries, knocks, suspensions, and season yellow cards when rolling into a new season.
+ */
+export function clearPlayerMedicalAndDisciplineForNewSeason(player: Player): Player {
+  const next: Player = {
+    ...player,
+    healthStatus: 'healthy',
+    injuryRoundsRemaining: 0,
+    yellowCardsSeason: 0,
+    suspensionRoundsRemaining: 0,
+  };
+  delete next.injuryType;
+  delete next.suspensionReason;
+  return next;
+}
+
 /**
  * Computes the effective OVR of a player when deployed in a given tactical slot.
+ * Incorporates out-of-position penalty and -12% penalty if playing with a knock ('Tocado').
  */
 export function getEffectiveOvr(
-  player: Pick<Player, 'position' | 'ovr'>,
+  player: Pick<Player, 'position' | 'ovr'> & Partial<Pick<Player, 'healthStatus' | 'injuryRoundsRemaining'>>,
   slotPos: Position
 ): number {
   const { multiplier } = getPositionCompatibility(player.position, slotPos);
-  if (multiplier === 1) return player.ovr;
-  return Math.max(1, Math.round(player.ovr * multiplier));
+  const knockMult = getPlayerHealthStatus(player) === 'knock' ? KNOCK_OVR_MULTIPLIER : 1;
+  const totalMult = multiplier * knockMult;
+  if (totalMult === 1) return player.ovr;
+  return Math.max(1, Math.round(player.ovr * totalMult));
 }
 
 /**
  * Computes the effective average OVR of a starting XI ordered by formation slots.
+ * Empty slots (`null`) contribute 0 over the 11 formation positions when fewer than 11 players are fielded.
  */
 export function getEffectiveTeamOvr(
-  starters: Pick<Player, 'position' | 'ovr'>[],
+  starters: (
+    | (Pick<Player, 'position' | 'ovr'> & Partial<Pick<Player, 'healthStatus' | 'injuryRoundsRemaining'>>)
+    | null
+  )[],
   formation: FormationId
 ): number {
   if (starters.length === 0) return 0;
   const slots = FORMATIONS[formation].slots;
-  const count = Math.min(starters.length, slots.length);
-  if (count === 0) return 0;
+  const hasNullSlots = starters.some((s) => s === null);
+  const denom = hasNullSlots ? slots.length : Math.min(starters.length, slots.length);
+  if (denom === 0) return 0;
   let total = 0;
-  for (let i = 0; i < count; i++) {
-    total += getEffectiveOvr(starters[i], slots[i].position);
+  const limit = Math.min(starters.length, slots.length);
+  for (let i = 0; i < limit; i++) {
+    const p = starters[i];
+    if (p) total += getEffectiveOvr(p, slots[i].position);
   }
-  return Math.round(total / count);
+  return Math.round(total / denom);
 }
 
 /**
@@ -1216,10 +1328,43 @@ export function applyTrainingDeltaToPlayer(
   };
 }
 
-export function generateCpuOffer(marketValue: number, rand01: number): number {
+/**
+ * Generates a CPU purchase offer around marketValue (+/- 5%), applying a realistic
+ * medical discount when the player is knocked ('Tocado') or injured.
+ */
+export function generateCpuOffer(
+  marketValue: number,
+  rand01: number,
+  medical?: Pick<Player, 'healthStatus' | 'injuryRoundsRemaining'>
+): number {
   // +/- 5% variation around market value
   const factor = 0.95 + Math.max(0, Math.min(1, rand01)) * 0.1;
-  return Math.round((marketValue * factor) / 10_000) * 10_000;
+  let medicalMultiplier = 1.0;
+
+  if (medical) {
+    const status = getPlayerHealthStatus(medical);
+    if (status === 'knock') {
+      medicalMultiplier = 0.95; // -5%
+    } else if (status === 'injured') {
+      const rounds = getPlayerInjuryRounds(medical);
+      if (rounds === 1) medicalMultiplier = 0.9; // -10%
+      else if (rounds === 2) medicalMultiplier = 0.85; // -15%
+      else if (rounds === 3) medicalMultiplier = 0.8; // -20%
+      else if (rounds === 4) medicalMultiplier = 0.75; // -25%
+      else if (rounds === 5) medicalMultiplier = 0.7; // -30%
+      else if (rounds <= 9) {
+        // 6..9 rounds: -35% to -45%
+        medicalMultiplier = 0.65 - ((rounds - 6) / 3) * 0.1;
+      } else {
+        // 10+ rounds / season-ending: -50% to -60%
+        medicalMultiplier = Math.max(0.4, 0.5 - Math.min(10, rounds - 10) * 0.01);
+      }
+    }
+  }
+
+  const raw = Math.round((marketValue * factor * medicalMultiplier) / 10_000) * 10_000;
+  // Reasonable floor so severely injured low-OVR players never receive a €0 offer
+  return Math.max(30_000, raw);
 }
 
 /** Formats any integer with '.' thousands separators (es-ES style: 3.050.000, 650.000, 5.000). */
@@ -1423,6 +1568,7 @@ const KEY_HISTORY_EVENT_KINDS = new Set([
   'yellow_card',
   'red_card',
   'injury',
+  'substitution',
   'halftime',
   'fulltime',
 ]);
@@ -1463,8 +1609,6 @@ export function compactLeagueForStorage(league: LeagueState): LeagueState {
                   team: ev.team,
                   playerId: ev.playerId,
                   playerName: ev.playerName,
-                  assistPlayerId: ev.assistPlayerId,
-                  assistPlayerName: ev.assistPlayerName,
                   isPenalty: ev.isPenalty,
                   homeScore: ev.homeScore,
                   awayScore: ev.awayScore,
@@ -1489,6 +1633,7 @@ export function compactLeagueForStorage(league: LeagueState): LeagueState {
   return {
     ...m,
     timeline: prunedTimeline,
+    lineups: isOldMatch ? undefined : m.lineups,
     analytics: compactedAnalytics,
     economics: isOldMatch ? undefined : m.economics,
   };
@@ -1620,16 +1765,71 @@ export function migrateLeagueState(league: LeagueState): LeagueState {
       playerChanged = true;
     }
 
+    // Retrocompatible medical & disciplinary defaults
+    const validHealth: PlayerHealthStatus =
+      p.healthStatus === 'injured' || p.healthStatus === 'knock' || p.healthStatus === 'healthy'
+        ? p.healthStatus
+        : 'healthy';
+    let nextInjuryRounds =
+      typeof p.injuryRoundsRemaining === 'number' && Number.isFinite(p.injuryRoundsRemaining) && p.injuryRoundsRemaining > 0
+        ? Math.floor(p.injuryRoundsRemaining)
+        : 0;
+    let nextHealth: PlayerHealthStatus = nextInjuryRounds > 0 ? 'injured' : validHealth;
+    if (nextHealth === 'injured' && nextInjuryRounds === 0) {
+      nextInjuryRounds = 1;
+    }
+    const nextInjuryType =
+      nextHealth !== 'healthy' && typeof p.injuryType === 'string' && p.injuryType.trim().length > 0
+        ? p.injuryType.trim()
+        : undefined;
+    const nextYellows =
+      typeof p.yellowCardsSeason === 'number' && Number.isFinite(p.yellowCardsSeason) && p.yellowCardsSeason >= 0
+        ? Math.min(4, Math.floor(p.yellowCardsSeason))
+        : 0;
+    const nextSuspRounds =
+      typeof p.suspensionRoundsRemaining === 'number' && Number.isFinite(p.suspensionRoundsRemaining) && p.suspensionRoundsRemaining > 0
+        ? Math.floor(p.suspensionRoundsRemaining)
+        : 0;
+    const nextSuspReason: SuspensionReason | undefined =
+      nextSuspRounds > 0 &&
+      (p.suspensionReason === 'red_direct' ||
+        p.suspensionReason === 'double_yellow' ||
+        p.suspensionReason === 'yellow_accumulation')
+        ? p.suspensionReason
+        : nextSuspRounds > 0
+          ? 'red_direct'
+          : undefined;
+
+    if (
+      p.healthStatus !== nextHealth ||
+      p.injuryRoundsRemaining !== nextInjuryRounds ||
+      p.injuryType !== nextInjuryType ||
+      p.yellowCardsSeason !== nextYellows ||
+      p.suspensionRoundsRemaining !== nextSuspRounds ||
+      p.suspensionReason !== nextSuspReason
+    ) {
+      playerChanged = true;
+    }
+
     if (!playerChanged) return p;
     changed = true;
-    return {
+    const migratedPlayer: Player = {
       ...p,
       position: nextPos,
       nationality: nextNationality,
       age: nextAge,
       isForSale: nextForSale,
       cpuOfferAmount: nextCpuOffer,
+      healthStatus: nextHealth,
+      injuryRoundsRemaining: nextInjuryRounds,
+      yellowCardsSeason: nextYellows,
+      suspensionRoundsRemaining: nextSuspRounds,
     };
+    if (nextInjuryType) migratedPlayer.injuryType = nextInjuryType;
+    else delete migratedPlayer.injuryType;
+    if (nextSuspReason) migratedPlayer.suspensionReason = nextSuspReason;
+    else delete migratedPlayer.suspensionReason;
+    return migratedPlayer;
   });
 
   let clubsChanged = false;

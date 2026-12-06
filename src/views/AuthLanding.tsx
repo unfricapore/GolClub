@@ -85,7 +85,7 @@ export const AuthLanding: React.FC<AuthLandingProps> = ({
             </div>
 
             <div className="pt-3.5 border-t border-[#1E3328] flex flex-wrap gap-x-5 gap-y-1.5 text-xs text-[#8DA497]">
-              <span>14 jugadores iniciales (40-65 OVR)</span>
+              <span>16 jugadores iniciales (40-65 OVR)</span>
               <span aria-hidden="true">·</span>
               <span>5 minijuegos en Canvas 60 FPS</span>
               <span aria-hidden="true">·</span>

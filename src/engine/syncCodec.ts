@@ -6,11 +6,13 @@ import type {
   MatchEvent,
   MatchRecord,
   Player,
+  PlayerHealthStatus,
   PlayerProgression,
   PlayerProgressionEvent,
   PlayerProgressionSource,
   PlayerStats,
   Position,
+  SuspensionReason,
 } from '../types/game';
 import {
   calculateMarketValue,
@@ -145,6 +147,80 @@ function decodeProgression(raw: CompactProgressionTuple): PlayerProgression {
   };
 }
 
+// Compact medical + disciplinary tuple (omitted completely for healthy/clean players => 0 extra bytes):
+// [healthCode (0=healthy,1=knock,2=injured), injuryRounds, yellowCards, suspRounds, suspReasonCode (0..3), injuryType?]
+type CompactMedDiscTuple =
+  | [0 | 1 | 2, number, number, number, 0 | 1 | 2 | 3]
+  | [0 | 1 | 2, number, number, number, 0 | 1 | 2 | 3, string];
+
+const HEALTH_CODES: PlayerHealthStatus[] = ['healthy', 'knock', 'injured'];
+const SUSP_REASONS: (SuspensionReason | undefined)[] = [
+  undefined,
+  'red_direct',
+  'double_yellow',
+  'yellow_accumulation',
+];
+
+function encodeMedDisc(p: Player): CompactMedDiscTuple | null {
+  const health: PlayerHealthStatus =
+    p.healthStatus === 'injured' || (p.injuryRoundsRemaining ?? 0) > 0
+      ? 'injured'
+      : p.healthStatus === 'knock'
+        ? 'knock'
+        : 'healthy';
+  const injRounds = health === 'injured' ? Math.max(1, Math.floor(p.injuryRoundsRemaining ?? 1)) : 0;
+  const yellows = Math.max(0, Math.floor(p.yellowCardsSeason ?? 0));
+  const suspRounds = Math.max(0, Math.floor(p.suspensionRoundsRemaining ?? 0));
+  const healthCode = (health === 'injured' ? 2 : health === 'knock' ? 1 : 0) as 0 | 1 | 2;
+  if (healthCode === 0 && injRounds === 0 && yellows === 0 && suspRounds === 0) {
+    return null;
+  }
+  const reasonIdx =
+    suspRounds > 0 && p.suspensionReason
+      ? Math.max(1, SUSP_REASONS.indexOf(p.suspensionReason))
+      : suspRounds > 0
+        ? 1
+        : 0;
+  const suspReasonCode = reasonIdx as 0 | 1 | 2 | 3;
+  if (healthCode !== 0 && p.injuryType) {
+    return [healthCode, injRounds, yellows, suspRounds, suspReasonCode, p.injuryType];
+  }
+  return [healthCode, injRounds, yellows, suspRounds, suspReasonCode];
+}
+
+function decodeMedDisc(raw?: CompactMedDiscTuple): Pick<
+  Player,
+  | 'healthStatus'
+  | 'injuryType'
+  | 'injuryRoundsRemaining'
+  | 'yellowCardsSeason'
+  | 'suspensionRoundsRemaining'
+  | 'suspensionReason'
+> {
+  if (!raw) {
+    return {
+      healthStatus: 'healthy',
+      injuryRoundsRemaining: 0,
+      yellowCardsSeason: 0,
+      suspensionRoundsRemaining: 0,
+    };
+  }
+  const healthStatus = HEALTH_CODES[raw[0]] ?? 'healthy';
+  const injuryRoundsRemaining = healthStatus === 'injured' ? Math.max(1, raw[1] ?? 1) : 0;
+  const yellowCardsSeason = Math.max(0, raw[2] ?? 0);
+  const suspensionRoundsRemaining = Math.max(0, raw[3] ?? 0);
+  const suspensionReason = suspensionRoundsRemaining > 0 ? SUSP_REASONS[raw[4]] : undefined;
+  const injuryType = healthStatus !== 'healthy' && raw.length > 5 && raw[5] ? raw[5] : undefined;
+  return {
+    healthStatus,
+    injuryRoundsRemaining,
+    yellowCardsSeason,
+    suspensionRoundsRemaining,
+    ...(injuryType ? { injuryType } : {}),
+    ...(suspensionReason ? { suspensionReason } : {}),
+  };
+}
+
 // Compact v4 tuple: persists nationality & age alongside stats to minimize Firestore Enterprise Write Units (1 unit / KiB)
 type CompactPlayerTupleV4 =
   | [
@@ -198,7 +274,27 @@ type CompactPlayerTupleV4 =
       number, // 13: age
       0 | 1, // 14: isForSale
       number | null, // 15: cpuOfferAmount
-      CompactProgressionTuple, // 16: optional player progression history
+      CompactProgressionTuple | null, // 16: optional player progression history
+    ]
+  | [
+      string,
+      string,
+      string,
+      Position,
+      string,
+      number,
+      number,
+      number,
+      number,
+      number,
+      number,
+      number,
+      CountryCode, // 12: nationality
+      number, // 13: age
+      0 | 1, // 14: isForSale
+      number | null, // 15: cpuOfferAmount
+      CompactProgressionTuple | null, // 16: optional player progression history
+      CompactMedDiscTuple, // 17: optional medical & disciplinary status
     ];
 
 type CompactGoalTuple =
@@ -252,7 +348,7 @@ function encodePlayerV4(p: Player): CompactPlayerTupleV4 {
     p.ownerClubId ?? '',
     p.name,
     p.position,
-    p.avatarSeed,
+    p.avatarSeed.startsWith(`${p.id}_`) ? `~${p.avatarSeed.slice(p.id.length + 1)}` : p.avatarSeed,
     p.stats.gk,
     p.stats.def,
     p.stats.pas,
@@ -272,6 +368,16 @@ function encodePlayerV4(p: Player): CompactPlayerTupleV4 {
         p.progression.statDeltas.pas !== 0 ||
         p.progression.statDeltas.dri !== 0)
   );
+  const medDisc = encodeMedDisc(p);
+  if (medDisc) {
+    return [
+      ...base,
+      p.isForSale ? 1 : 0,
+      p.cpuOfferAmount ?? null,
+      hasProgression && p.progression ? encodeProgression(p.progression) : null,
+      medDisc,
+    ];
+  }
   if (hasProgression && p.progression) {
     return [
       ...base,
@@ -289,12 +395,14 @@ function encodePlayerV4(p: Player): CompactPlayerTupleV4 {
 function decodePlayerV4(t: CompactPlayerTupleV4): Player {
   const ovr = t[10];
   const rawProg = t.length > 16 ? t[16] : undefined;
+  const rawMedDisc = t.length > 17 ? t[17] : undefined;
+  const medDisc = decodeMedDisc(rawMedDisc);
   return {
     id: t[0],
     ownerClubId: t[1] || null,
     name: t[2],
     position: t[3],
-    avatarSeed: t[4],
+    avatarSeed: t[4].startsWith('~') ? `${t[0]}_${t[4].slice(1)}` : t[4],
     stats: {
       gk: t[5],
       def: t[6],
@@ -312,6 +420,7 @@ function decodePlayerV4(t: CompactPlayerTupleV4): Player {
     isForSale: t.length > 14 ? t[14] === 1 : false,
     cpuOfferAmount: t.length > 15 && typeof t[15] === 'number' ? t[15] : null,
     ...(rawProg ? { progression: decodeProgression(rawProg) } : {}),
+    ...medDisc,
   };
 }
 
@@ -322,7 +431,7 @@ function decodePlayerV3Legacy(t: CompactPlayerTupleV3): Player {
     ownerClubId: t[1] || null,
     name: t[2],
     position: t[3],
-    avatarSeed: t[4],
+    avatarSeed: t[4].startsWith('~') ? `${t[0]}_${t[4].slice(1)}` : t[4],
     stats: {
       gk: t[5],
       def: t[6],
@@ -347,7 +456,7 @@ function encodeMatch(m: MatchRecord, livePlayerIds?: ReadonlySet<string>): Compa
   if (m.status === 'scheduled' && m.timeline.length === 0 && !m.analytics && !m.economics) {
     return ['s', m.id, m.season, m.round, m.homeClubId, m.awayClubId, m.scheduledAt];
   }
-  if (m.status === 'finished' && !m.analytics && !m.economics) {
+  if (m.status === 'finished' && !m.analytics && !m.economics && !m.forfeit) {
     const goals: CompactGoalTuple[] = m.timeline
       .filter((ev) => ev.kind === 'goal' || ev.kind === 'penalty_goal')
       .map((ev) => {

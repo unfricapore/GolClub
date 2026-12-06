@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { ClubCrest } from '../components/ClubCrest';
+import { MatchSummaryView } from '../views/MatchSummaryView';
 import {
   agePlayerForNewSeason,
   ALL_POSITIONS,
+  applyAgeRecoveryMultiplier,
   applyMatchPerformanceDeltaToPlayer,
   applyTrainingDeltaToPlayer,
   buildBalancedRandomCrest,
@@ -17,6 +19,7 @@ import {
   calculateProratedSponsorIncome,
   calculateSeasonSalary,
   calculateTopScorers,
+  clearPlayerMedicalAndDisciplineForNewSeason,
   CREST_EMBLEMS,
   CREST_PATTERNS,
   CREST_SHAPES,
@@ -97,10 +100,15 @@ import {
   upgradeClubStadium,
 } from './leagueActions';
 import {
+  applyMatchSettlement,
   ARCADE_MATCH_DURATION_MS,
   computeTeamRatings,
   getSynchronizedMatchMinute,
+  pickBestInjurySubstitute,
   REAL_MATCH_DURATION_MS,
+  resolveEffectiveMatchLineup,
+  rollMedicalIncident,
+  rollStraightRedSuspensionRounds,
   simulateDeterministicMatch,
   TOTAL_MATCH_MINUTES,
 } from './matchSimulator';
@@ -172,9 +180,9 @@ test('Exponential market value & salary curve matches tier bands and €2.5M ini
   assert.ok(calculateSeasonSalary(95) >= Math.round(calculateMarketValue(95) * 0.24));
 });
 
-test('Initial squad generator outputs 14 players covering all 12 specific positions with OVR strictly 40..65', () => {
+test('Initial squad generator outputs 16 players covering all 12 specific positions with OVR strictly 40..65', () => {
   const squad = generateInitialSquad('club_test', 'seed_1');
-  assert.equal(squad.length, 14);
+  assert.equal(squad.length, 16);
   const positions = new Set(squad.map((p) => p.position));
   for (const pos of ALL_POSITIONS) {
     assert.ok(positions.has(pos), `Initial squad missing specific position ${pos}`);
@@ -183,6 +191,10 @@ test('Initial squad generator outputs 14 players covering all 12 specific positi
   assert.deepEqual(lines, new Set(['POR', 'DEF', 'MED', 'DEL']));
   for (const p of squad) {
     assert.ok(p.ovr >= 40 && p.ovr <= 65, `Player ${p.name} OVR ${p.ovr} out of 40..65`);
+    assert.equal(p.healthStatus, 'healthy');
+    assert.equal(p.injuryRoundsRemaining, 0);
+    assert.equal(p.yellowCardsSeason, 0);
+    assert.equal(p.suspensionRoundsRemaining, 0);
   }
 });
 
@@ -2157,4 +2169,485 @@ test('Round-synced 1:1 training (Classic 1 & 2/day + Arcade), idempotency, pract
   );
   assert.ok(migratedAtk && migratedAtk.bestScore === 480 && migratedAtk.attemptsUsed === 2);
   assert.ok(migratedGk && migratedGk.bestScore === 310 && migratedGk.attemptsUsed === 1);
+});
+
+test('Medical & disciplinary system: 16-player squads, cards/suspensions, age-scaled injuries, knock, auto-subs, proportional stamina, Assistant Coach, 0-3 forfeit, CPU discount & season reset', () => {
+  // 1. New league generates 16 players per club; legacy 14-player league migrates medical/disciplinary defaults intact
+  let lg = createNewLeagueLobby({
+    leagueName: 'Liga Médica',
+    maxTeams: 10,
+    matchesPerDay: 1,
+    marketSize: 16,
+    adminId: 'u_med',
+    managerName: 'Rubén',
+    clubName: 'Real Médico',
+    primaryColor: '#15803D',
+    secondaryColor: '#FFFFFF',
+  });
+  lg = startLeagueSeason(lg);
+  const homeClub = lg.clubs[0];
+  const awayClub = lg.clubs[1];
+  const homeSquad = lg.players.filter((p) => p.ownerClubId === homeClub.id);
+  assert.equal(homeSquad.length, 16, 'New leagues must generate 16 players per club (11 starters + 5 bench)');
+
+  const legacy14League: LeagueState = {
+    ...lg,
+    players: lg.players
+      .filter((p) => p.ownerClubId !== homeClub.id)
+      .concat(
+        homeSquad.slice(0, 14).map((p) => {
+          const clone = { ...p };
+          delete clone.healthStatus;
+          delete clone.injuryRoundsRemaining;
+          delete clone.yellowCardsSeason;
+          delete clone.suspensionRoundsRemaining;
+          return clone;
+        })
+      ),
+  };
+  const migrated14 = migrateLeagueState(legacy14League);
+  const migratedHome14 = migrated14.players.filter((p) => p.ownerClubId === homeClub.id);
+  assert.equal(migratedHome14.length, 14, 'Existing 14-player leagues must keep their 14 players untouched');
+  for (const p of migratedHome14) {
+    assert.equal(p.healthStatus, 'healthy');
+    assert.equal(p.injuryRoundsRemaining, 0);
+    assert.equal(p.yellowCardsSeason, 0);
+    assert.equal(p.suspensionRoundsRemaining, 0);
+  }
+
+  // 2. Straight red weighted severity distribution (72% / 18% / 7% / 3%)
+  assert.equal(rollStraightRedSuspensionRounds(0.0), 1);
+  assert.equal(rollStraightRedSuspensionRounds(0.719), 1);
+  assert.equal(rollStraightRedSuspensionRounds(0.72), 2);
+  assert.equal(rollStraightRedSuspensionRounds(0.899), 2);
+  assert.equal(rollStraightRedSuspensionRounds(0.9), 3);
+  assert.equal(rollStraightRedSuspensionRounds(0.969), 3);
+  assert.equal(rollStraightRedSuspensionRounds(0.97), 4);
+  assert.equal(rollStraightRedSuspensionRounds(0.999), 4);
+
+  // 3. Age recovery multiplier & exact season-ending remaining rounds
+  assert.equal(applyAgeRecoveryMultiplier(4, 21), 3); // <=23: round(4 * 0.85) = 3
+  assert.equal(applyAgeRecoveryMultiplier(1, 19), 1); // min 1
+  assert.equal(applyAgeRecoveryMultiplier(4, 26), 4); // 24-29: x1.00
+  assert.equal(applyAgeRecoveryMultiplier(4, 31), 5); // 30-33: ceil(4 * 1.25) = 5
+  assert.equal(applyAgeRecoveryMultiplier(4, 35), 6); // >=34: ceil(4 * 1.50) = 6
+  assert.equal(applyAgeRecoveryMultiplier(8, 35, 5), 5); // capped to remaining season rounds
+
+  // Season-ending injury roll (r >= 0.985) must equal Math.max(1, totalRounds - currentRound)
+  const severeRoll = rollMedicalIncident(() => 0.995, { age: 25 }, 11, 18, false);
+  assert.equal(severeRoll.isKnock, false);
+  assert.equal(severeRoll.injuryRounds, 7, 'Severe injury at R11 of 18 must be exactly 7 remaining rounds');
+
+  // Knock ('Tocado') applies -12% effective OVR
+  const basePlayer = homeSquad[0];
+  const healthyEff = getEffectiveOvr({ position: basePlayer.position, ovr: 80, healthStatus: 'healthy' }, basePlayer.position);
+  const knockEff = getEffectiveOvr({ position: basePlayer.position, ovr: 80, healthStatus: 'knock' }, basePlayer.position);
+  assert.equal(healthyEff, 80);
+  assert.equal(knockEff, Math.round(80 * 0.88));
+
+  // 4. Cards (5th yellow -> 1 round + reset; double yellow -> 1 round WITHOUT adding to 5-yellow cycle),
+  //    injury auto-sub selection, proportional stamina drain (minutesPlayed / 90), and knock healing at 0 min
+  const starterPlayers = homeClub.tactics.starterIds
+    .map((id) => homeSquad.find((p) => p.id === id)!)
+    .filter(Boolean);
+  const benchPlayers = homeClub.tactics.benchIds
+    .map((id) => homeSquad.find((p) => p.id === id)!)
+    .filter(Boolean);
+  const p5thYellow = starterPlayers[1];
+  const pDoubleYellow = starterPlayers[2];
+  const pInjuredOut = starterPlayers[3];
+  const pSubIn = benchPlayers[0]; // bench player
+  const pRestedKnock = benchPlayers[1]; // bench player resting with 'knock'
+  const pPriorInjured = benchPlayers[2]; // bench player already injured 2 rounds before match
+
+  const customPlayers = lg.players.map((p) => {
+    if (p.id === p5thYellow.id) return { ...p, yellowCardsSeason: 4, stamina: 100 };
+    if (p.id === pDoubleYellow.id) return { ...p, yellowCardsSeason: 3, stamina: 100 };
+    if (p.id === pInjuredOut.id) return { ...p, stamina: 100 };
+    if (p.id === pSubIn.id) return { ...p, stamina: 100 };
+    if (p.id === pRestedKnock.id) return { ...p, healthStatus: 'knock' as const, injuryType: 'Contusión', stamina: 80 };
+    if (p.id === pPriorInjured.id) return { ...p, healthStatus: 'injured' as const, injuryType: 'Sobrecarga', injuryRoundsRemaining: 2, stamina: 80 };
+    return p;
+  });
+
+  // Verify pickBestInjurySubstitute maximizes effective OVR (with position compatibility)
+  const testBench = [
+    { ...homeSquad[11], position: 'POR' as Position, ovr: 72, stamina: 100, healthStatus: 'healthy' as const },
+    { ...homeSquad[12], position: 'DC' as Position, ovr: 62, stamina: 100, healthStatus: 'healthy' as const },
+    { ...homeSquad[13], position: 'DC' as Position, ovr: 62, stamina: 100, healthStatus: 'knock' as const },
+  ];
+  const chosenSub = pickBestInjurySubstitute(testBench, 'DC');
+  assert.equal(chosenSub?.id, homeSquad[12].id, 'Auto-sub must pick healthy natural DC over -50% GK and -12% knocked DC');
+
+  const syntheticMatch = {
+    id: 'm_synth_med',
+    season: 1,
+    round: 1,
+    homeClubId: homeClub.id,
+    awayClubId: awayClub.id,
+    scheduledAt: Date.now(),
+    status: 'live' as const,
+    homeScore: 1,
+    awayScore: 0,
+    lineups: {
+      home: homeClub.tactics.starterIds.slice(0, 11),
+      away: awayClub.tactics.starterIds.slice(0, 11),
+    },
+    timeline: [
+      { minute: 0, kind: 'kickoff' as const, team: 'neutral' as const, ballZone: 0, ballY: 0.5, text: '', homeScore: 0, awayScore: 0 },
+      // 5th yellow for p5thYellow
+      { minute: 20, kind: 'yellow_card' as const, team: 'home' as const, ballZone: 0, ballY: 0.5, playerId: p5thYellow.id, playerName: p5thYellow.name, text: '', homeScore: 0, awayScore: 0 },
+      // Double yellow for pDoubleYellow at min 30 (played 30/90 => loses ~5 stamina; yellowCardsSeason MUST remain 3!)
+      { minute: 15, kind: 'yellow_card' as const, team: 'home' as const, ballZone: 0, ballY: 0.5, playerId: pDoubleYellow.id, playerName: pDoubleYellow.name, text: '', homeScore: 0, awayScore: 0 },
+      { minute: 30, kind: 'red_card' as const, team: 'home' as const, ballZone: 0, ballY: 0.5, playerId: pDoubleYellow.id, playerName: pDoubleYellow.name, isSecondYellow: true, suspensionRounds: 1, text: '', homeScore: 0, awayScore: 0 },
+      // Injury + auto-sub at min 45 (both pInjuredOut and pSubIn play 45/90 => each loses Math.round(14 * 0.5) = 7 stamina!)
+      { minute: 45, kind: 'injury' as const, team: 'home' as const, ballZone: 0, ballY: 0.5, playerId: pInjuredOut.id, playerName: pInjuredOut.name, isKnock: false, injuryType: 'Esguince de tobillo', injuryRounds: 3, forcedSub: true, text: '', homeScore: 0, awayScore: 0 },
+      { minute: 45, kind: 'substitution' as const, team: 'home' as const, ballZone: 0, ballY: 0.5, playerId: pInjuredOut.id, playerName: pInjuredOut.name, subInPlayerId: pSubIn.id, subInPlayerName: pSubIn.name, slotIndex: 3, text: '', homeScore: 0, awayScore: 0 },
+      { minute: 94, kind: 'fulltime' as const, team: 'neutral' as const, ballZone: 0, ballY: 0.5, text: '', homeScore: 1, awayScore: 0 },
+    ],
+  };
+
+  const settled = applyMatchSettlement(syntheticMatch, lg.clubs, customPlayers, 18);
+  const after5th = settled.updatedPlayers.find((p) => p.id === p5thYellow.id)!;
+  assert.equal(after5th.yellowCardsSeason, 0, '5th yellow must reset yellowCardsSeason to 0');
+  assert.equal(after5th.suspensionRoundsRemaining, 1);
+  assert.equal(after5th.suspensionReason, 'yellow_accumulation');
+
+  const afterDouble = settled.updatedPlayers.find((p) => p.id === pDoubleYellow.id)!;
+  assert.equal(afterDouble.yellowCardsSeason, 3, 'Double yellow must NOT add to 5-yellow cycle');
+  assert.equal(afterDouble.suspensionRoundsRemaining, 1);
+  assert.equal(afterDouble.suspensionReason, 'double_yellow');
+  assert.equal(afterDouble.stamina, 100 - Math.round(14 * (30 / 90)), 'Sent off at 30 min loses 1/3 stamina');
+
+  const afterInjOut = settled.updatedPlayers.find((p) => p.id === pInjuredOut.id)!;
+  const afterSubIn = settled.updatedPlayers.find((p) => p.id === pSubIn.id)!;
+  assert.equal(afterInjOut.healthStatus, 'injured');
+  assert.equal(afterInjOut.injuryRoundsRemaining, 3);
+  assert.equal(afterInjOut.stamina, 100 - Math.round(14 * (45 / 90)), 'Subbed off at 45 min loses half stamina');
+  assert.equal(afterSubIn.stamina, 100 - Math.round(14 * (45 / 90)), 'Subbed on at 45 min loses half stamina');
+
+  const afterRestedKnock = settled.updatedPlayers.find((p) => p.id === pRestedKnock.id)!;
+  assert.equal(afterRestedKnock.healthStatus, 'healthy', 'Tocado rested 0 minutes must heal automatically');
+  assert.equal(afterRestedKnock.stamina, 98, 'Rested bench player recovers +18 stamina');
+
+  const afterPriorInj = settled.updatedPlayers.find((p) => p.id === pPriorInjured.id)!;
+  assert.equal(afterPriorInj.injuryRoundsRemaining, 1, 'Pre-existing injury ticks down by -1 round');
+
+  // Verify v4 snapshot pack/unpack round-trips medical & disciplinary fields losslessly
+  const packedMed = packStateSnapshot({ ...lg, players: settled.updatedPlayers });
+  const unpackedMed = unpackStateSnapshot(packedMed)!;
+  const unpackedInj = unpackedMed.players.find((p) => p.id === pInjuredOut.id)!;
+  assert.equal(unpackedInj.healthStatus, 'injured');
+  assert.equal(unpackedInj.injuryType, 'Esguince de tobillo');
+  assert.equal(unpackedInj.injuryRoundsRemaining, 3);
+  const unpackedSusp = unpackedMed.players.find((p) => p.id === pDoubleYellow.id)!;
+  assert.equal(unpackedSusp.suspensionRoundsRemaining, 1);
+  assert.equal(unpackedSusp.suspensionReason, 'double_yellow');
+  assert.equal(unpackedSusp.yellowCardsSeason, 3);
+
+  // 5. Assistant Coach (Option A), empty slots (7-10 -> OVR 0), and < 7 forfeit (0-3)
+  const injuredStarterId = homeClub.tactics.starterIds[0];
+  const squadWith1InjuredStarter = homeSquad.map((p) =>
+    p.id === injuredStarterId ? { ...p, healthStatus: 'injured' as const, injuryRoundsRemaining: 2 } : p
+  );
+  const assistantEff = resolveEffectiveMatchLineup(homeClub, squadWith1InjuredStarter);
+  assert.equal(assistantEff.isForfeit, false);
+  assert.equal(assistantEff.autoReplacements.length, 1, 'Assistant Coach must auto-replace unavailable starter');
+  assert.ok(
+    assistantEff.slots.every((s) => s !== null && s.player.id !== injuredStarterId),
+    'Replaced starter must not remain in effective XI'
+  );
+
+  // 9 available players (7 injured out of 16) -> 2 empty null slots counting as 0 OVR
+  const squad9Avail = homeSquad.map((p, idx) =>
+    idx < 7 ? { ...p, healthStatus: 'injured' as const, injuryRoundsRemaining: 2 } : p
+  );
+  const eff9 = resolveEffectiveMatchLineup(homeClub, squad9Avail);
+  assert.equal(eff9.availableCount, 9);
+  assert.equal(eff9.isForfeit, false);
+  assert.equal(eff9.slots.filter((s) => s === null).length, 2, '9 available players must leave 2 empty slots');
+  assert.ok(
+    getEffectiveTeamOvr(eff9.slots.map((s) => s?.player ?? null), homeClub.tactics.formation) <
+      getEffectiveTeamOvr(homeSquad.slice(0, 11), homeClub.tactics.formation),
+    'Empty slots must count as 0 effective OVR'
+  );
+
+  // 6 available players (< 7) -> automatic 0-3 technical forfeit
+  const squad6Avail = homeSquad.map((p, idx) =>
+    idx < 10 ? { ...p, healthStatus: 'injured' as const, injuryRoundsRemaining: 3 } : p
+  );
+  const awaySquad = lg.players.filter((p) => p.ownerClubId === awayClub.id);
+  const forfeitMatch = simulateDeterministicMatch(
+    {
+      id: 'm_forfeit_test',
+      season: 1,
+      round: 2,
+      homeClubId: homeClub.id,
+      awayClubId: awayClub.id,
+      scheduledAt: Date.now(),
+      status: 'scheduled',
+      homeScore: 0,
+      awayScore: 0,
+      timeline: [],
+    },
+    homeClub,
+    awayClub,
+    squad6Avail,
+    awaySquad,
+    18
+  );
+  assert.ok(forfeitMatch.forfeit?.homeForfeit === true);
+  assert.equal(forfeitMatch.homeScore, 0);
+  assert.equal(forfeitMatch.awayScore, 3);
+  assert.equal(forfeitMatch.status, 'finished');
+
+  // 6. CPU offer medical discount by injury rounds & complete season-change reset
+  const mv = 1_000_000;
+  const healthyOffer = generateCpuOffer(mv, 0.5, { healthStatus: 'healthy', injuryRoundsRemaining: 0 });
+  const knockOffer = generateCpuOffer(mv, 0.5, { healthStatus: 'knock', injuryRoundsRemaining: 0 });
+  const shortOffer = generateCpuOffer(mv, 0.5, { healthStatus: 'injured', injuryRoundsRemaining: 2 });
+  const medOffer = generateCpuOffer(mv, 0.5, { healthStatus: 'injured', injuryRoundsRemaining: 4 });
+  const longOffer = generateCpuOffer(mv, 0.5, { healthStatus: 'injured', injuryRoundsRemaining: 8 });
+  const severeOffer = generateCpuOffer(mv, 0.5, { healthStatus: 'injured', injuryRoundsRemaining: 14 });
+  assert.ok(healthyOffer > knockOffer && knockOffer > shortOffer && shortOffer > medOffer && medOffer > longOffer && longOffer > severeOffer);
+  assert.ok(severeOffer >= 30_000, 'CPU offer must keep a reasonable floor (> €0)');
+
+  // Season rollover clears all injuries, suspensions, and yellow cards
+  const cleared = clearPlayerMedicalAndDisciplineForNewSeason({
+    ...pInjuredOut,
+    healthStatus: 'injured',
+    injuryType: 'Rotura de ligamento cruzado',
+    injuryRoundsRemaining: 12,
+    yellowCardsSeason: 4,
+    suspensionRoundsRemaining: 3,
+    suspensionReason: 'red_direct',
+  });
+  assert.equal(cleared.healthStatus, 'healthy');
+  assert.equal(cleared.injuryRoundsRemaining, 0);
+  assert.equal(cleared.injuryType, undefined);
+  assert.equal(cleared.yellowCardsSeason, 0);
+  assert.equal(cleared.suspensionRoundsRemaining, 0);
+  assert.equal(cleared.suspensionReason, undefined);
+});
+
+test('Pre-commit edge cases: -1 tick order, 0-3 forfeit recovery & MatchSummaryView SSR, bench knock subbed at 70\', and v2/v3/legacy-v4 unpack', () => {
+  let lg = createNewLeagueLobby({
+    leagueName: 'Edge QA',
+    maxTeams: 10,
+    matchesPerDay: 1,
+    marketSize: 16,
+    adminId: 'u_qa',
+    managerName: 'Rubén',
+    clubName: 'QA FC',
+    primaryColor: '#15803D',
+    secondaryColor: '#FFFFFF',
+  });
+  lg = startLeagueSeason(lg);
+  const home = lg.clubs[0];
+  const away = lg.clubs[1];
+  const homeSquad = lg.players.filter((p) => p.ownerClubId === home.id);
+  const awaySquad = lg.players.filter((p) => p.ownerClubId === away.id);
+  const starters = home.tactics.starterIds.map((id) => homeSquad.find((p) => p.id === id)!);
+  const bench = home.tactics.benchIds.map((id) => homeSquad.find((p) => p.id === id)!);
+
+  // EDGE 1 & 3:
+  // - Pre-existing 1-round suspension ticks down to 0 (ready next round)
+  // - New 1-round straight red earned THIS match MUST remain 1 (NOT 0!)
+  // - New 1-round injury earned THIS match MUST remain 1 (NOT 0!)
+  // - Bench player with 'knock' who enters as injury sub at min 70 MUST stay 'knock' (NOT healed!) and lose ~20/90 stamina
+  const pNewRed1 = starters[1];
+  const pNewInj1 = starters[2];
+  const pPreSusp1 = bench[0];
+  const pBenchKnockSub70 = bench[1];
+  const pBenchKnockRested = bench[2];
+
+  const qaPlayers = lg.players.map((p) => {
+    if (p.id === pNewRed1.id || p.id === pNewInj1.id) return { ...p, stamina: 100 };
+    if (p.id === pPreSusp1.id) {
+      return { ...p, suspensionRoundsRemaining: 1, suspensionReason: 'red_direct' as const };
+    }
+    if (p.id === pBenchKnockSub70.id) {
+      return { ...p, healthStatus: 'knock' as const, injuryType: 'Contusión', stamina: 90 };
+    }
+    if (p.id === pBenchKnockRested.id) {
+      return { ...p, healthStatus: 'knock' as const, injuryType: 'Sobrecarga leve', stamina: 90 };
+    }
+    return p;
+  });
+
+  const qaMatch = {
+    id: 'm_qa_edge',
+    season: 1,
+    round: 1,
+    homeClubId: home.id,
+    awayClubId: away.id,
+    scheduledAt: Date.now(),
+    status: 'live' as const,
+    homeScore: 0,
+    awayScore: 0,
+    lineups: {
+      home: home.tactics.starterIds.slice(0, 11),
+      away: away.tactics.starterIds.slice(0, 11),
+    },
+    timeline: [
+      { minute: 0, kind: 'kickoff' as const, team: 'neutral' as const, ballZone: 0, ballY: 0.5, text: '', homeScore: 0, awayScore: 0 },
+      { minute: 60, kind: 'red_card' as const, team: 'home' as const, ballZone: 0, ballY: 0.5, playerId: pNewRed1.id, playerName: pNewRed1.name, isSecondYellow: false, suspensionRounds: 1, text: '', homeScore: 0, awayScore: 0 },
+      { minute: 70, kind: 'injury' as const, team: 'home' as const, ballZone: 0, ballY: 0.5, playerId: pNewInj1.id, playerName: pNewInj1.name, isKnock: false, injuryType: 'Sobrecarga', injuryRounds: 1, forcedSub: true, text: '', homeScore: 0, awayScore: 0 },
+      { minute: 70, kind: 'substitution' as const, team: 'home' as const, ballZone: 0, ballY: 0.5, playerId: pNewInj1.id, playerName: pNewInj1.name, subInPlayerId: pBenchKnockSub70.id, subInPlayerName: pBenchKnockSub70.name, slotIndex: 2, text: '', homeScore: 0, awayScore: 0 },
+      { minute: 94, kind: 'fulltime' as const, team: 'neutral' as const, ballZone: 0, ballY: 0.5, text: '', homeScore: 0, awayScore: 0 },
+    ],
+  };
+
+  const settledQA = applyMatchSettlement(qaMatch, lg.clubs, qaPlayers, 18);
+  const afterNewRed = settledQA.updatedPlayers.find((p) => p.id === pNewRed1.id)!;
+  const afterNewInj = settledQA.updatedPlayers.find((p) => p.id === pNewInj1.id)!;
+  const afterPreSusp = settledQA.updatedPlayers.find((p) => p.id === pPreSusp1.id)!;
+  const afterBenchKnockSub70 = settledQA.updatedPlayers.find((p) => p.id === pBenchKnockSub70.id)!;
+  const afterBenchKnockRested = settledQA.updatedPlayers.find((p) => p.id === pBenchKnockRested.id)!;
+
+  assert.equal(afterNewRed.suspensionRoundsRemaining, 1, 'New 1-round red card MUST stay at 1 after match settlement');
+  assert.equal(afterNewInj.injuryRoundsRemaining, 1, 'New 1-round injury MUST stay at 1 after match settlement');
+  assert.equal(afterPreSusp.suspensionRoundsRemaining, 0, 'Pre-existing 1-round suspension ticks down to 0');
+  assert.equal(afterPreSusp.suspensionReason, undefined);
+  assert.equal(afterBenchKnockSub70.healthStatus, 'knock', 'Knocked bench sub entering at 70\' (20 min played) MUST NOT auto-heal');
+  assert.equal(afterBenchKnockSub70.stamina, 90 - Math.round(14 * (20 / 90)), 'Bench sub playing 20 min loses 20/90 stamina');
+  assert.equal(afterBenchKnockRested.healthStatus, 'healthy', 'Knocked bench player with 0 min played heals automatically');
+
+  // EDGE 2: 0-3 technical forfeit ticks down -1 on injured/suspended players AND MatchSummaryView renders cleanly
+  const forfeitPlayers = lg.players.map((p) => {
+    if (p.ownerClubId !== home.id) return p;
+    const idx = homeSquad.findIndex((x) => x.id === p.id);
+    if (idx < 6) return p; // 6 healthy (< 7 => forfeit!)
+    if (idx < 11) {
+      return { ...p, healthStatus: 'injured' as const, injuryType: 'Esguince', injuryRoundsRemaining: 1 };
+    }
+    return { ...p, suspensionRoundsRemaining: 2, suspensionReason: 'red_direct' as const };
+  });
+
+  const forfeitSim = simulateDeterministicMatch(
+    {
+      id: 'm_forfeit_qa',
+      season: 1,
+      round: 2,
+      homeClubId: home.id,
+      awayClubId: away.id,
+      scheduledAt: Date.now(),
+      status: 'scheduled',
+      homeScore: 0,
+      awayScore: 0,
+      timeline: [],
+    },
+    home,
+    away,
+    forfeitPlayers.filter((p) => p.ownerClubId === home.id),
+    awaySquad,
+    18
+  );
+  assert.equal(forfeitSim.homeScore, 0);
+  assert.equal(forfeitSim.awayScore, 3);
+  assert.ok(forfeitSim.forfeit?.homeForfeit);
+
+  const settledForfeit = applyMatchSettlement(forfeitSim, lg.clubs, forfeitPlayers, 18);
+  const homeAfterForfeit = settledForfeit.updatedPlayers.filter((p) => p.ownerClubId === home.id);
+  const recoveredCount = homeAfterForfeit.filter((p) => p.healthStatus === 'healthy' && (p.suspensionRoundsRemaining ?? 0) === 0).length;
+  const stillSusp1 = homeAfterForfeit.filter((p) => p.suspensionRoundsRemaining === 1).length;
+  assert.equal(recoveredCount, 11, '5 injured players (1 round left) must heal to 0 on 0-3 forfeit (6 + 5 = 11 available)');
+  assert.equal(stillSusp1, 5, '5 suspended players (2 rounds left) must tick down to 1 round left on 0-3 forfeit');
+
+  // SSR render MatchSummaryView on a 0-3 forfeit (0 ratings, no MVP) -> must not throw and must show forfeit notice
+  const summaryHtml = renderToStaticMarkup(
+    React.createElement(MatchSummaryView, {
+      match: settledForfeit.updatedMatch,
+      homeClub: home,
+      awayClub: away,
+      homePlayers: homeAfterForfeit,
+      awayPlayers: awaySquad,
+      myClubId: home.id,
+      settledClicked: true,
+      canSettle: false,
+      onSettleRound: () => {},
+      onClose: () => {},
+    })
+  );
+  assert.ok(summaryHtml.includes('Derrota técnica por incomparecencia'), 'MatchSummaryView must show forfeit banner');
+  assert.ok(!summaryHtml.includes('NaN'), 'MatchSummaryView forfeit render must contain zero NaN');
+
+  // EDGE 4: syncCodec retrocompatibility — v2, v3, and pre-medical v4 (14/16/17-element tuples without index 17 or '~' prefix)
+  const v2Raw = {
+    v: 2,
+    stateVersion: 5,
+    json: JSON.stringify({
+      ...lg,
+      players: lg.players.map((p) => {
+        const stripped = { ...p };
+        delete stripped.healthStatus;
+        delete stripped.injuryRoundsRemaining;
+        delete stripped.yellowCardsSeason;
+        delete stripped.suspensionRoundsRemaining;
+        return stripped;
+      }),
+    }),
+  };
+  const unpackedV2 = unpackStateSnapshot(v2Raw);
+  assert.ok(unpackedV2 && unpackedV2.players.length === lg.players.length);
+  assert.equal(unpackedV2.players[0].healthStatus, 'healthy');
+  assert.equal(unpackedV2.players[0].yellowCardsSeason, 0);
+
+  const { players: _p3, matches: _m3, ...rest3 } = lg;
+  const v3Raw = {
+    v: 3,
+    stateVersion: 6,
+    json: JSON.stringify({
+      ...rest3,
+      _p: lg.players.map((p) => [
+        p.id,
+        p.ownerClubId ?? '',
+        p.name,
+        p.position,
+        p.avatarSeed,
+        p.stats.gk,
+        p.stats.def,
+        p.stats.pas,
+        p.stats.dri,
+        p.stats.atk,
+        p.ovr,
+        p.stamina,
+      ]),
+      _m: [],
+    }),
+  };
+  const unpackedV3 = unpackStateSnapshot(v3Raw);
+  assert.ok(unpackedV3 && unpackedV3.players.length === lg.players.length);
+  assert.equal(unpackedV3.players[0].healthStatus, 'healthy');
+  assert.equal(unpackedV3.players[0].suspensionRoundsRemaining, 0);
+
+  const v4LegacyRaw = {
+    v: 4,
+    stateVersion: 7,
+    json: JSON.stringify({
+      ...rest3,
+      _p: lg.players.map((p) => [
+        p.id,
+        p.ownerClubId ?? '',
+        p.name,
+        p.position,
+        p.avatarSeed, // non-'~' legacy avatarSeed
+        p.stats.gk,
+        p.stats.def,
+        p.stats.pas,
+        p.stats.dri,
+        p.stats.atk,
+        p.ovr,
+        p.stamina,
+        p.nationality,
+        p.age,
+      ]),
+      _m: [],
+    }),
+  };
+  const unpackedV4Legacy = unpackStateSnapshot(v4LegacyRaw);
+  assert.ok(unpackedV4Legacy && unpackedV4Legacy.players.length === lg.players.length);
+  assert.equal(unpackedV4Legacy.players[0].avatarSeed, lg.players[0].avatarSeed);
+  assert.equal(unpackedV4Legacy.players[0].healthStatus, 'healthy');
+  assert.equal(unpackedV4Legacy.players[0].injuryRoundsRemaining, 0);
 });

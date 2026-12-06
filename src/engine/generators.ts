@@ -22,6 +22,8 @@ import {
   getEffectiveOvr,
   getPositionCompatibility,
   getTrainingRoundKey,
+  isPlayerAvailableForMatch,
+  isPlayerKnocked,
   SPONSOR_CATALOG,
 } from './calculations';
 import {
@@ -371,12 +373,16 @@ export function generatePlayerForTargetOvr(
     stamina: 100,
     isForSale: false,
     cpuOfferAmount: null,
+    healthStatus: 'healthy',
+    injuryRoundsRemaining: 0,
+    yellowCardsSeason: 0,
+    suspensionRoundsRemaining: 0,
   };
 }
 
 /**
- * PRD Requirement: Exactly 14 initial players covering all 12 specific positions
- * (2 POR, 4 DEF, 5 MED, 3 DEL) with OVR strictly between 40 and 65.
+ * Generates 16 initial players covering all 12 specific positions
+ * (2 POR, 5 DEF, 5 MED, 4 DEL — 11 starters + 5 bench) with OVR strictly between 40 and 65.
  */
 export function generateInitialSquad(
   clubId: string,
@@ -387,9 +393,9 @@ export function generateInitialSquad(
   const localUsed = usedNames ?? new Set<string>();
   const positions: Position[] = [
     'POR', 'POR',
-    'DFC', 'DFC', 'LI', 'LD',
+    'DFC', 'DFC', 'DFC', 'LI', 'LD',
     'MCD', 'MC', 'MCO', 'MI', 'MD',
-    'EI', 'ED', 'DC',
+    'EI', 'ED', 'DC', 'DC',
   ];
 
   return positions.map((pos, idx) => {
@@ -490,44 +496,59 @@ export function buildAutoLineup(
     return { starterIds: [], benchIds: [] };
   }
 
-  const sortedPlayers = [...players].sort(
+  // Only consider available (not injured, not suspended) players for the starting XI
+  const availablePlayers = players
+    .filter((p) => isPlayerAvailableForMatch(p))
+    .sort((a, b) => b.ovr - a.ovr || b.stamina - a.stamina || a.id.localeCompare(b.id));
+
+  const allSorted = [...players].sort(
     (a, b) => b.ovr - a.ovr || b.stamina - a.stamina || a.id.localeCompare(b.id)
   );
+
+  if (availablePlayers.length === 0) {
+    return { starterIds: [], benchIds: allSorted.map((p) => p.id) };
+  }
 
   const MAX_SCORE = 100_000_000;
   const scoreSlotPlayer = (slotPos: Position, player: Player): number => {
     const compat = getPositionCompatibility(player.position, slotPos);
     const effOvr = getEffectiveOvr(player, slotPos);
+    const healthyBonus = isPlayerKnocked(player) ? 0 : 200;
     // Strict lexicographical priority:
-    // 1) Total effective OVR (1_000_000 per OVR point)
-    // 2) Lower out-of-position penalty (up to 10_000 per slot; 11 * 10_000 << 1_000_000)
-    // 3) Stamina tie-breaker (0..100)
-    return effOvr * 1_000_000 + (100 - compat.penaltyPct) * 100 + Math.min(100, Math.max(0, Math.round(player.stamina)));
+    // 1) Total effective OVR (including -12% knock penalty)
+    // 2) Lower out-of-position penalty
+    // 3) Healthy preference over knocked + stamina tie-breaker
+    return (
+      effOvr * 1_000_000 +
+      (100 - compat.penaltyPct) * 100 +
+      healthyBonus +
+      Math.min(100, Math.max(0, Math.round(player.stamina)))
+    );
   };
 
   let starterIds: string[];
 
-  if (sortedPlayers.length >= slots.length) {
+  if (availablePlayers.length >= slots.length) {
     const cost = slots.map((slot) =>
-      sortedPlayers.map((player) => MAX_SCORE - scoreSlotPlayer(slot.position, player))
+      availablePlayers.map((player) => MAX_SCORE - scoreSlotPlayer(slot.position, player))
     );
-    const assignedPlayerIdx = solveMinAssignment(cost, slots.length, sortedPlayers.length);
-    starterIds = assignedPlayerIdx.map((pIdx) => sortedPlayers[pIdx].id);
+    const assignedPlayerIdx = solveMinAssignment(cost, slots.length, availablePlayers.length);
+    starterIds = assignedPlayerIdx.map((pIdx) => availablePlayers[pIdx].id);
   } else {
-    // Fewer than 11 players in squad: assign each player to the best available slot
-    const cost = sortedPlayers.map((player) =>
+    // Fewer than 11 available players: assign each available player to their optimal slot
+    const cost = availablePlayers.map((player) =>
       slots.map((slot) => MAX_SCORE - scoreSlotPlayer(slot.position, player))
     );
-    const assignedSlotIdx = solveMinAssignment(cost, sortedPlayers.length, slots.length);
+    const assignedSlotIdx = solveMinAssignment(cost, availablePlayers.length, slots.length);
     const bySlot = new Array<string | null>(slots.length).fill(null);
     assignedSlotIdx.forEach((slotIdx, pIdx) => {
-      if (slotIdx >= 0) bySlot[slotIdx] = sortedPlayers[pIdx].id;
+      if (slotIdx >= 0) bySlot[slotIdx] = availablePlayers[pIdx].id;
     });
     starterIds = bySlot.filter((id): id is string => id !== null);
   }
 
   const starterSet = new Set(starterIds);
-  const benchIds = sortedPlayers.filter((p) => !starterSet.has(p.id)).map((p) => p.id);
+  const benchIds = allSorted.filter((p) => !starterSet.has(p.id)).map((p) => p.id);
 
   return { starterIds, benchIds };
 }

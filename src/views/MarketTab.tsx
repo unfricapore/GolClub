@@ -47,6 +47,7 @@ import { CountryFlag } from '../components/CountryFlag';
 import { CurrencyInput } from '../components/CurrencyInput';
 import { CustomSelect } from '../components/CustomSelect';
 import { PlayerProgressionBadge } from '../components/PlayerProgressionBadge';
+import { PlayerStatusBadges } from '../components/PlayerStatusBadges';
 import { PriceRangeSlider } from '../components/PriceRangeSlider';
 
 interface MarketTabProps {
@@ -957,6 +958,7 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                             <span className={`font-semibold ${tierTheme.badgeText}`}>
                               {getTierLabel(tier)}
                             </span>
+                            <PlayerStatusBadges player={p} compact />
                           </div>
                         </div>
                       </div>
@@ -1325,9 +1327,10 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                           size={40}
                         />
                         <div>
-                          <div className="flex items-center gap-1.5 font-semibold text-sm text-[var(--text-primary)]">
+                          <div className="flex flex-wrap items-center gap-1.5 font-semibold text-sm text-[var(--text-primary)]">
                             <CountryFlag code={p.nationality} size={15} />
                             <span>{p.name}</span>
+                            <PlayerStatusBadges player={p} />
                           </div>
                           <div className="text-xs text-[var(--text-secondary)] font-mono tabular-nums">
                             <span
@@ -1567,6 +1570,7 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                           <div className="flex flex-wrap items-center gap-1.5 font-semibold text-sm text-[var(--text-primary)]">
                             <CountryFlag code={p.nationality} size={15} />
                             <span className="truncate">{p.name}</span>
+                            <PlayerStatusBadges player={p} />
                             <PlayerProgressionBadge player={p} />
                             {activePendingOffer && (
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#FEF3C7] dark:bg-[#B45309]/30 border border-[#F5C84B] dark:border-[#D97706]/60 text-[#92400E] dark:text-[#FDE68A] text-[10px] font-mono font-bold whitespace-nowrap">

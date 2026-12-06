@@ -2,7 +2,12 @@ import React, { useMemo } from 'react';
 import { Check, Clock, FastForward, Play, Shield, Users, Zap } from 'lucide-react';
 import type { ArcadeRoundPhase, Club, MatchRecord, Mentality, Player } from '../types/game';
 import { getOutOfPositionTooltip, getPositionFullName } from '../engine/calculations';
-import { getClubStartingXISlots, type StartingXISlot } from '../engine/matchSimulator';
+import {
+  resolveEffectiveMatchLineup,
+  type EffectiveMatchLineup,
+} from '../engine/matchSimulator';
+import { FORMATIONS } from '../engine/calculations';
+import { PlayerStatusBadges } from '../components/PlayerStatusBadges';
 import { ClubCrest } from '../components/ClubCrest';
 import { CountryFlag } from '../components/CountryFlag';
 import {
@@ -77,28 +82,28 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
   onAdjustLineup,
   onStartMatch,
 }) => {
-  const homeSlots = useMemo(
-    () => getClubStartingXISlots(homeClub, homePlayers),
+  const homeEffective = useMemo(
+    () => resolveEffectiveMatchLineup(homeClub, homePlayers),
     [homeClub, homePlayers]
   );
-  const awaySlots = useMemo(
-    () => getClubStartingXISlots(awayClub, awayPlayers),
+  const awayEffective = useMemo(
+    () => resolveEffectiveMatchLineup(awayClub, awayPlayers),
     [awayClub, awayPlayers]
   );
 
   const homeAvgOvr = useMemo(
     () =>
-      homeSlots.length
-        ? Math.round(homeSlots.reduce((a, s) => a + s.effectiveOvr, 0) / homeSlots.length)
-        : 0,
-    [homeSlots]
+      Math.round(
+        homeEffective.slots.reduce((a, s) => a + (s ? s.effectiveOvr : 0), 0) / 11
+      ),
+    [homeEffective]
   );
   const awayAvgOvr = useMemo(
     () =>
-      awaySlots.length
-        ? Math.round(awaySlots.reduce((a, s) => a + s.effectiveOvr, 0) / awaySlots.length)
-        : 0,
-    [awaySlots]
+      Math.round(
+        awayEffective.slots.reduce((a, s) => a + (s ? s.effectiveOvr : 0), 0) / 11
+      ),
+    [awayEffective]
   );
 
   const isCurrentRound = match.round === currentRound;
@@ -121,11 +126,14 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
 
   const renderLineupColumn = (
     club: Club,
-    xiSlots: StartingXISlot[],
+    effective: EffectiveMatchLineup,
     avgOvr: number,
     rank: number,
     sideLabel: string
-  ) => (
+  ) => {
+    const slotsDef = FORMATIONS[club.tactics.formation].slots;
+    const filledCount = effective.slots.filter(Boolean).length;
+    return (
     <div className="bg-[#13221A] border border-[#24392E] rounded-xl overflow-hidden flex flex-col">
       <div className="px-4 py-3 bg-[#0E1A14] border-b border-[#24392E] flex items-center justify-between gap-2">
         <div className="flex items-center gap-2.5 min-w-0">
@@ -157,8 +165,50 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
         </div>
       </div>
 
+      {effective.isForfeit ? (
+        <div className="px-3.5 py-2.5 bg-[#991B1B]/35 border-b border-[#EF4444]/50 text-[11px] text-[#FECACA] font-medium">
+          ⚠️ Solo {effective.availableCount} jugadores disponibles (mínimo 7): derrota técnica automática 0–3 por incomparecencia.
+        </div>
+      ) : (
+        <>
+          {effective.autoReplacements.length > 0 && (
+            <div className="px-3.5 py-2 bg-[#B45309]/25 border-b border-[#F59E0B]/40 text-[11px] text-[#FDE68A]">
+              Segundo entrenador: {effective.autoReplacements.length}{' '}
+              {effective.autoReplacements.length === 1 ? 'baja cubierta' : 'bajas cubiertas'} automáticamente desde el banquillo.
+            </div>
+          )}
+          {filledCount < 11 && (
+            <div className="px-3.5 py-2 bg-[#991B1B]/25 border-b border-[#EF4444]/40 text-[11px] text-[#FCA5A5]">
+              Plantilla mermada: jugará con {filledCount}/11 jugadores ({11 - filledCount}{' '}
+              {11 - filledCount === 1 ? 'hueco vacío' : 'huecos vacíos'} con media 0).
+            </div>
+          )}
+        </>
+      )}
+
         <div className="divide-y divide-[#1E3127]">
-          {xiSlots.map((slot, idx) => {
+          {effective.slots.map((slot, idx) => {
+            if (!slot) {
+              const emptyPos = slotsDef[idx]?.position ?? 'MC';
+              return (
+                <div
+                  key={`empty-${idx}`}
+                  className="px-3.5 py-2 flex items-center justify-between gap-2.5 bg-[#991B1B]/15 text-[#FCA5A5]"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <span className="font-mono text-[10px] text-[#6D8578] w-4 text-right shrink-0 tabular-nums">
+                      {idx + 1}
+                    </span>
+                    <span className="text-xs font-semibold">
+                      Hueco vacío ({emptyPos}) — sin suplente disponible
+                    </span>
+                  </div>
+                  <span className="font-mono text-xs font-bold px-2 py-0.5 rounded bg-[#991B1B]/40 text-[#FECACA]">
+                    0
+                  </span>
+                </div>
+              );
+            }
             const { player: p, slotPosition, compatibility, effectiveOvr } = slot;
             const tier = getTierFromOvr(p.ovr);
             const tierTheme = TIER_STYLES[tier];
@@ -204,9 +254,10 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
                     />
                   </div>
                   <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 min-w-0">
+                    <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
                       <CountryFlag code={p.nationality} size={14} />
                       <span className="text-xs font-semibold text-white truncate">{p.name}</span>
+                      <PlayerStatusBadges player={p} compact />
                       {outOfPos && (
                         <span
                           className={`inline-flex items-center px-1.5 py-0.5 rounded font-mono text-[9px] font-bold leading-none shrink-0 ${alertPillClass}`}
@@ -247,7 +298,8 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
           })}
         </div>
       </div>
-      );
+    );
+  };
 
       return (
               <div className="flex-1 min-h-0 flex flex-col bg-[#0E1914]">
@@ -322,8 +374,8 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
 
                       {/* Side-by-Side Starting XIs (full 11 players each, scrolled together by the modal body) */}
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        {renderLineupColumn(homeClub, homeSlots, homeAvgOvr, homeRank, `Local · ${homeClub.isBot ? 'IA Bot' : homeClub.managerName}`)}
-                        {renderLineupColumn(awayClub, awaySlots, awayAvgOvr, awayRank, `Visitante · ${awayClub.isBot ? 'IA Bot' : awayClub.managerName}`)}
+                        {renderLineupColumn(homeClub, homeEffective, homeAvgOvr, homeRank, `Local · ${homeClub.isBot ? 'IA Bot' : homeClub.managerName}`)}
+                        {renderLineupColumn(awayClub, awayEffective, awayAvgOvr, awayRank, `Visitante · ${awayClub.isBot ? 'IA Bot' : awayClub.managerName}`)}
                       </div>
                     </div>
 

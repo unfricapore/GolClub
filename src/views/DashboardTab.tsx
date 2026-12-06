@@ -1,11 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowRight, Check, Eye, FastForward, FileText, Pencil, Play, TrendingUp, Trophy, Zap } from 'lucide-react';
+import { AlertTriangle, ArrowRight, Check, Eye, FastForward, FileText, Pencil, Play, TrendingUp, Trophy, Zap } from 'lucide-react';
 import type { Club, LeagueState, MatchRecord, TabId } from '../types/game';
 import {
   calculateProratedSalaryExpense,
   calculateProratedSponsorIncome,
   formatExactMoney,
   getTrainingRoundKey,
+  isPlayerAvailableForMatch,
   MINIGAME_META,
   sortStandings,
 } from '../engine/calculations';
@@ -254,6 +255,36 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                 No hay partidos programados todavía. Abre el panel de liga para iniciar temporada.
               </div>
             )}
+            {(() => {
+              const availableCount = myPlayers.filter((p) => isPlayerAvailableForMatch(p)).length;
+              const unavailableStarters = myClub.tactics.starterIds
+                .map((id) => myPlayers.find((p) => p.id === id))
+                .filter((p): p is NonNullable<typeof p> => Boolean(p))
+                .filter((p) => !isPlayerAvailableForMatch(p));
+              if (availableCount < 7) {
+                return (
+                  <div className="mt-3 px-3 py-2 rounded-lg bg-[#FEE2E2] dark:bg-[#991B1B]/35 border border-[#EF4444]/55 flex items-start gap-2 text-xs text-[#991B1B] dark:text-[#FECACA]">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                    <span>
+                      <strong>Riesgo de derrota 0–3:</strong> solo tienes {availableCount} jugadores disponibles (mínimo 7).
+                    </span>
+                  </div>
+                );
+              }
+              if (unavailableStarters.length > 0 || availableCount < 11) {
+                return (
+                  <div className="mt-3 px-3 py-2 rounded-lg bg-[#FEF3C7] dark:bg-[#B45309]/25 border border-[#F59E0B]/50 flex items-start gap-2 text-xs text-[#92400E] dark:text-[#FDE68A]">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                    <span>
+                      {unavailableStarters.length > 0
+                        ? `Tienes ${unavailableStarters.length} ${unavailableStarters.length === 1 ? 'baja' : 'bajas'} en el XI titular. Ajústala en Plantilla o la cubrirá el segundo entrenador.`
+                        : `Solo dispones de ${availableCount}/11 jugadores para el partido.`}
+                    </span>
+                  </div>
+                );
+              }
+              return null;
+            })()}
           </div>
 
           <div className="mt-5 flex flex-wrap items-center justify-between gap-3">

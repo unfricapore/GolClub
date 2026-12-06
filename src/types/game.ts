@@ -127,6 +127,8 @@ export interface PlayerStats {
 }
 
 export type PlayerProgressionSource = 'match' | 'training' | 'age';
+export type PlayerHealthStatus = 'healthy' | 'knock' | 'injured';
+export type SuspensionReason = 'red_direct' | 'double_yellow' | 'yellow_accumulation';
 
 export interface PlayerProgressionEvent {
   season: number;
@@ -162,6 +164,13 @@ export interface Player {
   isForSale: boolean;
   cpuOfferAmount: number | null;
   progression?: PlayerProgression;
+  // Medical & disciplinary status (compact optional fields for retrocompatibility)
+  healthStatus?: PlayerHealthStatus; // default 'healthy'
+  injuryType?: string; // e.g. 'Esguince de tobillo'
+  injuryRoundsRemaining?: number; // 0 when healthy/knock, >= 1 when injured
+  yellowCardsSeason?: number; // 0..4 (resets to 0 upon 5th yellow -> 1-round suspension)
+  suspensionRoundsRemaining?: number; // 0 when available, >= 1 when suspended
+  suspensionReason?: SuspensionReason;
 }
 
 export interface SponsorContract {
@@ -292,6 +301,7 @@ export type MatchEventKind =
   | 'red_card'
   | 'foul'
   | 'injury'
+  | 'substitution'
   | 'halftime'
   | 'fulltime';
 
@@ -307,8 +317,16 @@ export interface MatchEvent {
   assistPlayerName?: string;
   keeperId?: string;
   keeperName?: string;
+  subInPlayerId?: string;
+  subInPlayerName?: string;
+  slotIndex?: number;
   isPenalty?: boolean;
   isSecondYellow?: boolean;
+  suspensionRounds?: number;
+  isKnock?: boolean;
+  injuryType?: string;
+  injuryRounds?: number;
+  forcedSub?: boolean;
   text: string;
   homeScore: number;
   awayScore: number;
@@ -342,7 +360,11 @@ export interface MatchPlayerRating {
   yellowCards: number;
   redCard: boolean;
   injured: boolean;
+  knocked?: boolean;
   penaltyMissed: boolean;
+  minutesPlayed?: number; // 0..90
+  minuteIn?: number;      // e.g. 52 if subbed in
+  minuteOut?: number;     // e.g. 52 if subbed off / sent off
   rating: number; // 3.0..10.0 rounded to 1 decimal
 }
 
@@ -363,6 +385,14 @@ export interface MatchEconomicsBreakdown {
   fanHappinessDelta: number;
 }
 
+export interface MatchForfeitInfo {
+  homeForfeit: boolean;
+  awayForfeit: boolean;
+  homeAvailable: number;
+  awayAvailable: number;
+  reason: string;
+}
+
 export interface MatchRecord {
   id: string;
   season: number;
@@ -374,6 +404,11 @@ export interface MatchRecord {
   homeScore: number;
   awayScore: number;
   timeline: MatchEvent[];
+  lineups?: {
+    home: (string | null)[];
+    away: (string | null)[];
+  };
+  forfeit?: MatchForfeitInfo;
   analytics?: MatchAnalytics;
   economics?: {
     home: MatchEconomicsBreakdown;
