@@ -18,6 +18,8 @@ export type Mentality = 'defensive' | 'balanced' | 'offensive';
 export type TicketPriceLevel = 'low' | 'normal' | 'high' | 'abusive';
 export type MinigameType = 'regate' | 'ataque' | 'defensa' | 'pases' | 'porteria';
 export type LeagueStatus = 'lobby' | 'active' | 'offseason';
+export type LeagueGameMode = 'classic' | 'arcade';
+export type ArcadeRoundPhase = 'prep' | 'live' | 'idle';
 export type TabId = 'dashboard' | 'league' | 'stadium' | 'squad' | 'training' | 'market';
 export type CountryCode =
   | 'ES'
@@ -53,6 +55,25 @@ export interface PlayerStats {
   dri: number; // Regate (1-99)
 }
 
+export type PlayerProgressionSource = 'match' | 'training' | 'age';
+
+export interface PlayerProgressionEvent {
+  season: number;
+  round: number; // 0 for season-end aging
+  source: PlayerProgressionSource;
+  statKey: keyof PlayerStats;
+  delta: number;
+  ovrBefore: number;
+  ovrAfter: number;
+  matchRating?: number;
+}
+
+export interface PlayerProgression {
+  baseOvr: number;
+  statDeltas: PlayerStats;
+  events: PlayerProgressionEvent[];
+}
+
 export interface Player {
   id: string;
   ownerClubId: string | null;
@@ -69,6 +90,7 @@ export interface Player {
   stamina: number; // 0-100
   isForSale: boolean;
   cpuOfferAmount: number | null;
+  progression?: PlayerProgression;
 }
 
 export interface SponsorContract {
@@ -145,6 +167,16 @@ export interface TransferOffer {
 
 export type TransferKind = 'market_buy' | 'cpu_sale' | 'direct_transfer';
 
+export interface TransferBidSummary {
+  clubId: string;
+  clubName: string;
+  managerName?: string;
+  isBot?: boolean;
+  amount: number;
+  won: boolean;
+  insufficientFunds?: boolean;
+}
+
 export interface TransferHistoryEntry {
   id: string;
   kind: TransferKind;
@@ -170,6 +202,7 @@ export interface TransferHistoryEntry {
   toShortName?: string;
   toPrimaryColor?: string;
   toSecondaryColor?: string;
+  bids?: TransferBidSummary[]; // Present on market_buy when 2+ clubs competed in the blind auction
 }
 
 export type MatchEventKind =
@@ -299,6 +332,8 @@ export interface LeagueState {
   inviteCode: string;
   adminId: string;
   status: LeagueStatus;
+  gameMode?: LeagueGameMode; // 'classic' (scheduled daily + training) | 'arcade' (ready-check + 1-min matches + match stat progression)
+  arcadeReadyClubIds?: string[]; // Human club IDs marked Ready for current Arcade phase (prep -> kickoff OR live -> settle)
   maxTeams: number;        // 10..20
   matchesPerDay: 1 | 2;
   matchHours: string[];    // e.g. ["20:00"] or ["13:00", "20:00"]

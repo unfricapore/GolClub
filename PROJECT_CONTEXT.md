@@ -6,7 +6,7 @@
 
 ## 1. Concepto, Propósito y Tono de Marca
 
-**GolClub** es un juego web multijugador de gestión futbolística pensado para crear ligas privadas entre amigos o compañeros de oficina. Combina la gestión diaria de un club —alineación, economía, estadio y fichajes— con minijuegos arcade competitivos y partidos en directo de 6 minutos. Está diseñado para disfrutarse en sesiones breves cada día, manteniendo vivo el pique social entre jornadas.
+**GolClub** es un juego web multijugador de gestión futbolística pensado para crear ligas privadas entre amigos o compañeros de oficina. Combina la gestión de un club —alineación, economía, estadio y fichajes— con dos ritmos de juego: **Modo Clásico** (jornadas diarias con 5 minijuegos arcade competitivos y partidos de 6 minutos) y **Modo Arcade** (avance por *Ready-Check* entre amigos, partidos ágiles de 1 minuto y progresión de estadísticas según el rendimiento sobre el césped). Está diseñado para disfrutar en sesiones breves manteniendo vivo el pique social entre jornadas.
 
 ### Diferencial clave
 - **Frente al mánager clásico solitario:** aquí no juegas aislado contra la máquina; compites en ligas privadas con código de invitación contra tus amigos, mientras los Bots IA rellenan los huecos para que siempre haya un calendario completo desde el primer día.
@@ -24,7 +24,7 @@
 ### Nombre de marca y logotipo actual
 - **Nombre oficial:** `GolClub` (en la barra superior aparece como **`GOLCLUB`** en tipografía condensada en negrita, con `GOL` en color principal de texto y `CLUB` en verde acento `#15803D` en modo claro / `#56D382` en modo oscuro).
 - **Imagotipo oficial (pixel art 32-bit, adaptable Día/Noche):** GolClub cuenta con su identidad visual definitiva en estilo pixel art de 32 bits con dos variantes cromáticas coordinadas con el tema activo: una edición **Estadio Nocturno** para Modo Oscuro (cielo nocturno y contorno azul marino `#030A14`) y una edición **Estadio Diurno** para Modo Claro (cielo azul luminoso, césped vivo y contorno verde bosque `#165C34` en armonía con la cabecera blanca):
-  - **Emblema completo:** escudo nocturno de estadio con focos encendidos, portería, balón con estela verde neón y la tipografía pixel art **`GOLCLUB`** (`GOL` en verde degradado y `CLUB` en blanco y oro) integrada en la base. Preside la pantalla de acceso y la pantalla de bienvenida (sin ligas) sobre el subtítulo **`SOCIAL FOOTBALL MANAGER`**, y sirve como imagen principal al compartir enlaces.
+  - **Emblema completo:** escudo de estadio con focos encendidos, portería, balón con estela verde neón y la tipografía pixel art **`GOLCLUB`** (`GOL` en verde degradado y `CLUB` en blanco y oro) integrada en la base. Preside la pantalla de acceso y la pantalla de bienvenida (en bloque horizontal junto a un divisor sutil y el subtítulo **`SOCIAL FOOTBALL MANAGER`**), y sirve como imagen principal al compartir enlaces.
   - **Isotipo (escudo sin texto):** versión compacta del escudo con estadio, portería y balón con estela verde, utilizada en la barra de navegación superior junto al nombre tipográfico, en pantallas de carga y en la cabecera del modal de ligas.
   - **Icono cuadrado de pestaña y app:** versión 1:1 a sangre completa con doble marco oscuro y verde, centrada en el balón con estela frente a la portería y los focos del estadio, utilizada como favicon del navegador e icono de acceso directo móvil.
 
@@ -85,30 +85,33 @@ La media general (`OVR`, de 0 a 99) clasifica a cada futbolista en 4 rangos cohe
 ### Estilo ilustrativo y de interfaz
 - **Retratos de futbolistas (pixel art 32-bit):** cada jugador tiene un retrato único y permanente en estética pixel art de 32 bits (estilo clásico de consola portátil), con contorno oscuro tintado, sombreado de piel y cabello, 6 tonos de piel, 7 colores de pelo con distribución realista (canoso poco frecuente), 7 peinados (incluida cinta con los colores del club), 5 colores de ojos, 4 expresiones, 3 estilos de vello facial y 3 patrones de camiseta que adoptan automáticamente los colores del club propietario, enmarcados según su rango (`Bronce` a `Diamante`).
 - **Escudos de clubes:** emblemas heráldicos geométricos de borde oscuro (`#14201A`) con color principal, banda central y sombreado diagonal en color secundario, más las siglas de 3 letras en mayúscula. Al crear o unirse a una liga se elige entre 6 combinaciones de equipación.
-- **Tarjetas y tablas:** diseño limpio con bordes definidos, esquinas redondeadas, escasa ornamentación y códigos de color funcionales (rango del jugador, alertas ámbar/rojo por fuera de posición, banderas de 24 nacionalidades).
+- **Fondo atmosférico de estadio pixel art:** ilustración panorámica de un estadio nocturno (gradas, tres torres de focos, portería, banderín de córner y césped rayado). En la pantalla de acceso permanece fija con viñeta oscura protectora; en el interior de la aplicación se desliza lateralmente de forma muy lenta y persistente sin reiniciarse al cambiar de pestaña, acompañada de micro-animaciones discretas de estilo pixel art (pulso en los focos, destellos puntuales en las gradas y brisa en el banderín de córner) y velos adaptados tanto a Modo Oscuro como a Modo Claro.
+- **Tarjetas, tablas e indicadores de evolución:** diseño limpio con bordes definidos, esquinas redondeadas, códigos de color funcionales (rango del jugador, alertas ámbar/rojo por fuera de posición, banderas de 24 nacionalidades) y pastillas compactas de evolución (`▲ / ▼`) que despliegan un resumen interactivo con curva de progreso, cambios acumulados en las 5 estadísticas y registro de últimos hitos.
 - **Match Center:** modalidad de retransmisión nocturna siempre oscura, con campo 2D cenital de césped rayado, fichas de los 11 jugadores posicionadas según la formación real de cada club (reflejando expulsiones en directo), balón animado con estela y pases fluidos, narración en vivo con iconos de evento y cartelas dramáticas a pantalla parcial para goles y descanso.
 
 ---
 
 ## 3. Mapa Actual del Producto
 
-El juego se estructura en una barra superior con el nombre `GolClub`, 6 pestañas principales (que en móvil pasan a una barra inferior fija), selector de tema claro/oscuro, acceso al gestor de **Ligas** y cierre de sesión, más una franja persistente con el resumen del club (escudo, nombre, posición, presupuesto, balance base por jornada y cuenta atrás al próximo partido).
+El juego se estructura en una barra superior con el isotipo y nombre `GOLCLUB`, 6 pestañas principales en **Modo Clásico** (5 en **Modo Arcade**, donde se oculta `Entreno`, pasando en móvil a una barra inferior fija), selector de tema claro/oscuro, acceso al gestor de **Ligas** y cierre de sesión, más una franja persistente con el resumen del club (escudo, nombre, posición, presupuesto, balance base por jornada y cuenta atrás o estado de *Ready-Check*). En **Modo Arcade**, mientras la temporada está activa, aparece además una barra persistente de **Ready-Check** visible desde cualquier pestaña.
 
 ### Inicio
 Panel de mando diario del club:
 - **Aviso de pretemporada** (si la liga aún está en lobby o entre temporadas) con el código de invitación y acceso a gestionar la liga.
-- **Tarjeta del próximo partido:** muestra ambos escudos, mánagers, cuenta atrás o estado (`Próximo`, `En juego`, `Finalizado`), acceso directo a `Ajustar alineación` y el botón contextual del Match Center (`Ver Previa`, `Ver Partido en Vivo` o `Ver Resumen`). En modo pruebas el administrador dispone de un acceso para adelantar la jornada.
-- **Resumen de Entrenamiento Diario:** indicador de disciplinas completadas hoy (`X/5 jugados`), progreso de intentos por minijuego (`0/3`) y balance económico base por jornada.
+- **Tarjeta del próximo partido:** muestra ambos escudos, mánagers, cuenta atrás o estado (`Próximo`, `Ready-Check`, `En juego`, `Finalizado`), acceso directo a `Ajustar alineación` y el botón contextual del Match Center (`Ver Previa`, `Ver Partido en Vivo` o `Ver Resumen`). En Modo Clásico el administrador dispone además de un acceso de pruebas para adelantar la jornada.
+- **Panel de ritmo de liga:**
+  - En **Modo Clásico**, muestra el **Entrenamiento Diario** con las disciplinas completadas hoy (`X/5 jugados`), intentos por minijuego (`0/3`) y balance económico base por jornada.
+  - En **Modo Arcade**, muestra el panel **Modo Arcade · Ready-Check** con el estado de confirmación de cada mánager humano, botón de confirmación (`Estoy Listo` / `Liquidar` / `Cerrar Temporada`), opción de `Forzar` para el administrador y resumen de la progresión por partido.
 - **Clasificación compacta:** muestra el Top 3 y tu club (expandible a toda la tabla) con acceso directo a la vista de Liga.
-- **Muro de la Liga:** cronología social con fichajes, resultados de jornadas, lideratos diarios de entrenamiento, ampliaciones de estadio y novedades de la liga.
+- **Muro de la Liga:** cronología social con fichajes (destacando subastas competidas), resultados de jornadas, lideratos diarios de entrenamiento o evolución por rendimiento, ampliaciones de estadio y novedades de la liga.
 
 ### Liga
 Centro de competición organizado en 4 subpestañas:
 - **Clasificación:** tabla completa con posición, club, mánager o Bot IA, `PJ`, `G`, `E`, `P`, `GF`, `GC`, `DG` y `PTS`, destacando líder y podio.
-- **Calendario:** navegación jornada a jornada o filtro `Solo mis partidos`, con fechas, marcadores y acceso al Match Center de cada encuentro.
+- **Calendario:** navegación jornada a jornada o filtro `Solo mis partidos`, con fechas (o etiqueta `Ready-Check` / `Modo Arcade`), marcadores y acceso al Match Center de cada encuentro.
 - **Goleadores (Pichichi):** tabla de máximos artilleros de la temporada actual con retrato, bandera, posición, edad, rango, club, `OVR`, partidos marcando y total de goles.
 - **Palmarés:** vitrina histórica con ranking de títulos acumulados y registro de campeones y Pichichis de cada temporada completada.
-- **Gestor de Ligas Privadas y Lobby (modal):** permite cambiar entre varias ligas activas, crear una liga nueva configurando reglas (equipos, presupuesto inicial, tamaño de mercado, partidos al día y horarios), unirse mediante código de invitación, aprobar o rechazar solicitudes pendientes como administrador y lanzar la temporada (rellenando plazas vacías con Bots IA). También existe una **Liga Demo** local para probar el juego sin cuenta y acceso con cuenta de Google para ligas online.
+- **Gestor de Ligas Privadas y Lobby (modal):** permite cambiar entre varias ligas activas, crear una liga nueva eligiendo **Modo Clásico** o **Modo Arcade** y configurando reglas (equipos, presupuesto inicial, tamaño de mercado y, en Clásico, partidos al día y horarios), cambiar de modo únicamente durante pretemporada (bloqueado mientras la temporada está en curso), unirse mediante código de invitación, aprobar o rechazar solicitudes pendientes como administrador y lanzar la temporada (rellenando plazas vacías con Bots IA). También existe una **Liga Demo** local para probar el juego sin cuenta y acceso con cuenta de Google para ligas online.
 
 ### Estadio
 Gestión de infraestructuras, grada e ingresos fijos:
@@ -120,34 +123,39 @@ Gestión de infraestructuras, grada e ingresos fijos:
 Gestión táctica y deportiva del vestuario:
 - **Pizarra táctica interactiva:** campo verde con las 11 demarcaciones de la formación elegida. Permite cambiar entre 5 formaciones y 3 mentalidades, además de intercambiar titulares y suplentes arrastrando o haciendo clic. Los cambios se preparan en borrador y se confirman con `Guardar alineación`.
 - **Alertas tácticas visuales:** si un futbolista ocupa un puesto distinto al suyo, se muestra el porcentaje de penalización y su media efectiva en ese rol.
-- **Listado completo de jugadores:** ordenable por titularidad, nombre, posición, edad (con etapa de carrera), rango, `OVR`, energía y las 5 estadísticas (`ATK`, `DEF`, `POR`, `PAS`, `REG`), con bandera de nacionalidad, valor de mercado, salario anual y acceso rápido para poner o quitar al jugador del mercado (`Poner en venta`). Incluye una guía consultable de los 4 rangos.
+- **Listado completo de jugadores:** ordenable por titularidad, nombre, posición, edad (con etapa de carrera), rango, `OVR`, energía y las 5 estadísticas (`ATQ`, `DEF`, `POR`, `PAS`, `REG`), con bandera de nacionalidad, indicadores interactivos de evolución de carrera (curva, acumulados por stat e historial reciente), valor de mercado, salario anual y acceso rápido para poner o quitar al jugador del mercado (`Poner en venta`). Incluye una guía consultable de los 4 rangos.
 
-### Entreno
-Gimnasio competitivo diario basado en habilidad:
+### Entreno *(solo Modo Clásico)*
+Gimnasio competitivo diario basado en habilidad (oculto en **Modo Arcade**, donde los futbolistas evolucionan por su rendimiento en partido):
 - **5 minijuegos arcade:** `Regate`, `Ataque`, `Defensa`, `Pases` y `Portería`, cada uno vinculado a una estadística concreta y a unas líneas principales del campo. Cada disciplina admite **3 intentos diarios** y guarda tu mejor marca del día.
 - **Ranking Diario (solo humanos):** tabla por disciplina que enfrenta exclusivamente a los mánagers humanos de la liga (los Bots IA no participan) y previsualiza el impacto en estadísticas al cierre del día (`Cerrar Día y Aplicar Stats`).
 
 ### Mercado
 Economía de fichajes estructurada en 4 subpestañas:
-- **Mercado Diario:** catálogo rotatorio de agentes libres con filtros y ordenación, donde los mánagers envían **pujas ciegas** (mostrando saldo comprometido y saldo disponible para pujar) que se resuelven al cerrar el mercado frente a otros clubes y Bots IA.
+- **Mercado Diario:** catálogo rotatorio de agentes libres con filtros y ordenación, donde los mánagers envían, actualizan o retiran directamente desde cada tarjeta sus **pujas ciegas** (mostrando saldo comprometido y saldo disponible para pujar). En Clásico se resuelve al cierre diario; en Arcade rota automáticamente al completarse el *Ready-Check*.
 - **Ventas y CPU:** gestión de jugadores propios puestos a la venta; cada jugador listado recibe una oferta automática de la CPU (alrededor del valor de mercado) que puede aceptarse o rechazarse.
-- **Clubes Rivales:** consulta de las plantillas del resto de clubes de la liga para enviar **ofertas directas de traspaso**, así como gestionar las ofertas recibidas de otros mánagers.
-- **Historial:** registro cronológico de todos los movimientos de la temporada (`Fichaje de mercado`, `Venta a CPU`, `Traspaso directo`) filtrable por alcance, tipo de operación y club.
+- **Clubes Rivales:** consulta de las plantillas del resto de clubes de la liga (incluyendo la evolución de sus jugadores) para enviar **ofertas directas de traspaso**, así como gestionar las ofertas recibidas de otros mánagers.
+- **Historial:** registro cronológico de todos los movimientos de la temporada (`Fichaje de mercado`, `Venta a CPU`, `Traspaso directo`) filtrable por alcance, tipo de operación y club. Cuando 2 o más clubes compitieron en una subasta, despliega el **Detalle de la subasta** con todas las pujas, margen ganador y avisos de ofertas sin fondos.
 
 ### Match Center
 Experiencia unificada en 3 fases para vivir cada encuentro en un modal dedicado con sonido activable/silenciable:
-1. **Previa del Partido:** cabecera enfrentada con escudos, posición en tabla, puntos, formación, mentalidad y cuenta atrás hasta el pitido inicial; barra comparativa de fuerza del XI y alineaciones titulares completas con retratos, banderas, edades, energía, alertas de posición y media efectiva, más acceso a `Ajustar alineación`.
-2. **Simulación en Vivo (6 minutos reales):** reloj sincronizado que recorre los `90+4'` del partido sobre el campo 2D animado a la izquierda y un panel lateral de eventos clave en tiempo real (`Gol`, `Penalti`, `Parada`, `Amarilla`, `Roja`, `Lesión`, `Descanso`, `Final`). Incluye pausas dramáticas celebratorias en cada gol (~5 s con goleador, asistente y marcador) y en el descanso (~4,5 s con estadísticas parciales), además de un botón `Ir al Final` para saltar directamente al acta.
-3. **Resumen Post-Partido:** marcador final, lista de goleadores, resumen económico de la jornada (taquilla, patrocinadores, salarios y balance neto) y dos subvistas: **Resumen y Estadísticas** (posesión, disparos totales y a puerta, faltas, tarjetas, penaltis y tarjeta destacada del **MVP**) y **Notas de Jugadores** (calificación individual de los 22 participantes con iconos de goles, asistencias, paradas y tarjetas). Desde aquí se ejecuta `Liquidar Jornada` cuando procede.
+1. **Previa del Partido:** cabecera enfrentada con escudos, posición en tabla, puntos, formación, mentalidad y cuenta atrás hasta el pitido inicial (o estado del *Ready-Check* en Modo Arcade); barra comparativa de fuerza del XI y alineaciones titulares completas con retratos, banderas, edades, energía, alertas de posición y media efectiva, más acceso a `Ajustar alineación`.
+2. **Simulación en Vivo (`6 minutos reales` en Clásico · `1 minuto` de eventos clave en Arcade):** reloj sincronizado que recorre los `90+4'` del partido sobre el campo 2D animado a la izquierda y un panel lateral de eventos clave en tiempo real (`Gol`, `Penalti`, `Parada`, `Amarilla`, `Roja`, `Lesión`, `Descanso`, `Final`). Incluye pausas celebratorias en cada gol (~5 s en Clásico / ~2,2 s en Arcade) y en el descanso (~4,5 s / ~1,8 s), además de un botón `Ir al Final` para saltar directamente al acta.
+3. **Resumen Post-Partido:** marcador final, lista de goleadores, resumen económico de la jornada (taquilla, patrocinadores, salarios y balance neto) y dos subvistas: **Resumen y Estadísticas** (posesión, disparos totales y a puerta, faltas, tarjetas, penaltis, tarjeta destacada del **MVP** y bloque de *Evolución por Rendimiento* en Modo Arcade) y **Notas de Jugadores** (calificación individual de los 22 participantes con iconos de goles, asistencias, paradas, tarjetas y variaciones de stats en Arcade). Desde aquí se ejecuta `Liquidar Jornada`, el *Ready-Check* de liquidación o el cierre final de temporada por el administrador.
 
 ---
 
 ## 4. Reglas y Mecánicas Clave Vigentes
 
 - **Estructura de liga:** entre **10 y 20 equipos** (número par); temporada a doble vuelta (`(N − 1) × 2` jornadas). Si faltan humanos al iniciar, el sistema completa las plazas con **Bots IA**.
-- **Ritmo de competición:** configurable en **1 o 2 partidos al día** en los horarios locales elegidos por el administrador. Cada partido en directo dura **6 minutos reales** (`90+4'`).
+- **Modos de juego y ritmo de competición:** seleccionables en pretemporada (bloqueados durante una temporada activa):
+  - **Modo Clásico (Diario):** **1 o 2 partidos al día** en horarios locales fijos, partidos en directo de **6 minutos reales** (`90+4'`) y centro de entrenamiento con 5 minijuegos diarios.
+  - **Modo Arcade (Entre Amigos):** avance bajo **Ready-Check** de los mánagers humanos (sin horarios fijos ni minijuegos): al confirmar todos, rota el mercado y arrancan partidos rápidos de **1 minuto** enfocados en eventos clave; al confirmar tras el partido, se liquida la jornada y se aplican cambios de stats por rendimiento. En la **última jornada**, una vez confirman todos, el **administrador** ejecuta el cierre definitivo de la temporada.
 - **Plantilla inicial:** exactamente **14 jugadores** por club cubriendo las 12 posiciones específicas (`2 POR`, `4 DEF`, `5 MED`, `3 DEL`) con media inicial entre **40 y 65 `OVR`**. Todos los futbolistas tienen nacionalidad (24 países), edad (17–42 años) y etapa de carrera (`Promesa`, `Plenitud`, `Veterano`, `Leyenda`).
-- **Evolución por edad:** al cierre de cada temporada los jugadores con club cumplen `+1 año`; las promesas (`≤ 21 años`) ganan `+1` natural en su atributo principal y los veteranos tardíos (`≥ 35 años`, `≥ 36` en porteros) pierden `-1` (suelo 40).
+- **Progresión, desbordamiento >99 y evolución por edad:**
+  - En **Modo Arcade**, los titulares evolucionan en su atributo principal según su nota del partido: `≥ 8,5` (o MVP `≥ 8,0`) **`+2`**, `≥ 7,5` (o MVP `≥ 7,2`) **`+1`**, `5,5–7,4` `0`, `≤ 5,4` **`-1`** y `≤ 4,3` **`-2`** (suelo 30).
+  - Si una subida positiva supera el tope de **99** en una estadística, el exceso se transfiere automáticamente a la siguiente estadística más influyente para la posición del jugador.
+  - Al cierre de cada temporada los jugadores con club cumplen `+1 año`; las promesas (`≤ 21 años`) ganan `+1` natural en su atributo principal y los veteranos tardíos (`≥ 35 años`, `≥ 36` en porteros) pierden `-1` (suelo 40). Todo cambio queda registrado en su **Evolución de carrera** (últimos 6 hitos y totales acumulados).
 - **12 posiciones y penalizaciones tácticas:** `POR` | `DFC`, `LI`, `LD` | `MCD`, `MC`, `MCO`, `MI`, `MD` | `EI`, `ED`, `DC`.
   - Posición exacta: `0%`
   - Otro rol dentro de la misma línea: `-5%`
@@ -194,13 +202,17 @@ Glosario de términos exactos empleados en la interfaz para mantener coherencia 
 | **Bronce / Plata / Oro / Diamante** | Los cuatro rangos de calidad de jugadores. |
 | **Promesa / Plenitud / Veterano / Leyenda** | Etapas de carrera según la edad del futbolista. |
 | **POR · DEF · MED · DEL** | Las 4 grandes líneas tácticas (con las 12 posiciones específicas `POR`, `DFC`, `LI`, `LD`, `MCD`, `MC`, `MCO`, `MI`, `MD`, `EI`, `ED`, `DC`). |
-| **ATK · DEF · POR · PAS · REG** | Abreviaturas de las 5 estadísticas de cada jugador. |
+| **ATQ · DEF · POR · PAS · REG** | Abreviaturas de las 5 estadísticas de cada jugador. |
 | **Energía** | Estado físico del futbolista expresado en porcentaje (`100%`). |
 | **Match Center** | Centro del partido que agrupa `Previa`, `En juego` (simulación en vivo) y `Resumen` (acta, estadísticas, `Notas de Jugadores` y `MVP`). |
 | **Muro de la Liga** | Feed social de eventos de la liga en `Inicio`. |
 | **Pichichi** | Clasificación de máximos goleadores de la temporada en `Liga`. |
 | **Palmarés** | Historial de campeones y títulos acumulados en `Liga`. |
 | **Puja ciega / Saldo comprometido** | Mecánica de oferta secreta en el `Mercado Diario` y dinero reservado mientras las pujas siguen abiertas. |
+| **Detalle de la subasta** | Desglose en el `Historial` que muestra todas las pujas recibidas y el margen ganador cuando 2 o más clubes compiten por un jugador. |
+| **Modo Clásico / Modo Arcade** | Los dos ritmos de liga: diario con horario fijo y minijuegos frente a partidas ágiles con *Ready-Check*, partidos de 1 minuto y progresión por rendimiento. |
+| **Ready-Check** | Confirmación sincronizada entre mánagers humanos en Modo Arcade para rotar mercado, lanzar partidos y liquidar jornadas. |
+| **Evolución de carrera** | Indicador (`▲ / ▼`) e historial interactivo de subidas y bajadas de un futbolista por partido, entreno o edad. |
 | **Taquilla / Balance base por jornada** | Ingreso de entradas como local y resultado fijo de patrocinadores menos salarios por jornada. |
 | **Ligas Privadas y Lobby** | Modal de creación, unión por código de invitación y administración de ligas. |
 | **Liga Demo** | Modo de acceso instantáneo sin cuenta para probar el juego. |
@@ -209,7 +221,7 @@ Glosario de términos exactos empleados en la interfaz para mantener coherencia 
 
 ## 6. Estado del Proyecto e Ideas en Exploración (Sección Manual)
 
-**GolClub** se encuentra en **desarrollo activo**: el núcleo jugable (ligas privadas con Bots IA, pizarra táctica, 5 minijuegos diarios, mercado con pujas e historial, estadio con patrocinadores, Match Center de 6 minutos y modo oscuro *Verde Estadio Nocturno*) ya está operativo, mientras se siguen puliendo la identidad visual, el equilibrio y nuevas mecánicas.
+**GolClub** se encuentra en **desarrollo activo**: el núcleo jugable (ligas privadas en Modo Clásico y Modo Arcade con Ready-Check y Bots IA, pizarra táctica, 5 minijuegos diarios, evolución de carrera con desbordamiento >99, mercado con pujas e historial de subastas, estadio con patrocinadores, Match Center de 6 min / 1 min, identidad pixel art adaptable Día/Noche, fondo de estadio animado y modo oscuro *Verde Estadio Nocturno*) ya está operativo, mientras se siguen puliendo el equilibrio y nuevas mecánicas.
 
 <!-- MANUAL_NOTES_START -->
 *(Espacio reservado para añadir a mano ideas futuras, cambios en estudio o objetivos de diseño sin que se sobreescriban al actualizar el documento).*
@@ -217,4 +229,4 @@ Glosario de términos exactos empleados en la interfaz para mantener coherencia 
 
 ---
 
-*Última actualización: 5 de diciembre de 2026.*
+*Última actualización: 6 de diciembre de 2026.*

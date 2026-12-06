@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-import { Check, Copy, Play, Plus, RotateCcw, Trash2, UserPlus, X } from 'lucide-react';
-import type { LeagueState, UserProfile } from '../types/game';
+import { Check, Clock, Copy, Play, Plus, RotateCcw, Trash2, UserPlus, X, Zap } from 'lucide-react';
+import type { LeagueGameMode, LeagueState, UserProfile } from '../types/game';
 import { DEFAULT_INITIAL_BUDGET, formatExactMoney, INITIAL_BUDGET_PRESETS } from '../engine/calculations';
 import { ClubCrest } from '../components/ClubCrest';
 import { BrandLogo } from '../components/BrandLogo';
@@ -13,6 +13,7 @@ interface LeagueModalProps {
   onSelectLeague: (leagueId: string) => void;
   onCreateLeague: (params: {
     leagueName: string;
+    gameMode: LeagueGameMode;
     maxTeams: number;
     matchesPerDay: 1 | 2;
     matchHours: string[];
@@ -22,6 +23,7 @@ interface LeagueModalProps {
     primaryColor: string;
     secondaryColor: string;
   }) => void;
+  onChangeGameMode?: (mode: LeagueGameMode) => void;
   onJoinByCode: (code: string, clubName: string, primaryColor: string, secondaryColor: string) => Promise<string>;
   onApproveMember: (clubId: string) => void;
   onRemoveMember: (clubId: string) => void;
@@ -47,6 +49,7 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
   initialMode,
   onSelectLeague,
   onCreateLeague,
+  onChangeGameMode,
   onJoinByCode,
   onApproveMember,
   onRemoveMember,
@@ -66,6 +69,7 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
 
   // Create form state
   const [leagueName, setLeagueName] = useState('');
+  const [gameMode, setGameMode] = useState<LeagueGameMode>('classic');
   const [maxTeams, setMaxTeams] = useState(12);
   const [matchesPerDay, setMatchesPerDay] = useState<1 | 2>(1);
   const [matchHour1, setMatchHour1] = useState('20:00');
@@ -81,7 +85,7 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
   const [joinClubName, setJoinClubName] = useState('');
   const [joinFeedback, setJoinFeedback] = useState<string | null>(null);
 
-  const isAdmin = activeLeague ? activeLeague.adminId === user.uid : false;
+  const isAdmin = activeLeague ? user.isDemo || activeLeague.adminId === user.uid : false;
   const pendingClubs = activeLeague
     ? activeLeague.clubs.filter((c) => c.status === 'pending')
     : [];
@@ -109,9 +113,10 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
         : [matchHour1 || '20:00'];
     onCreateLeague({
       leagueName: leagueName.trim(),
+      gameMode,
       maxTeams,
-      matchesPerDay,
-      matchHours,
+      matchesPerDay: gameMode === 'arcade' ? 1 : matchesPerDay,
+      matchHours: gameMode === 'arcade' ? ['20:00'] : matchHours,
       marketSize,
       initialBudget,
       clubName: clubName.trim(),
@@ -236,9 +241,76 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                     {activeLeague.inviteCode}
                   </div>
                   <div className="text-xs text-[var(--text-secondary)] mt-0.5">
-                    Máx. {activeLeague.maxTeams} clubes · {activeLeague.matchesPerDay} partido(s)/día (
-                    {activeLeague.matchHours?.join(' y ') || '20:00'}) · Mercado {activeLeague.marketSize} jug.
+                    {activeLeague.gameMode === 'arcade' ? (
+                      <>
+                        <span className="font-semibold text-[var(--accent-bright)]">⚡ Modo Arcade</span> ·
+                        Ready-Check · Partidos 1 min · Máx. {activeLeague.maxTeams} clubes · Mercado{' '}
+                        {activeLeague.marketSize} jug.
+                      </>
+                    ) : (
+                      <>
+                        Modo Clásico · Máx. {activeLeague.maxTeams} clubes · {activeLeague.matchesPerDay}{' '}
+                        partido(s)/día ({activeLeague.matchHours?.join(' y ') || '20:00'}) · Mercado{' '}
+                        {activeLeague.marketSize} jug.
+                      </>
+                    )}
                   </div>
+                  {isAdmin && onChangeGameMode && (() => {
+                    const isSeasonActive = activeLeague.status === 'active';
+                    const lockReason =
+                      'Solo se puede cambiar de modo antes de iniciar la temporada o entre temporadas';
+                    return (
+                      <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                        <span className="text-[11px] font-semibold text-[var(--text-secondary)]">
+                          Modo de liga:
+                        </span>
+                        <div
+                          className={`inline-flex p-0.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-subtle)] ${
+                            isSeasonActive ? 'opacity-65' : ''
+                          }`}
+                          title={isSeasonActive ? lockReason : undefined}
+                        >
+                          <button
+                            type="button"
+                            disabled={isSeasonActive}
+                            onClick={() => onChangeGameMode('classic')}
+                            title={isSeasonActive ? lockReason : undefined}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                              isSeasonActive ? 'cursor-not-allowed' : 'cursor-pointer'
+                            } ${
+                              (activeLeague.gameMode ?? 'classic') === 'classic'
+                                ? 'bg-[#14201A] dark:bg-[#1E3529] text-white'
+                                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                            }`}
+                          >
+                            <Clock className="w-3 h-3" />
+                            Clásico
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isSeasonActive}
+                            onClick={() => onChangeGameMode('arcade')}
+                            title={isSeasonActive ? lockReason : undefined}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                              isSeasonActive ? 'cursor-not-allowed' : 'cursor-pointer'
+                            } ${
+                              activeLeague.gameMode === 'arcade'
+                                ? 'bg-[var(--accent-primary)] text-white'
+                                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                            }`}
+                          >
+                            <Zap className="w-3 h-3" />
+                            Arcade
+                          </button>
+                        </div>
+                        {isSeasonActive && (
+                          <span className="text-[10px] text-[var(--text-muted)]">
+                            Editable en pretemporada
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <button
@@ -424,7 +496,50 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              {/* Game Mode Selector: Classic vs Arcade */}
+              <div>
+                <span className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
+                  Modo de juego
+                </span>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setGameMode('classic')}
+                    className={`p-3 rounded-lg border text-left transition-colors cursor-pointer ${
+                      gameMode === 'classic'
+                        ? 'bg-[var(--bg-highlight)] border-[var(--accent-primary)]'
+                        : 'bg-[var(--bg-elevated)] border-[var(--border-subtle)] hover:border-[var(--accent-primary)]/50'
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-[var(--text-primary)]">
+                      <Clock className="w-3.5 h-3.5 text-[var(--accent-bright)]" />
+                      Modo Clásico (Diario)
+                    </div>
+                    <p className="text-[11px] text-[var(--text-secondary)] mt-1 leading-snug">
+                      Horario fijo diario, partidos de 6 min reales y 5 minijuegos de entrenamiento.
+                    </p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setGameMode('arcade')}
+                    className={`p-3 rounded-lg border text-left transition-colors cursor-pointer ${
+                      gameMode === 'arcade'
+                        ? 'bg-[var(--bg-highlight)] border-[var(--accent-primary)]'
+                        : 'bg-[var(--bg-elevated)] border-[var(--border-subtle)] hover:border-[var(--accent-primary)]/50'
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-[var(--text-primary)]">
+                      <Zap className="w-3.5 h-3.5 text-[#CA8A04] dark:text-[#FDE047]" />
+                      Modo Arcade (Entre Amigos)
+                    </div>
+                    <p className="text-[11px] text-[var(--text-secondary)] mt-1 leading-snug">
+                      Ready-Check para rotar mercado y jugar (1 min · eventos clave). Sin minijuegos: los stats suben o bajan según rendimiento.
+                    </p>
+                  </button>
+                </div>
+              </div>
+
+              <div className={`grid grid-cols-1 ${gameMode === 'classic' ? 'sm:grid-cols-3' : 'sm:grid-cols-2'} gap-4`}>
                 <div>
                   <label htmlFor="max-teams" className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
                     Equipos ({maxTeams}) · Mín 10 / Máx 20
@@ -442,7 +557,7 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                 </div>
                 <div>
                   <label htmlFor="market-size" className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
-                    Mercado diario ({marketSize} jug.)
+                    Mercado por jornada ({marketSize} jug.)
                   </label>
                   <input
                     id="market-size"
@@ -455,27 +570,29 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                     className="w-full accent-[#3E8E52]"
                   />
                 </div>
-                <div>
-                  <span className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
-                    Partidos al día
-                  </span>
-                  <div className="flex gap-2">
-                    {([1, 2] as const).map((n) => (
-                      <button
-                        key={n}
-                        type="button"
-                        onClick={() => setMatchesPerDay(n)}
-                        className={`flex-1 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer ${
-                          matchesPerDay === n
-                            ? 'bg-[var(--bg-highlight)] border-[var(--accent-primary)] text-[var(--accent-bright)]'
-                            : 'bg-[var(--bg-elevated)] border-[var(--border-subtle)] text-[var(--text-secondary)]'
-                        }`}
-                      >
-                        {n} / día
-                      </button>
-                    ))}
+                {gameMode === 'classic' && (
+                  <div>
+                    <span className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
+                      Partidos al día
+                    </span>
+                    <div className="flex gap-2">
+                      {([1, 2] as const).map((n) => (
+                        <button
+                          key={n}
+                          type="button"
+                          onClick={() => setMatchesPerDay(n)}
+                          className={`flex-1 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer ${
+                            matchesPerDay === n
+                              ? 'bg-[var(--bg-highlight)] border-[var(--accent-primary)] text-[var(--accent-bright)]'
+                              : 'bg-[var(--bg-elevated)] border-[var(--border-subtle)] text-[var(--text-secondary)]'
+                          }`}
+                        >
+                          {n} / día
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                </div>
+                )}
               </div>
 
               {/* Initial Budget Presets */}
@@ -509,40 +626,42 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                 </div>
               </div>
 
-              {/* Match Hours Configuration */}
-              <div className="p-3.5 bg-[var(--bg-elevated)] border border-[var(--border-inner)] rounded-lg space-y-2.5">
-                <div className="text-xs font-semibold text-[var(--text-primary)]">
-                  Horario diario de partidos (hora local)
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {matchesPerDay === 2 && (
+              {/* Match Hours Configuration (Classic Mode only) */}
+              {gameMode === 'classic' && (
+                <div className="p-3.5 bg-[var(--bg-elevated)] border border-[var(--border-inner)] rounded-lg space-y-2.5">
+                  <div className="text-xs font-semibold text-[var(--text-primary)]">
+                    Horario diario de partidos (hora local)
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {matchesPerDay === 2 && (
+                      <div>
+                        <label htmlFor="match-hour-2" className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
+                          Primer partido del día
+                        </label>
+                        <input
+                          id="match-hour-2"
+                          type="time"
+                          value={matchHour2}
+                          onChange={(e) => setMatchHour2(e.target.value)}
+                          className="w-full px-3 py-1.5 text-sm font-mono bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-lg text-[var(--text-primary)]"
+                        />
+                      </div>
+                    )}
                     <div>
-                      <label htmlFor="match-hour-2" className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
-                        Primer partido del día
+                      <label htmlFor="match-hour-1" className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
+                        {matchesPerDay === 2 ? 'Segundo partido del día' : 'Hora del partido diario'}
                       </label>
                       <input
-                        id="match-hour-2"
+                        id="match-hour-1"
                         type="time"
-                        value={matchHour2}
-                        onChange={(e) => setMatchHour2(e.target.value)}
+                        value={matchHour1}
+                        onChange={(e) => setMatchHour1(e.target.value)}
                         className="w-full px-3 py-1.5 text-sm font-mono bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-lg text-[var(--text-primary)]"
                       />
                     </div>
-                  )}
-                  <div>
-                    <label htmlFor="match-hour-1" className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
-                      {matchesPerDay === 2 ? 'Segundo partido del día' : 'Hora del partido diario'}
-                    </label>
-                    <input
-                      id="match-hour-1"
-                      type="time"
-                      value={matchHour1}
-                      onChange={(e) => setMatchHour1(e.target.value)}
-                      className="w-full px-3 py-1.5 text-sm font-mono bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-lg text-[var(--text-primary)]"
-                    />
                   </div>
                 </div>
-              </div>
+              )}
 
               <div>
                 <span className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">

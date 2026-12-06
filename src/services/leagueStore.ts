@@ -610,6 +610,11 @@ export async function commitCloudLeagueMutation(params: {
         }
 
         const nextLeague = resolution.nextLeague;
+        if (resolution.noOp) {
+          committedLeague = nextLeague;
+          inviteCodeToSync = null;
+          return;
+        }
         const packed = packStateSnapshot(nextLeague);
         const safeName = nextLeague.name.slice(0, 60);
 

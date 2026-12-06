@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 import {
   agePlayerForNewSeason,
   ALL_POSITIONS,
+  applyMatchPerformanceDeltaToPlayer,
   applyTrainingDeltaToPlayer,
   calculateDailyTrainingRanking,
   calculateMarketValue,
+  calculatePlayerOvr,
   calculatePlayerTier,
   calculateProratedSalaryExpense,
   calculateProratedSponsorIncome,
@@ -19,16 +21,19 @@ import {
   getClubAvailableBidBudget,
   getEffectiveOvr,
   getEffectiveTeamOvr,
+  getMatchPerformanceStatChange,
   getOutOfPositionTooltip,
   getPlayerAgeStage,
   getPositionCompatibility,
   getPositionLine,
   isValidPosition,
   MAX_PLAYER_AGE,
+  MAX_PLAYER_PROGRESSION_EVENTS,
   migrateLeagueState,
   MIN_PLAYER_AGE,
   parseFormattedMoneyInput,
   POSITION_TACTICAL_ORDER,
+  recordPlayerProgression,
 } from './calculations';
 import {
   ALL_COUNTRY_CODES,
@@ -46,9 +51,12 @@ import {
   generateRoundRobinSchedule,
 } from './generators';
 import {
+  advanceArcadePhase,
   approvePendingMember,
   completeCurrentRound,
   createNewLeagueLobby,
+  getArcadeRequiredReadyClubs,
+  getArcadeRoundPhase,
   placeBlindMarketBid,
   recordMinigameAttempt,
   requestJoinLeague,
@@ -56,12 +64,15 @@ import {
   resolveDailyTrainingCutoff,
   respondCpuOffer,
   sendDirectTransferOffer,
+  setLeagueGameMode,
   startCurrentRoundMatches,
   startLeagueSeason,
+  toggleArcadeReady,
   togglePlayerForSale,
   upgradeClubStadium,
 } from './leagueActions';
 import {
+  ARCADE_MATCH_DURATION_MS,
   computeTeamRatings,
   getSynchronizedMatchMinute,
   REAL_MATCH_DURATION_MS,
@@ -881,4 +892,476 @@ test('Country catalog, country-matched player names, nationality inference and r
     assert.equal(mig1.players[i].nationality, mig2.players[i].nationality);
     assert.equal(mig1.players[i].age, mig2.players[i].age);
   }
+});
+
+test('Arcade Mode: 3-friend Ready-Check rotates market + starts 1-min matches, then 2nd Ready-Check settles round with performance stats', () => {
+  // 1. Create an Arcade league with 3 human friends and bots
+  let lg = createNewLeagueLobby({
+    leagueName: 'Liga Arcade Amigos',
+    gameMode: 'arcade',
+    maxTeams: 10,
+    matchesPerDay: 1,
+    marketSize: 16,
+    adminId: 'u_1',
+    managerName: 'Rubén',
+    clubName: 'Real Café',
+    primaryColor: '#15803D',
+    secondaryColor: '#FDE047',
+  });
+  assert.equal(lg.gameMode, 'arcade');
+  assert.deepEqual(lg.arcadeReadyClubIds, []);
+
+  lg = requestJoinLeague(lg, 'u_2', 'Carlos', 'Atlético Patio', '#B91C1C', '#FFFFFF');
+  const club2Pending = lg.clubs.find((c) => c.userId === 'u_2')!;
+  lg = approvePendingMember(lg, club2Pending.id);
+
+  lg = requestJoinLeague(lg, 'u_3', 'Alex', 'Sporting Sol', '#1D4ED8', '#FEF08A');
+  const club3Pending = lg.clubs.find((c) => c.userId === 'u_3')!;
+  lg = approvePendingMember(lg, club3Pending.id);
+
+  lg = startLeagueSeason(lg);
+  assert.equal(lg.status, 'active');
+  assert.equal(lg.currentRound, 1);
+  assert.equal(getArcadeRoundPhase(lg), 'prep');
+
+  const required = getArcadeRequiredReadyClubs(lg);
+  assert.equal(required.length, 3, 'Exactly 3 human friends must confirm Ready (bots excluded)');
+  const [c1, c2, c3] = required;
+
+  // Friend 1 places a blind bid on the cheapest affordable free agent
+  const freeTarget = lg.players
+    .filter((p) => p.ownerClubId === null && p.marketValue + 50_000 <= c1.budget)
+    .sort((a, b) => a.marketValue - b.marketValue)[0];
+  assert.ok(freeTarget, 'Expected at least one affordable free agent in market');
+  const bidAmount = freeTarget.marketValue + 50_000;
+  lg = placeBlindMarketBid(lg, c1.id, freeTarget.id, bidAmount);
+  assert.equal(lg.marketBids.length, 1);
+
+  // Friend 1 toggles Ready ON -> 1/3, then toggles OFF -> 0/3
+  lg = toggleArcadeReady(lg, c1.id, 'prep', 1, 1000);
+  assert.deepEqual(lg.arcadeReadyClubIds, [c1.id]);
+  assert.equal(getArcadeRoundPhase(lg), 'prep');
+
+  lg = toggleArcadeReady(lg, c1.id, 'prep', 1, 1000);
+  assert.deepEqual(lg.arcadeReadyClubIds, []);
+
+  // Friends 1 & 2 ready up -> still prep (2/3)
+  lg = toggleArcadeReady(lg, c1.id, 'prep', 1, 1000);
+  lg = toggleArcadeReady(lg, c2.id, 'prep', 1, 1000);
+  assert.equal(lg.arcadeReadyClubIds?.length, 2);
+  assert.equal(getArcadeRoundPhase(lg), 'prep');
+
+  // Verify snapshot pack/unpack preserves gameMode and arcadeReadyClubIds losslessly
+  const packedMidPrep = packStateSnapshot(lg);
+  const unpackedMidPrep = unpackStateSnapshot(packedMidPrep)!;
+  assert.equal(unpackedMidPrep.gameMode, 'arcade');
+  assert.deepEqual(unpackedMidPrep.arcadeReadyClubIds, [c1.id, c2.id]);
+
+  // Friend 3 clicks Ready -> 3/3! Market rotates + Round 1 matches kick off atomically
+  const kickoffMs = 50_000;
+  lg = toggleArcadeReady(lg, c3.id, 'prep', 1, kickoffMs);
+  assert.equal(getArcadeRoundPhase(lg), 'live');
+  assert.deepEqual(lg.arcadeReadyClubIds, [], 'Ready list must reset after phase transition');
+  assert.equal(lg.marketBids.length, 0, 'Market bids must be resolved on prep -> live');
+  const round1Matches = lg.matches.filter((m) => m.season === 1 && m.round === 1);
+  assert.ok(round1Matches.length > 0 && round1Matches.every((m) => m.status === 'live'));
+  assert.ok(round1Matches.every((m) => m.scheduledAt === kickoffMs));
+
+  // Stale phase guard: a late 'prep' ready click is ignored safely once 'live'
+  const stale = toggleArcadeReady(lg, c1.id, 'prep', 1, kickoffMs + 500);
+  assert.deepEqual(stale.arcadeReadyClubIds, []);
+
+  // 1-minute Arcade synchronized clock check
+  assert.equal(ARCADE_MATCH_DURATION_MS, 60_000);
+  assert.equal(getSynchronizedMatchMinute(kickoffMs, kickoffMs, 1, ARCADE_MATCH_DURATION_MS), 0);
+  assert.equal(
+    getSynchronizedMatchMinute(kickoffMs, kickoffMs + 30_000, 1, ARCADE_MATCH_DURATION_MS),
+    Math.floor(TOTAL_MATCH_MINUTES / 2)
+  );
+  assert.equal(
+    getSynchronizedMatchMinute(kickoffMs, kickoffMs + 60_000, 1, ARCADE_MATCH_DURATION_MS),
+    TOTAL_MATCH_MINUTES
+  );
+
+  // Snapshot player stats before settlement to verify performance-based stat evolution
+  const statsBefore = new Map(
+    lg.players.filter((p) => p.ownerClubId !== null).map((p) => [p.id, { ...p.stats }])
+  );
+
+  // Phase 2: Post-match Ready-Check to settle Round 1
+  lg = toggleArcadeReady(lg, c1.id, 'live', 1, kickoffMs + 60_000);
+  lg = toggleArcadeReady(lg, c2.id, 'live', 1, kickoffMs + 60_500);
+  assert.equal(lg.currentRound, 1, 'Round must not settle until all 3 friends confirm');
+  assert.equal(lg.arcadeReadyClubIds?.length, 2);
+
+  lg = toggleArcadeReady(lg, c3.id, 'live', 1, kickoffMs + 61_000);
+  assert.equal(lg.currentRound, 2, 'Round 1 settles and advances to Round 2 when 3/3 confirm');
+  assert.equal(getArcadeRoundPhase(lg), 'prep');
+  assert.deepEqual(lg.arcadeReadyClubIds, []);
+  const settledR1 = lg.matches.filter((m) => m.season === 1 && m.round === 1);
+  assert.ok(settledR1.every((m) => m.status === 'finished'));
+
+  // Verify at least one starter evolved (up or down) from match performance ratings
+  let changedPlayers = 0;
+  for (const p of lg.players) {
+    const before = statsBefore.get(p.id);
+    if (!before) continue;
+    if (
+      before.atk !== p.stats.atk ||
+      before.def !== p.stats.def ||
+      before.gk !== p.stats.gk ||
+      before.pas !== p.stats.pas ||
+      before.dri !== p.stats.dri
+    ) {
+      changedPlayers++;
+    }
+  }
+  assert.ok(changedPlayers > 0, 'Arcade settlement must evolve player stats based on match ratings');
+
+  // Verify performance stat thresholds & clamping directly
+  assert.deepEqual(getMatchPerformanceStatChange(8.7, 'DC', false), { statKey: 'atk', delta: 2 });
+  assert.deepEqual(getMatchPerformanceStatChange(7.6, 'DFC', false), { statKey: 'def', delta: 1 });
+  assert.equal(getMatchPerformanceStatChange(6.5, 'MC', false), null);
+  assert.deepEqual(getMatchPerformanceStatChange(5.2, 'POR', false), { statKey: 'gk', delta: -1 });
+  assert.deepEqual(getMatchPerformanceStatChange(4.1, 'DC', false), { statKey: 'atk', delta: -2 });
+
+  const sampleRng = createSeededRng('arcade_perf_clamp');
+  const dc = generatePlayerForTargetOvr('p_dc', c1.id, 'DC', 70, sampleRng);
+  const boosted = applyMatchPerformanceDeltaToPlayer(dc, 'atk', 2);
+  assert.equal(boosted.stats.atk, Math.min(99, dc.stats.atk + 2));
+  const dipped = applyMatchPerformanceDeltaToPlayer(dc, 'atk', -1);
+  assert.equal(dipped.stats.atk, Math.max(30, dc.stats.atk - 1));
+
+  // Admin force fallback & mode switch locked during active season (only editable in lobby/offseason)
+  const forcedLive = advanceArcadePhase(lg, 'prep', 2, kickoffMs + 120_000, true);
+  assert.equal(getArcadeRoundPhase(forcedLive), 'live');
+  const blockedMidSeason = setLeagueGameMode(forcedLive, 'classic');
+  assert.equal(blockedMidSeason.gameMode, 'arcade');
+  const switchedInOffseason = setLeagueGameMode({ ...forcedLive, status: 'offseason' }, 'classic');
+  assert.equal(switchedInOffseason.gameMode, 'classic');
+  assert.deepEqual(switchedInOffseason.arcadeReadyClubIds, []);
+});
+
+test('Player progression history tracks match, training, and aging deltas, caps ring buffer, and packs/unpacks compactly', () => {
+  // 1. Match performance progression in Arcade Mode
+  let lg = createNewLeagueLobby({
+    leagueName: 'Liga Progresión',
+    gameMode: 'arcade',
+    maxTeams: 10,
+    matchesPerDay: 1,
+    marketSize: 16,
+    adminId: 'u_prog',
+    managerName: 'Rubén',
+    clubName: 'FC Progresión',
+    primaryColor: '#15803D',
+    secondaryColor: '#FDE047',
+  });
+  lg = startLeagueSeason(lg);
+  lg = advanceArcadePhase(lg, 'prep', 1, 10_000, false);
+  lg = advanceArcadePhase(lg, 'live', 1, 70_000, false);
+
+  const evolvedAfterMatch = lg.players.filter(
+    (p) => p.progression && p.progression.events.some((e) => e.source === 'match')
+  );
+  assert.ok(evolvedAfterMatch.length > 0, 'Expected match performance progression events');
+  const sampleMatchPlayer = evolvedAfterMatch[0];
+  const matchEv = sampleMatchPlayer.progression!.events[0];
+  assert.equal(matchEv.source, 'match');
+  assert.equal(matchEv.season, 1);
+  assert.equal(matchEv.round, 1);
+  assert.ok(typeof matchEv.matchRating === 'number' && matchEv.matchRating >= 3 && matchEv.matchRating <= 10);
+
+  // Untouched free-agent market players must keep progression undefined (0 extra bytes)
+  const untouchedFreeAgent = lg.players.find((p) => p.ownerClubId === null)!;
+  assert.equal(untouchedFreeAgent.progression, undefined);
+
+  // 2. Classic daily training progression
+  let classic = createDemoLeagueState('u_prog_c', 'Rubén', 'prog_classic_seed');
+  const myClub = classic.clubs.find((c) => !c.isBot && !c.isSimulatedFriend)!;
+  classic = recordMinigameAttempt(classic, myClub.id, 'ataque', 999);
+  classic = resolveDailyTrainingCutoff(classic);
+  const trainedPlayer = classic.players.find(
+    (p) =>
+      p.ownerClubId === myClub.id &&
+      p.progression?.events.some((e) => e.source === 'training' && e.statKey === 'atk')
+  );
+  assert.ok(trainedPlayer, 'Expected training progression event on human club player');
+
+  // 3. Seasonal aging progression
+  const rng = createSeededRng('prog_age_seed');
+  const prospect = { ...generatePlayerForTargetOvr('pr_1', myClub.id, 'DC', 62, rng), age: 19 };
+  const aged = agePlayerForNewSeason(prospect, 2);
+  assert.ok(aged.progression, 'Prospect aging +1 must record progression');
+  assert.equal(aged.progression!.events[0].source, 'age');
+  assert.equal(aged.progression!.events[0].season, 2);
+  assert.equal(aged.progression!.events[0].round, 0);
+  assert.equal(aged.progression!.statDeltas.atk, 1);
+
+  // 4. Ring buffer cap at MAX_PLAYER_PROGRESSION_EVENTS while preserving cumulative statDeltas & baseOvr
+  let cur = generatePlayerForTargetOvr('ring_1', myClub.id, 'DC', 55, rng);
+  const initialOvr = cur.ovr;
+  for (let i = 1; i <= MAX_PLAYER_PROGRESSION_EVENTS + 4; i++) {
+    const next = applyMatchPerformanceDeltaToPlayer(cur, 'atk', 1);
+    cur = recordPlayerProgression(cur, next, {
+      season: 1,
+      round: i,
+      source: 'match',
+      statKey: 'atk',
+      matchRating: 7.8,
+    });
+  }
+  assert.equal(cur.progression!.baseOvr, initialOvr);
+  assert.equal(cur.progression!.events.length, MAX_PLAYER_PROGRESSION_EVENTS);
+  assert.equal(cur.progression!.events[0].round, 5);
+  assert.equal(
+    cur.progression!.events[cur.progression!.events.length - 1].round,
+    MAX_PLAYER_PROGRESSION_EVENTS + 4
+  );
+  assert.equal(cur.progression!.statDeltas.atk, MAX_PLAYER_PROGRESSION_EVENTS + 4);
+
+  // 5. Pack/unpack v4 round-trip preserves progression losslessly
+  const packed = packStateSnapshot(lg);
+  const unpacked = unpackStateSnapshot(packed)!;
+  const restored = unpacked.players.find((p) => p.id === sampleMatchPlayer.id)!;
+  assert.deepEqual(restored.progression, sampleMatchPlayer.progression);
+  const restoredFree = unpacked.players.find((p) => p.id === untouchedFreeAgent.id)!;
+  assert.equal(restoredFree.progression, undefined);
+});
+
+test('Market transfer history records detailed competing bids only when 2+ clubs bid on the same player', () => {
+  let lg = createNewLeagueLobby({
+    leagueName: 'Liga Subastas',
+    gameMode: 'arcade',
+    maxTeams: 10,
+    matchesPerDay: 1,
+    marketSize: 16,
+    adminId: 'u_a',
+    managerName: 'Rubén',
+    clubName: 'Gamba Alioli',
+    primaryColor: '#15803D',
+    secondaryColor: '#FDE047',
+  });
+  lg = requestJoinLeague(lg, 'u_b', 'Carlos', 'Unión Costera', '#1D4ED8', '#FFFFFF');
+  const c2Pending = lg.clubs.find((c) => c.userId === 'u_b')!;
+  lg = approvePendingMember(lg, c2Pending.id);
+  lg = startLeagueSeason(lg);
+
+  const [c1, c2] = getArcadeRequiredReadyClubs(lg);
+  const affordable = lg.players
+    .filter((p) => p.ownerClubId === null && p.marketValue + 200_000 <= Math.min(c1.budget, c2.budget))
+    .sort((a, b) => a.marketValue - b.marketValue);
+  assert.ok(affordable.length >= 2);
+
+  const contested = affordable[0];
+  const uncontested = affordable[1];
+
+  // 2 clubs bid on `contested`, only 1 club bids on `uncontested`
+  lg = placeBlindMarketBid(lg, c1.id, contested.id, contested.marketValue + 100_000);
+  lg = placeBlindMarketBid(lg, c2.id, contested.id, contested.marketValue + 180_000);
+  lg = placeBlindMarketBid(lg, c1.id, uncontested.id, uncontested.marketValue + 50_000);
+
+  lg = resolveDailyMarketAndRotate(lg);
+
+  const contestedTransfer = lg.transferHistory.find((t) => t.playerId === contested.id);
+  assert.ok(contestedTransfer, 'Contested transfer must exist in history');
+  assert.equal(contestedTransfer.toClubId, c2.id);
+  assert.ok(Array.isArray(contestedTransfer.bids) && contestedTransfer.bids.length >= 2);
+  assert.equal(contestedTransfer.bids[0].clubId, c2.id);
+  assert.equal(contestedTransfer.bids[0].won, true);
+  assert.ok(
+    contestedTransfer.bids.some(
+      (b) => b.clubId === c1.id && b.won === false && b.amount === contested.marketValue + 100_000
+    )
+  );
+
+  // Verify pack/unpack preserves transfer bids breakdown
+  const unpacked = unpackStateSnapshot(packStateSnapshot(lg))!;
+  const restoredTransfer = unpacked.transferHistory.find((t) => t.playerId === contested.id);
+  assert.deepEqual(restoredTransfer?.bids, contestedTransfer.bids);
+});
+
+test('Stat progression above 99 spills over into the next highest-weighted stat for the position', () => {
+  const rng = createSeededRng('spillover_seed');
+  const baseDc = generatePlayerForTargetOvr('dc_robben', 'club_1', 'DC', 92, rng);
+
+  // 1. Primary stat already at 99: DC priority is atk -> dri -> pas -> def -> gk
+  const cappedDc = {
+    ...baseDc,
+    age: 29,
+    stats: { atk: 99, def: 76, gk: 21, pas: 88, dri: 89 },
+    ovr: calculatePlayerOvr('DC', { atk: 99, def: 76, gk: 21, pas: 88, dri: 89 }),
+    progression: undefined,
+  };
+  const afterMatchRaw = applyMatchPerformanceDeltaToPlayer(cappedDc, 'atk', 2);
+  const afterMatch = recordPlayerProgression(cappedDc, afterMatchRaw, {
+    season: 1,
+    round: 3,
+    source: 'match',
+    statKey: 'atk',
+    matchRating: 8.6,
+  });
+  assert.equal(afterMatch.stats.atk, 99);
+  assert.equal(afterMatch.stats.dri, 91, 'DC +2 overflow from 99 ATK must spill into DRI');
+  assert.equal(afterMatch.ovr, 93, 'Spillover into DRI should raise DC OVR from 92 to 93');
+  assert.equal(afterMatch.progression?.statDeltas.dri, 2);
+  assert.equal(afterMatch.progression?.statDeltas.atk, 0);
+  assert.equal(afterMatch.progression?.events.length, 1);
+  assert.equal(afterMatch.progression?.events[0].statKey, 'dri');
+  assert.equal(afterMatch.progression?.events[0].delta, 2);
+
+  // 2. Partial overflow across 99 boundary splits cleanly and records both stats
+  const nearCapDc = {
+    ...cappedDc,
+    stats: { atk: 98, def: 76, gk: 21, pas: 88, dri: 89 },
+    ovr: calculatePlayerOvr('DC', { atk: 98, def: 76, gk: 21, pas: 88, dri: 89 }),
+  };
+  const splitRaw = applyMatchPerformanceDeltaToPlayer(nearCapDc, 'atk', 2);
+  const splitTracked = recordPlayerProgression(nearCapDc, splitRaw, {
+    season: 1,
+    round: 4,
+    source: 'match',
+    statKey: 'atk',
+    matchRating: 8.7,
+  });
+  assert.equal(splitTracked.stats.atk, 99);
+  assert.equal(splitTracked.stats.dri, 90);
+  assert.equal(splitTracked.progression?.statDeltas.atk, 1);
+  assert.equal(splitTracked.progression?.statDeltas.dri, 1);
+  assert.equal(splitTracked.progression?.events.length, 2);
+  assert.equal(splitTracked.progression?.events[0].statKey, 'atk');
+  assert.equal(splitTracked.progression?.events[0].delta, 1);
+  assert.equal(splitTracked.progression?.events[1].statKey, 'dri');
+  assert.equal(splitTracked.progression?.events[1].delta, 1);
+
+  // 3. Multi-stat training spillover (+3 across atk -> dri -> pas)
+  const doubleNearCapDc = {
+    ...cappedDc,
+    stats: { atk: 98, def: 76, gk: 21, pas: 88, dri: 98 },
+    ovr: calculatePlayerOvr('DC', { atk: 98, def: 76, gk: 21, pas: 88, dri: 98 }),
+  };
+  const trainedRaw = applyTrainingDeltaToPlayer(doubleNearCapDc, 'ataque', 3, 1);
+  const trained = recordPlayerProgression(doubleNearCapDc, trainedRaw, {
+    season: 1,
+    round: 5,
+    source: 'training',
+    statKey: 'atk',
+  });
+  assert.equal(trained.stats.atk, 99);
+  assert.equal(trained.stats.dri, 99);
+  assert.equal(trained.stats.pas, 89);
+  assert.equal(trained.progression?.statDeltas.atk, 1);
+  assert.equal(trained.progression?.statDeltas.dri, 1);
+  assert.equal(trained.progression?.statDeltas.pas, 1);
+
+  // 4. Prospect aging spills +1 to next highest-weighted stat (DFC: def -> pas)
+  const baseDfc = generatePlayerForTargetOvr('dfc_wonderkid', 'club_1', 'DFC', 88, rng);
+  const cappedProspect = {
+    ...baseDfc,
+    age: 19,
+    stats: { atk: 65, def: 99, gk: 20, pas: 80, dri: 72 },
+    ovr: calculatePlayerOvr('DFC', { atk: 65, def: 99, gk: 20, pas: 80, dri: 72 }),
+    progression: undefined,
+  };
+  const agedProspect = agePlayerForNewSeason(cappedProspect, 2);
+  assert.equal(agedProspect.age, 20);
+  assert.equal(agedProspect.stats.def, 99);
+  assert.equal(agedProspect.stats.pas, 81, 'DFC prospect with 99 DEF must spill +1 into PAS');
+  assert.equal(agedProspect.progression?.statDeltas.pas, 1);
+  assert.equal(agedProspect.progression?.events[0].statKey, 'pas');
+
+  // 5. Negative delta still only affects target stat and does NOT spill over
+  const dipped = applyMatchPerformanceDeltaToPlayer(cappedDc, 'atk', -2);
+  assert.equal(dipped.stats.atk, 97);
+  assert.equal(dipped.stats.dri, 89);
+
+  // 6. All-99 player receives no changes and no progression events
+  const maxedDc = {
+    ...cappedDc,
+    stats: { atk: 99, def: 99, gk: 99, pas: 99, dri: 99 },
+    ovr: 99,
+  };
+  const afterMaxRaw = applyMatchPerformanceDeltaToPlayer(maxedDc, 'atk', 2);
+  const afterMax = recordPlayerProgression(maxedDc, afterMaxRaw, {
+    season: 1,
+    round: 6,
+    source: 'match',
+    statKey: 'atk',
+    matchRating: 9.0,
+  });
+  assert.equal(afterMax.progression, undefined);
+  assert.deepEqual(afterMax.stats, { atk: 99, def: 99, gk: 99, pas: 99, dri: 99 });
+});
+
+test('Arcade final-round requires Admin close after N/N Ready, mode switch locks mid-season, noOp skips version bump, and legacy migration defaults to classic', () => {
+  // 1. Legacy league without gameMode / arcadeReadyClubIds migrates safely to classic
+  let legacy = createNewLeagueLobby({
+    leagueName: 'Liga Legacy',
+    maxTeams: 10,
+    matchesPerDay: 1,
+    marketSize: 12,
+    adminId: 'u_admin',
+    managerName: 'Rubén',
+    clubName: 'Real Barrio',
+    primaryColor: '#15803D',
+    secondaryColor: '#FDE047',
+  });
+  const strippedLegacy = { ...legacy };
+  delete strippedLegacy.gameMode;
+  delete strippedLegacy.arcadeReadyClubIds;
+  const migrated = migrateLeagueState(strippedLegacy as LeagueState);
+  assert.equal(migrated.gameMode, 'classic');
+  assert.deepEqual(migrated.arcadeReadyClubIds, []);
+
+  // 2. Mode switching allowed in 'lobby', blocked during 'active', and re-enabled in 'offseason'
+  let lg = setLeagueGameMode(migrated, 'arcade');
+  assert.equal(lg.gameMode, 'arcade', 'Should allow switching to Arcade in lobby');
+  lg = requestJoinLeague(lg, 'u_friend', 'Ana', 'Estrella Verde', '#1D4ED8', '#FFFFFF');
+  const pending = lg.clubs.find((c) => c.userId === 'u_friend')!;
+  lg = approvePendingMember(lg, pending.id);
+  lg = startLeagueSeason(lg);
+
+  const blockedMidSeason = setLeagueGameMode(lg, 'classic');
+  assert.equal(blockedMidSeason, lg, 'Switching mode mid-season must be a strict no-op');
+  assert.equal(blockedMidSeason.gameMode, 'arcade');
+
+  // 3. No-op optimistic update does NOT bump stateVersion and flags noOp=true
+  const noOpRes = resolveOptimisticVersionUpdate(lg, lg.stateVersion, 'merge_retry', (cur) =>
+    setLeagueGameMode(cur, 'classic')
+  );
+  assert.equal(noOpRes.conflict, false);
+  if (!noOpRes.conflict) {
+    assert.equal(noOpRes.noOp, true);
+    assert.equal(noOpRes.nextLeague.stateVersion, lg.stateVersion);
+  }
+
+  // 4. Final round in Arcade Mode: N/N Ready holds without auto-closing until Admin confirms season close
+  const [adminClub, friendClub] = getArcadeRequiredReadyClubs(lg);
+  // Jump to final round in 'live' phase
+  while (lg.currentRound < lg.totalRounds) {
+    lg = advanceArcadePhase(lg, 'prep', lg.currentRound, Date.now(), true);
+    lg = advanceArcadePhase(lg, 'live', lg.currentRound, Date.now(), true);
+  }
+  assert.equal(lg.currentRound, lg.totalRounds);
+  lg = advanceArcadePhase(lg, 'prep', lg.currentRound, Date.now(), true);
+  assert.equal(getArcadeRoundPhase(lg), 'live');
+
+  // Both managers mark Ready on final round -> must NOT auto-close season
+  lg = toggleArcadeReady(lg, friendClub.id, 'live', lg.totalRounds);
+  assert.equal(lg.status, 'active');
+  assert.equal(lg.arcadeReadyClubIds?.length, 1);
+
+  lg = toggleArcadeReady(lg, adminClub.id, 'live', lg.totalRounds);
+  assert.equal(lg.status, 'active', 'Final round must wait for explicit Admin close after N/N Ready');
+  assert.equal(lg.currentSeason, 1);
+  assert.equal(lg.arcadeReadyClubIds?.length, 2);
+
+  // Admin explicitly closes Season 1 -> transitions cleanly to offseason + Season 2
+  lg = advanceArcadePhase(lg, 'live', lg.totalRounds, Date.now(), true);
+  assert.equal(lg.status, 'offseason');
+  assert.equal(lg.currentSeason, 2);
+  assert.deepEqual(lg.arcadeReadyClubIds, []);
+
+  // Mode switching is allowed again during offseason (between seasons)
+  const switchedOffseason = setLeagueGameMode(lg, 'classic');
+  assert.equal(switchedOffseason.gameMode, 'classic', 'Should allow mode switch in offseason');
 });

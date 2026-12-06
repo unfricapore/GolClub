@@ -1,6 +1,6 @@
 import React, { useMemo } from 'react';
-import { Clock, FastForward, Play, Shield, Users } from 'lucide-react';
-import type { Club, MatchRecord, Mentality, Player } from '../types/game';
+import { Check, Clock, FastForward, Play, Shield, Users, Zap } from 'lucide-react';
+import type { ArcadeRoundPhase, Club, MatchRecord, Mentality, Player } from '../types/game';
 import { getOutOfPositionTooltip, getPositionFullName } from '../engine/calculations';
 import { getClubStartingXISlots, type StartingXISlot } from '../engine/matchSimulator';
 import { ClubCrest } from '../components/ClubCrest';
@@ -11,6 +11,16 @@ import {
   PlayerAvatar,
   TIER_STYLES,
 } from '../components/PlayerAvatar';
+
+export interface ArcadeReadyControlProps {
+  phase: ArcadeRoundPhase;
+  isFinalRound: boolean;
+  currentSeason: number;
+  requiredClubs: Club[];
+  readyClubIds: string[];
+  onToggleReady: (phase: 'prep' | 'live') => void;
+  onAdminForce: (phase: 'prep' | 'live') => void;
+}
 
 interface MatchPreviewViewProps {
   match: MatchRecord;
@@ -24,6 +34,8 @@ interface MatchPreviewViewProps {
   myClubId: string;
   isDemo: boolean;
   isAdmin: boolean;
+  isArcade?: boolean;
+  arcadeReady?: ArcadeReadyControlProps;
   busyAction?: string | null;
   nowMs: number;
   onAdjustLineup: () => void;
@@ -58,6 +70,8 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
   myClubId,
   isDemo,
   isAdmin,
+  isArcade = false,
+  arcadeReady,
   busyAction,
   nowMs,
   onAdjustLineup,
@@ -89,8 +103,18 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
 
   const isCurrentRound = match.round === currentRound;
   const timeReached = nowMs >= match.scheduledAt;
-  const canStartNow = isCurrentRound && (isDemo || timeReached);
-  const canAdminForce = isCurrentRound && !isDemo && isAdmin && !timeReached;
+  const canStartNow = !isArcade && isCurrentRound && (isDemo || timeReached);
+  const canAdminForce = !isArcade && isCurrentRound && !isDemo && isAdmin && !timeReached;
+  const arcadePrepActive = Boolean(isArcade && isCurrentRound && arcadeReady?.phase === 'prep');
+  const arcadeReadySet = useMemo(
+    () => new Set(arcadeReady?.readyClubIds ?? []),
+    [arcadeReady?.readyClubIds]
+  );
+  const amIReady = arcadeReadySet.has(myClubId);
+  const readyCount = arcadeReady
+    ? arcadeReady.requiredClubs.filter((c) => arcadeReadySet.has(c.id)).length
+    : 0;
+  const totalRequired = arcadeReady?.requiredClubs.length ?? 0;
   const involvesMyClub = homeClub.id === myClubId || awayClub.id === myClubId;
   const totalAvg = homeAvgOvr + awayAvgOvr || 1;
   const homeSharePct = Math.round((homeAvgOvr / totalAvg) * 100);
@@ -232,21 +256,40 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
                       <div className="flex items-center gap-2 text-xs text-[#A3B8AC]">
                         <Shield className="w-4 h-4 text-[#86EFAC] shrink-0" />
                         <span>
-                          Previa Oficial · Jornada {match.round} · 6 min reales ·{' '}
-                          {new Date(match.scheduledAt).toLocaleString('es-ES', {
-                            day: '2-digit',
-                            month: '2-digit',
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          })}
+                          {isArcade ? (
+                            <>Previa Oficial · Jornada {match.round} · Modo Arcade (1 min · eventos clave)</>
+                          ) : (
+                            <>
+                              Previa Oficial · Jornada {match.round} · 6 min reales ·{' '}
+                              {new Date(match.scheduledAt).toLocaleString('es-ES', {
+                                day: '2-digit',
+                                month: '2-digit',
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}
+                            </>
+                          )}
                         </span>
                       </div>
 
                       <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#0B1410] border border-[#24392E] text-xs font-mono text-[#86EFAC] tabular-nums">
-                        <Clock className="w-3.5 h-3.5" />
-                        {timeReached
-                          ? 'Listo para el pitido inicial'
-                          : `Pitido inicial en ${formatCountdown(match.scheduledAt, nowMs)}`}
+                        {isArcade ? (
+                          <>
+                            <Zap className="w-3.5 h-3.5 text-[#FDE047]" />
+                            {arcadePrepActive
+                              ? `Ready-Check · ${readyCount}/${totalRequired} listos`
+                              : isCurrentRound
+                                ? 'Modo Arcade · Ready-Check'
+                                : `Jornada futura (Actual: J${currentRound})`}
+                          </>
+                        ) : (
+                          <>
+                            <Clock className="w-3.5 h-3.5" />
+                            {timeReached
+                              ? 'Listo para el pitido inicial'
+                              : `Pitido inicial en ${formatCountdown(match.scheduledAt, nowMs)}`}
+                          </>
+                        )}
                       </div>
                     </div>
 
@@ -297,7 +340,43 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
                         )}
 
                         <div className="flex flex-wrap items-center gap-2.5">
-                          {canStartNow ? (
+                          {arcadePrepActive && arcadeReady ? (
+                            <>
+                              <button
+                                type="button"
+                                disabled={Boolean(busyAction)}
+                                onClick={() => arcadeReady.onToggleReady('prep')}
+                                className={`inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold rounded-lg transition-colors cursor-pointer ${
+                                  busyAction
+                                    ? 'opacity-65 cursor-not-allowed bg-[#1F3429] text-[#9BB0A4]'
+                                    : amIReady
+                                      ? 'bg-[#14532D] hover:bg-[#166534] border border-[#4ADE80]/60 text-[#DCFCE7]'
+                                      : 'bg-[#15803D] hover:bg-[#16A34A] text-white'
+                                }`}
+                              >
+                                <Check className="w-4 h-4" />
+                                {amIReady
+                                  ? `Listo (${readyCount}/${totalRequired}) · Cancelar`
+                                  : `Estoy Listo (${readyCount}/${totalRequired})`}
+                              </button>
+                              {isAdmin && totalRequired > 1 && (
+                                <button
+                                  type="button"
+                                  disabled={Boolean(busyAction)}
+                                  onClick={() => arcadeReady.onAdminForce('prep')}
+                                  className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 text-[#854D0E] text-xs font-semibold rounded-lg transition-colors ${
+                                    busyAction
+                                      ? 'bg-[#FEF3C7]/60 opacity-65 cursor-not-allowed'
+                                      : 'bg-[#FEF3C7] hover:bg-[#FDE68A] cursor-pointer'
+                                  }`}
+                                  title="Forzar rotación de mercado e inicio de partido sin esperar"
+                                >
+                                  <FastForward className="w-3.5 h-3.5" />
+                                  Forzar (Admin)
+                                </button>
+                              )}
+                            </>
+                          ) : canStartNow ? (
                             <button
                               type="button"
                               onClick={() => onStartMatch(false)}
@@ -309,7 +388,11 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
                           ) : (
                             <span className="inline-flex items-center gap-1.5 px-3.5 py-2.5 bg-[#14231B] border border-[#24392E] text-[#9BB0A4] text-xs font-mono rounded-lg">
                               <Clock className="w-3.5 h-3.5 text-[#86EFAC]" />
-                              {isCurrentRound ? 'Esperando hora oficial' : `Jornada futura (Actual: J${currentRound})`}
+                              {isCurrentRound
+                                ? isArcade
+                                  ? 'Esperando Ready-Check'
+                                  : 'Esperando hora oficial'
+                                : `Jornada futura (Actual: J${currentRound})`}
                             </span>
                           )}
 

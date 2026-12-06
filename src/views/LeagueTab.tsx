@@ -58,6 +58,7 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
   nowMs,
   onOpenMatch,
 }) => {
+  const isArcade = league.gameMode === 'arcade';
   const [subTab, setSubTab] = useState<LeagueSubTab>('standings');
   const maxRound = Math.max(1, league.totalRounds || 18);
   const [selectedRound, setSelectedRound] = useState<number>(() =>
@@ -154,7 +155,9 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
             </h2>
             <p className="text-xs sm:text-sm text-[var(--text-secondary)] mt-0.5">
               Temporada {league.currentSeason} · Jornada {league.currentRound || 0}/{league.totalRounds || 0} ·{' '}
-              {league.matchesPerDay} partido(s)/día ({league.matchHours?.join(' y ') || '20:00'})
+              {isArcade
+                ? 'Modo Arcade (Ready-Check · 1 min)'
+                : `${league.matchesPerDay} partido(s)/día (${league.matchHours?.join(' y ') || '20:00'})`}
             </p>
           </div>
           <div className="flex items-center gap-2 text-xs font-mono bg-[var(--bg-elevated)] border border-[var(--border-inner)] rounded-lg px-3 py-1.5 text-[var(--text-secondary)] shrink-0">
@@ -385,7 +388,7 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
                 const isCurrentRound = m.round === league.currentRound;
                 const timeReached = nowMs >= m.scheduledAt;
                 const canAdminForce =
-                  !isDemo && isAdmin && isCurrentRound && m.status === 'scheduled' && !timeReached;
+                  !isArcade && !isDemo && isAdmin && isCurrentRound && m.status === 'scheduled' && !timeReached;
 
                 return (
                   <div
@@ -396,7 +399,13 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
                   >
                     <div className="flex items-center justify-between sm:justify-start gap-2 text-[11px] font-mono text-[var(--text-muted)] sm:w-32 shrink-0">
                       <span className="font-bold text-[var(--text-primary)]">J{m.round}</span>
-                      <span>{formatMatchDate(m.scheduledAt)}</span>
+                      <span>
+                        {isArcade && m.status === 'scheduled'
+                          ? isCurrentRound
+                            ? 'Ready-Check'
+                            : 'Modo Arcade'
+                          : formatMatchDate(m.scheduledAt)}
+                      </span>
                     </div>
 
                     <div className="flex-1 grid grid-cols-[1fr_auto_1fr] items-center gap-2 sm:gap-3 min-w-0">

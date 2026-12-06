@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { ArrowRight, Check, History, RefreshCw, Send, Wallet, X } from 'lucide-react';
+import { ArrowRight, Check, Flame, History, RefreshCw, Send, Wallet, X } from 'lucide-react';
 import type {
   Club,
   LeagueState,
@@ -30,6 +30,7 @@ import {
 import { ClubCrest } from '../components/ClubCrest';
 import { CountryFlag } from '../components/CountryFlag';
 import { CurrencyInput } from '../components/CurrencyInput';
+import { PlayerProgressionBadge } from '../components/PlayerProgressionBadge';
 
 interface MarketTabProps {
   league: LeagueState;
@@ -85,7 +86,8 @@ export const MarketTab: React.FC<MarketTabProps> = ({
   onSendDirectOffer,
   onRespondDirectOffer,
 }) => {
-  const canManageMarket = isDemo || isAdmin;
+  const isArcade = league.gameMode === 'arcade';
+  const canManageMarket = !isArcade && (isDemo || isAdmin);
   const isResolvingMarket = busyAction === 'resolve_market';
   const [subTab, setSubTab] = useState<MarketSubTab>('daily');
   const [posFilter, setPosFilter] = useState<'ALL' | PositionLine>('ALL');
@@ -100,6 +102,9 @@ export const MarketTab: React.FC<MarketTabProps> = ({
   const [historyKind, setHistoryKind] = useState<'all' | TransferKind>('all');
   const [historyClubId, setHistoryClubId] = useState<string>('ALL');
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [cardFeedback, setCardFeedback] = useState<
+    Record<string, { kind: 'ok' | 'err'; text: string }>
+  >({});
 
   const marketPlayers = useMemo(() => {
     return league.players
@@ -162,15 +167,40 @@ export const MarketTab: React.FC<MarketTabProps> = ({
       .sort((a, b) => b.createdAt - a.createdAt)
       .filter((entry) => {
         if (historyScope === 'mine') {
-          if (entry.fromClubId !== myClub.id && entry.toClubId !== myClub.id) return false;
+          const iCompeted = entry.bids?.some((b) => b.clubId === myClub.id) ?? false;
+          if (entry.fromClubId !== myClub.id && entry.toClubId !== myClub.id && !iCompeted) {
+            return false;
+          }
         }
         if (historyKind !== 'all' && entry.kind !== historyKind) return false;
         if (historyClubId !== 'ALL') {
-          if (entry.fromClubId !== historyClubId && entry.toClubId !== historyClubId) return false;
+          const clubCompeted = entry.bids?.some((b) => b.clubId === historyClubId) ?? false;
+          if (
+            entry.fromClubId !== historyClubId &&
+            entry.toClubId !== historyClubId &&
+            !clubCompeted
+          ) {
+            return false;
+          }
         }
         return true;
       });
   }, [transferHistory, historyScope, historyKind, historyClubId, myClub.id]);
+
+  const setPlayerCardFeedback = (playerId: string, kind: 'ok' | 'err', text: string) => {
+    setCardFeedback((prev) => ({ ...prev, [playerId]: { kind, text } }));
+  };
+
+  const handleWithdrawBid = (bidId: string, player: Player) => {
+    onCancelBid(bidId);
+    setBidInputs((prev) => {
+      const next = { ...prev };
+      delete next[player.id];
+      return next;
+    });
+    setPlayerCardFeedback(player.id, 'ok', 'Puja retirada. Saldo liberado.');
+    setFeedback(`Puja retirada por ${player.name}.`);
+  };
 
   const submitBlindBid = (player: Player) => {
     const existingBid = myBidByPlayer.get(player.id);
@@ -182,23 +212,36 @@ export const MarketTab: React.FC<MarketTabProps> = ({
         : existingBid?.amount ?? defaultMin;
 
     if (!Number.isFinite(parsed) || parsed <= player.marketValue) {
-      setFeedback(
-        `La puja debe superar el valor de mercado (${formatExactMoney(player.marketValue)}).`
-      );
+      const msg = `La puja debe superar el valor de mercado (${formatExactMoney(player.marketValue)}).`;
+      setPlayerCardFeedback(player.id, 'err', msg);
+      setFeedback(msg);
       return;
     }
 
     const maxAllowed = getClubAvailableBidBudget(myClub, league.marketBids, player.id);
     if (parsed > maxAllowed) {
-      setFeedback(
-        `Saldo disponible insuficiente para pujar (${formatExactMoney(maxAllowed)} libres tras tus otras pujas activas).`
+      const msg = `Saldo disponible insuficiente (${formatExactMoney(maxAllowed)} libres tras tus otras pujas activas).`;
+      setPlayerCardFeedback(player.id, 'err', msg);
+      setFeedback(msg);
+      return;
+    }
+
+    if (existingBid && parsed === existingBid.amount) {
+      setPlayerCardFeedback(
+        player.id,
+        'ok',
+        `Ya tienes una puja de ${formatExactMoney(parsed)}. Cambia el importe o pulsa Retirar.`
       );
       return;
     }
 
     onPlaceBid(player.id, parsed);
     setBidInputs((prev) => ({ ...prev, [player.id]: formatMoneyInputValue(parsed) }));
-    setFeedback(`Puja ciega de ${formatExactMoney(parsed)} registrada por ${player.name}.`);
+    const okMsg = existingBid
+      ? `Puja actualizada a ${formatExactMoney(parsed)}.`
+      : `Puja ciega de ${formatExactMoney(parsed)} registrada.`;
+    setPlayerCardFeedback(player.id, 'ok', okMsg);
+    setFeedback(`${okMsg} (${player.name})`);
   };
 
   const submitRivalOffer = (player: Player) => {
@@ -230,9 +273,17 @@ export const MarketTab: React.FC<MarketTabProps> = ({
               Mercado de Fichajes
             </h2>
             <p className="text-xs sm:text-sm text-[var(--text-secondary)] mt-0.5">
-              Rotación diaria de {league.marketSize} jugadores · Puja ciega contra rivales y Bots IA · Ofertas CPU (±5%) y traspasos directos
+              {isArcade
+                ? `Mercado de ${league.marketSize} jugadores · Se cierra y rota automáticamente cuando todos marquen Listo · Pujas ciegas y traspasos directos`
+                : `Rotación diaria de ${league.marketSize} jugadores · Puja ciega contra rivales y Bots IA · Ofertas CPU (±5%) y traspasos directos`}
             </p>
           </div>
+
+          {isArcade && (
+            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--bg-highlight)] border border-[var(--accent-primary)]/40 text-xs font-semibold text-[var(--accent-bright)] shrink-0">
+              ⚡ Rota automáticamente con el Ready-Check
+            </span>
+          )}
 
           {canManageMarket && (
             <button
@@ -338,7 +389,8 @@ export const MarketTab: React.FC<MarketTabProps> = ({
             <div className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <span className="font-semibold text-[var(--text-secondary)]">
-                  Tus pujas ciegas activas ({myBids.length}) · Se resuelven al cierre diario
+                  Tus pujas ciegas activas ({myBids.length}) ·{' '}
+                  {isArcade ? 'Se resuelven al estar todos Listos' : 'Se resuelven al cierre diario'}
                 </span>
                 <div className="inline-flex flex-wrap items-center gap-3 font-mono tabular-nums">
                   <span className="text-[var(--text-secondary)]">
@@ -375,7 +427,7 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                       </span>
                       <button
                         type="button"
-                        onClick={() => onCancelBid(bid.id)}
+                        onClick={() => handleWithdrawBid(bid.id, pl)}
                         aria-label={`Retirar puja por ${pl.name}`}
                         className="text-[var(--danger-text)] hover:underline cursor-pointer"
                       >
@@ -434,8 +486,11 @@ export const MarketTab: React.FC<MarketTabProps> = ({
               const suggestedBid = p.marketValue + 50_000;
               const displayedInputValue =
                 bidInputs[p.id] ?? formatMoneyInputValue(existingBid?.amount ?? suggestedBid);
+              const parsedCurrentInput = parseFormattedMoneyInput(displayedInputValue);
+              const isSameAsActiveBid = Boolean(existingBid && parsedCurrentInput === existingBid.amount);
               const maxAllowed = getClubAvailableBidBudget(myClub, league.marketBids, p.id);
               const canAffordMin = suggestedBid <= maxAllowed;
+              const cardNotice = cardFeedback[p.id];
 
               return (
                 <article
@@ -494,7 +549,7 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                     <div className="mt-3 pt-2.5 border-t border-black/8 dark:border-white/10 grid grid-cols-5 gap-1.5 text-center font-mono text-xs tabular-nums">
                       {(
                         [
-                          ['ATK', p.stats.atk],
+                          ['ATQ', p.stats.atk],
                           ['DEF', p.stats.def],
                           ['POR', p.stats.gk],
                           ['PAS', p.stats.pas],
@@ -516,35 +571,80 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                     </div>
                   </div>
 
-                  {/* Blind Bid Form (Formatted CurrencyInput, zero spinners) */}
-                  <div className="flex items-center gap-2 pt-2 border-t border-black/8 dark:border-white/10">
-                    <label htmlFor={`bid-${p.id}`} className="sr-only">
-                      Importe de puja por {p.name}
-                    </label>
-                    <CurrencyInput
-                      id={`bid-${p.id}`}
-                      value={displayedInputValue}
-                      onChange={(val) => setBidInputs((prev) => ({ ...prev, [p.id]: val }))}
-                      ariaLabel={`Importe de puja por ${p.name}`}
-                      wrapperClassName="w-full min-w-0"
-                      className="w-full min-w-0 pr-2.5 py-2 text-xs font-mono tabular-nums bg-white/90 dark:bg-[#17281F] border border-[var(--border-subtle)] rounded-lg text-[var(--text-primary)]"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => submitBlindBid(p)}
-                      title={
-                        canAffordMin
-                          ? undefined
-                          : `Requiere al menos ${formatExactMoney(suggestedBid)} disponibles`
-                      }
-                      className={`px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                        canAffordMin
-                          ? 'bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white'
-                          : 'bg-[var(--bg-elevated)] text-[var(--text-muted)] border border-[var(--border-subtle)]'
-                      }`}
-                    >
-                      {existingBid ? 'Actualizar' : 'Pujar'}
-                    </button>
+                  {/* Blind Bid Form (Formatted CurrencyInput + inline Retirar button when bid is active) */}
+                  <div className="space-y-2 pt-2 border-t border-black/8 dark:border-white/10">
+                    {existingBid && (
+                      <div className="flex items-center justify-between gap-2 text-[11px] px-2.5 py-1.5 rounded-lg bg-[var(--bg-highlight)] border border-[var(--accent-primary)]/40">
+                        <span className="inline-flex items-center gap-1 font-semibold text-[var(--accent-bright)] font-mono tabular-nums">
+                          <Check className="w-3.5 h-3.5 shrink-0" />
+                          Tu puja: {formatExactMoney(existingBid.amount)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleWithdrawBid(existingBid.id, p)}
+                          aria-label={`Retirar puja por ${p.name}`}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#FEE2E2] hover:bg-[#FECACA] dark:bg-[#991B1B]/45 dark:hover:bg-[#991B1B]/65 text-[#991B1B] dark:text-[#FCA5A5] font-semibold transition-colors cursor-pointer"
+                        >
+                          <X className="w-3 h-3" />
+                          Retirar
+                        </button>
+                      </div>
+                    )}
+
+                    <div className="flex items-center gap-2">
+                      <label htmlFor={`bid-${p.id}`} className="sr-only">
+                        Importe de puja por {p.name}
+                      </label>
+                      <CurrencyInput
+                        id={`bid-${p.id}`}
+                        value={displayedInputValue}
+                        onChange={(val) => {
+                          setBidInputs((prev) => ({ ...prev, [p.id]: val }));
+                          setCardFeedback((prev) => {
+                            if (!prev[p.id]) return prev;
+                            const next = { ...prev };
+                            delete next[p.id];
+                            return next;
+                          });
+                        }}
+                        ariaLabel={`Importe de puja por ${p.name}`}
+                        wrapperClassName="w-full min-w-0"
+                        className="w-full min-w-0 pr-2.5 py-2 text-xs font-mono tabular-nums bg-white/90 dark:bg-[#17281F] border border-[var(--border-subtle)] rounded-lg text-[var(--text-primary)]"
+                      />
+                      <button
+                        type="button"
+                        disabled={isSameAsActiveBid}
+                        onClick={() => submitBlindBid(p)}
+                        title={
+                          isSameAsActiveBid
+                            ? 'Cambia el importe para actualizar tu puja, o pulsa Retirar para cancelarla'
+                            : canAffordMin
+                              ? undefined
+                              : `Requiere al menos ${formatExactMoney(suggestedBid)} disponibles`
+                        }
+                        className={`px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                          isSameAsActiveBid
+                            ? 'bg-[var(--bg-elevated)] text-[var(--text-muted)] border border-[var(--border-subtle)] cursor-not-allowed'
+                            : canAffordMin
+                              ? 'bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white cursor-pointer'
+                              : 'bg-[var(--bg-elevated)] text-[var(--text-muted)] border border-[var(--border-subtle)] cursor-pointer'
+                        }`}
+                      >
+                        {existingBid ? (isSameAsActiveBid ? 'Pujado' : 'Actualizar') : 'Pujar'}
+                      </button>
+                    </div>
+
+                    {cardNotice && (
+                      <div
+                        className={`text-[11px] leading-snug ${
+                          cardNotice.kind === 'err'
+                            ? 'text-[var(--danger-text)] font-medium'
+                            : 'text-[var(--accent-bright)]'
+                        }`}
+                      >
+                        {cardNotice.text}
+                      </div>
+                    )}
                   </div>
                 </article>
               );
@@ -762,6 +862,7 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                           <div className="flex items-center gap-1.5 font-semibold text-sm text-[var(--text-primary)]">
                             <CountryFlag code={p.nationality} size={15} />
                             <span>{p.name}</span>
+                            <PlayerProgressionBadge player={p} />
                           </div>
                           <div className="text-xs text-[var(--text-secondary)] font-mono tabular-nums">
                             <span
@@ -967,114 +1068,231 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                 const avatarPrimary = toLive?.primaryColor ?? entry.toPrimaryColor ?? fromLive?.primaryColor ?? entry.fromPrimaryColor ?? '#334155';
                 const avatarSecondary = toLive?.secondaryColor ?? entry.toSecondaryColor ?? fromLive?.secondaryColor ?? entry.fromSecondaryColor ?? '#F8FAFC';
 
+                const iCompeted = entry.bids?.some((b) => b.clubId === myClub.id) ?? false;
                 const isInvolvingMe =
-                  entry.fromClubId === myClub.id || entry.toClubId === myClub.id;
+                  entry.fromClubId === myClub.id || entry.toClubId === myClub.id || iCompeted;
+                const multiBids =
+                  entry.bids && entry.bids.length >= 2 ? entry.bids : null;
+                const runnerUpBid = multiBids
+                  ? multiBids.find((b) => !b.won && !b.insufficientFunds)
+                  : undefined;
+                const winningMargin =
+                  runnerUpBid && entry.amount >= runnerUpBid.amount
+                    ? entry.amount - runnerUpBid.amount
+                    : null;
 
                 return (
                   <div
                     key={entry.id}
-                    className={`px-4 sm:px-5 py-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3 transition-colors ${
+                    className={`px-4 sm:px-5 py-3.5 space-y-2.5 transition-colors ${
                       isInvolvingMe
                         ? 'bg-[var(--bg-highlight)]/65 hover:bg-[var(--bg-highlight)]'
                         : 'hover:bg-[var(--bg-hover)]/50'
                     }`}
                   >
-                    {/* Player info + movement type */}
-                    <div className="flex items-center gap-3 min-w-0">
-                      <PlayerAvatar
-                        seed={entry.playerAvatarSeed}
-                        tier={tier}
-                        primaryColor={avatarPrimary}
-                        secondaryColor={avatarSecondary}
-                        size={40}
-                      />
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                          {entry.playerNationality && (
-                            <CountryFlag code={entry.playerNationality} size={14} />
-                          )}
-                          <span className="font-semibold text-sm text-[var(--text-primary)] truncate">
-                            {entry.playerName}
-                          </span>
-                          {typeof entry.playerAge === 'number' && (
-                            <span className="text-[11px] font-mono text-[var(--text-secondary)] tabular-nums">
-                              {entry.playerAge}a
+                    <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                      {/* Player info + movement type */}
+                      <div className="flex items-center gap-3 min-w-0">
+                        <PlayerAvatar
+                          seed={entry.playerAvatarSeed}
+                          tier={tier}
+                          primaryColor={avatarPrimary}
+                          secondaryColor={avatarSecondary}
+                          size={40}
+                        />
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            {entry.playerNationality && (
+                              <CountryFlag code={entry.playerNationality} size={14} />
+                            )}
+                            <span className="font-semibold text-sm text-[var(--text-primary)] truncate">
+                              {entry.playerName}
                             </span>
-                          )}
-                          <span
-                            title={getPositionFullName(entry.playerPosition)}
-                            className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-inner)] font-mono text-[10px] font-bold text-[var(--text-primary)] cursor-help"
-                          >
-                            {entry.playerPosition}
-                          </span>
-                          <span
-                            className={`px-1.5 py-0.5 rounded font-mono text-[11px] font-bold tabular-nums ${getOvrBadgeClass(
-                              entry.playerOvr
-                            )}`}
-                          >
-                            {entry.playerOvr}
-                          </span>
-                          <span
-                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold whitespace-nowrap ${kindMeta.badgeClass}`}
-                          >
-                            {kindMeta.label}
-                          </span>
+                            {typeof entry.playerAge === 'number' && (
+                              <span className="text-[11px] font-mono text-[var(--text-secondary)] tabular-nums">
+                                {entry.playerAge}a
+                              </span>
+                            )}
+                            <span
+                              title={getPositionFullName(entry.playerPosition)}
+                              className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-inner)] font-mono text-[10px] font-bold text-[var(--text-primary)] cursor-help"
+                            >
+                              {entry.playerPosition}
+                            </span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded font-mono text-[11px] font-bold tabular-nums ${getOvrBadgeClass(
+                                entry.playerOvr
+                              )}`}
+                            >
+                              {entry.playerOvr}
+                            </span>
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold whitespace-nowrap ${kindMeta.badgeClass}`}
+                            >
+                              {kindMeta.label}
+                            </span>
+                            {multiBids && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#FEF3C7] dark:bg-[#B45309]/25 text-[#92400E] dark:text-[#FDE68A] border border-[#F5C84B] dark:border-[#D97706]/60 whitespace-nowrap">
+                                <Flame className="w-2.5 h-2.5" />
+                                {multiBids.length} pujas
+                              </span>
+                            )}
+                          </div>
+
+                          {/* Origin -> Destination */}
+                          <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-[var(--text-secondary)]">
+                            <span className="inline-flex items-center gap-1.5 min-w-0">
+                              {entry.fromClubId ? (
+                                <ClubCrest
+                                  primaryColor={fromLive?.primaryColor ?? entry.fromPrimaryColor ?? '#475569'}
+                                  secondaryColor={fromLive?.secondaryColor ?? entry.fromSecondaryColor ?? '#FFFFFF'}
+                                  shortName={fromLive?.shortName ?? entry.fromShortName ?? 'CLB'}
+                                  size={18}
+                                />
+                              ) : (
+                                <span className="w-2 h-2 rounded-full bg-[#22C55E]" />
+                              )}
+                              <span className="font-medium text-[var(--text-primary)] truncate max-w-[140px] sm:max-w-[180px]">
+                                {fromLive?.clubName ?? entry.fromClubName}
+                              </span>
+                            </span>
+
+                            <ArrowRight className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+
+                            <span className="inline-flex items-center gap-1.5 min-w-0">
+                              {entry.toClubId ? (
+                                <ClubCrest
+                                  primaryColor={toLive?.primaryColor ?? entry.toPrimaryColor ?? '#475569'}
+                                  secondaryColor={toLive?.secondaryColor ?? entry.toSecondaryColor ?? '#FFFFFF'}
+                                  shortName={toLive?.shortName ?? entry.toShortName ?? 'CLB'}
+                                  size={18}
+                                />
+                              ) : (
+                                <span className="w-2 h-2 rounded-full bg-[#F59E0B]" />
+                              )}
+                              <span className="font-medium text-[var(--text-primary)] truncate max-w-[140px] sm:max-w-[180px]">
+                                {toLive?.clubName ?? entry.toClubName}
+                              </span>
+                            </span>
+                          </div>
                         </div>
+                      </div>
 
-                        {/* Origin -> Destination */}
-                        <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-[var(--text-secondary)]">
-                          <span className="inline-flex items-center gap-1.5 min-w-0">
-                            {entry.fromClubId ? (
-                              <ClubCrest
-                                primaryColor={fromLive?.primaryColor ?? entry.fromPrimaryColor ?? '#475569'}
-                                secondaryColor={fromLive?.secondaryColor ?? entry.fromSecondaryColor ?? '#FFFFFF'}
-                                shortName={fromLive?.shortName ?? entry.fromShortName ?? 'CLB'}
-                                size={18}
-                              />
-                            ) : (
-                              <span className="w-2 h-2 rounded-full bg-[#22C55E]" />
-                            )}
-                            <span className="font-medium text-[var(--text-primary)] truncate max-w-[140px] sm:max-w-[180px]">
-                              {fromLive?.clubName ?? entry.fromClubName}
-                            </span>
-                          </span>
-
-                          <ArrowRight className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-
-                          <span className="inline-flex items-center gap-1.5 min-w-0">
-                            {entry.toClubId ? (
-                              <ClubCrest
-                                primaryColor={toLive?.primaryColor ?? entry.toPrimaryColor ?? '#475569'}
-                                secondaryColor={toLive?.secondaryColor ?? entry.toSecondaryColor ?? '#FFFFFF'}
-                                shortName={toLive?.shortName ?? entry.toShortName ?? 'CLB'}
-                                size={18}
-                              />
-                            ) : (
-                              <span className="w-2 h-2 rounded-full bg-[#F59E0B]" />
-                            )}
-                            <span className="font-medium text-[var(--text-primary)] truncate max-w-[140px] sm:max-w-[180px]">
-                              {toLive?.clubName ?? entry.toClubName}
-                            </span>
-                          </span>
+                      {/* Exact Amount + Round & Timestamp */}
+                      <div className="flex md:flex-col items-center md:items-end justify-between md:justify-center gap-1 shrink-0 pl-13 md:pl-0">
+                        <div className="font-mono text-sm sm:text-base font-bold text-[var(--accent-bright)] tabular-nums">
+                          {formatExactMoney(entry.amount)}
+                        </div>
+                        <div className="text-[11px] font-mono text-[var(--text-muted)] tabular-nums">
+                          J{entry.round} (T{entry.season}) ·{' '}
+                          {new Date(entry.createdAt).toLocaleString('es-ES', {
+                            day: '2-digit',
+                            month: '2-digit',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
                         </div>
                       </div>
                     </div>
 
-                    {/* Exact Amount + Round & Timestamp */}
-                    <div className="flex md:flex-col items-center md:items-end justify-between md:justify-center gap-1 shrink-0 pl-13 md:pl-0">
-                      <div className="font-mono text-sm sm:text-base font-bold text-[var(--accent-bright)] tabular-nums">
-                        {formatExactMoney(entry.amount)}
+                    {/* Detailed Competing Bids Breakdown (shown whenever 2+ clubs bid for this player) */}
+                    {multiBids && (
+                      <div className="md:ml-[52px] rounded-lg bg-[var(--bg-elevated)]/90 border border-[var(--border-inner)] px-3 py-2 space-y-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+                          <span>Detalle de la subasta ({multiBids.length} clubes)</span>
+                          {winningMargin !== null && (
+                            <span className="font-mono normal-case text-[#B45309] dark:text-[#FDE68A]">
+                              Ganó por +{formatExactMoney(winningMargin)}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="divide-y divide-[var(--border-inner)]/70">
+                          {multiBids.map((b, bIdx) => {
+                            const bClub = clubMap.get(b.clubId);
+                            const isMe = b.clubId === myClub.id;
+                            const diffFromWin = b.amount - entry.amount;
+                            return (
+                              <div
+                                key={`${entry.id}_bid_${b.clubId}_${bIdx}`}
+                                className="py-1.5 first:pt-0.5 last:pb-0.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <span
+                                    className={`font-mono text-[10px] font-bold w-5 text-center rounded py-0.5 shrink-0 ${
+                                      b.won
+                                        ? 'bg-[#DCFCE7] dark:bg-[#15803D]/35 text-[#166534] dark:text-[#86EFAC]'
+                                        : 'bg-[var(--bg-card)] text-[var(--text-muted)]'
+                                    }`}
+                                  >
+                                    {bIdx + 1}º
+                                  </span>
+                                  {bClub ? (
+                                    <ClubCrest
+                                      primaryColor={bClub.primaryColor}
+                                      secondaryColor={bClub.secondaryColor}
+                                      shortName={bClub.shortName}
+                                      size={16}
+                                    />
+                                  ) : (
+                                    <span className="w-2 h-2 rounded-full bg-[var(--text-muted)] shrink-0" />
+                                  )}
+                                  <span
+                                    className={`truncate ${
+                                      b.won || isMe
+                                        ? 'font-semibold text-[var(--text-primary)]'
+                                        : 'text-[var(--text-secondary)]'
+                                    }`}
+                                  >
+                                    {bClub?.clubName ?? b.clubName}
+                                  </span>
+                                  <span className="text-[11px] text-[var(--text-muted)] truncate">
+                                    {b.isBot
+                                      ? '(Bot IA)'
+                                      : b.managerName
+                                        ? `(${b.managerName})`
+                                        : ''}
+                                  </span>
+                                  {isMe && (
+                                    <span className="px-1.5 py-0.5 rounded bg-[var(--bg-highlight)] border border-[var(--accent-primary)]/40 text-[10px] font-bold text-[var(--accent-bright)]">
+                                      Tú
+                                    </span>
+                                  )}
+                                </div>
+
+                                <div className="flex items-center gap-2 font-mono tabular-nums shrink-0">
+                                  {b.won ? (
+                                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[#DCFCE7] dark:bg-[#15803D]/30 text-[#166534] dark:text-[#86EFAC] text-[10px] font-bold">
+                                      <Check className="w-2.5 h-2.5" />
+                                      Ganadora
+                                    </span>
+                                  ) : b.insufficientFunds ? (
+                                    <span className="px-1.5 py-0.5 rounded bg-[#FEF3C7] dark:bg-[#B45309]/30 text-[#92400E] dark:text-[#FDE68A] text-[10px] font-semibold">
+                                      Sin fondos
+                                    </span>
+                                  ) : (
+                                    <span className="text-[11px] text-[var(--text-muted)]">
+                                      {diffFromWin < 0
+                                        ? formatExactMoney(diffFromWin)
+                                        : 'Empate (desempate por hora)'}
+                                    </span>
+                                  )}
+                                  <span
+                                    className={`text-xs font-bold ${
+                                      b.won
+                                        ? 'text-[var(--accent-bright)]'
+                                        : 'text-[var(--text-primary)]'
+                                    }`}
+                                  >
+                                    {formatExactMoney(b.amount)}
+                                  </span>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
                       </div>
-                      <div className="text-[11px] font-mono text-[var(--text-muted)] tabular-nums">
-                        J{entry.round} (T{entry.season}) ·{' '}
-                        {new Date(entry.createdAt).toLocaleString('es-ES', {
-                          day: '2-digit',
-                          month: '2-digit',
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })}
-                      </div>
-                    </div>
+                    )}
                   </div>
                 );
               })}

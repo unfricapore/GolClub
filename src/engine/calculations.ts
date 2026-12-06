@@ -8,6 +8,9 @@ import type {
   MinigameDailyScore,
   MinigameType,
   Player,
+  PlayerProgression,
+  PlayerProgressionEvent,
+  PlayerProgressionSource,
   PlayerStats,
   PlayerTier,
   Position,
@@ -548,29 +551,244 @@ export function generatePlayerAge(
   return Math.max(minAge, Math.min(maxAge, Math.round(raw)));
 }
 
+/**
+ * Ordered stat priority per position, sorted descending by OVR weight
+ * (matching `calculatePlayerOvr`). Used to spill excess positive progression
+ * above 99 into the next most impactful stat for the player's role.
+ */
+export const POSITION_STAT_PRIORITY: Record<Position, readonly (keyof PlayerStats)[]> = {
+  POR: ['gk', 'def', 'pas', 'dri', 'atk'],
+  DFC: ['def', 'pas', 'dri', 'atk', 'gk'],
+  LI: ['def', 'pas', 'dri', 'atk', 'gk'],
+  LD: ['def', 'pas', 'dri', 'atk', 'gk'],
+  MCD: ['def', 'pas', 'dri', 'atk', 'gk'],
+  MC: ['pas', 'dri', 'def', 'atk', 'gk'],
+  MCO: ['pas', 'dri', 'atk', 'def', 'gk'],
+  MI: ['dri', 'pas', 'atk', 'def', 'gk'],
+  MD: ['dri', 'pas', 'atk', 'def', 'gk'],
+  EI: ['atk', 'dri', 'pas', 'def', 'gk'],
+  ED: ['atk', 'dri', 'pas', 'def', 'gk'],
+  DC: ['atk', 'dri', 'pas', 'def', 'gk'],
+};
+
+export function getStatPriorityForPosition(position: Position): readonly (keyof PlayerStats)[] {
+  return POSITION_STAT_PRIORITY[position];
+}
+
 export function getPrimaryStatKeyForPosition(position: Position): keyof PlayerStats {
-  if (position === 'POR') return 'gk';
-  if (position === 'DFC' || position === 'LI' || position === 'LD' || position === 'MCD') return 'def';
-  if (position === 'MC' || position === 'MCO') return 'pas';
-  if (position === 'MI' || position === 'MD') return 'dri';
-  return 'atk';
+  return POSITION_STAT_PRIORITY[position][0];
+}
+
+/**
+ * Applies a stat delta starting at `preferredStatKey`.
+ * - Positive deltas that exceed the 99 cap spill over into the next
+ *   highest-weighted non-99 stat for the player's position.
+ * - Negative deltas only affect `preferredStatKey`, clamped at `minFloor`
+ *   (or the current value if already below `minFloor`).
+ */
+export function applyStatDeltaWithSpillover(
+  stats: PlayerStats,
+  position: Position,
+  preferredStatKey: keyof PlayerStats,
+  delta: number,
+  minFloor = 1
+): { updatedStats: PlayerStats; appliedChanges: { statKey: keyof PlayerStats; delta: number }[] } {
+  const roundedDelta = Math.round(delta);
+  if (roundedDelta === 0) {
+    return { updatedStats: stats, appliedChanges: [] };
+  }
+
+  if (roundedDelta < 0) {
+    const currentVal = stats[preferredStatKey];
+    const effectiveFloor = Math.min(currentVal, minFloor);
+    const nextVal = clampStat(Math.max(effectiveFloor, currentVal + roundedDelta));
+    const actualDelta = nextVal - currentVal;
+    if (actualDelta === 0) {
+      return { updatedStats: stats, appliedChanges: [] };
+    }
+    return {
+      updatedStats: { ...stats, [preferredStatKey]: nextVal },
+      appliedChanges: [{ statKey: preferredStatKey, delta: actualDelta }],
+    };
+  }
+
+  const priority = getStatPriorityForPosition(position);
+  const order: (keyof PlayerStats)[] = [
+    preferredStatKey,
+    ...priority.filter((k) => k !== preferredStatKey),
+  ];
+
+  const updatedStats: PlayerStats = { ...stats };
+  const appliedChanges: { statKey: keyof PlayerStats; delta: number }[] = [];
+  let remaining = roundedDelta;
+
+  for (const key of order) {
+    if (remaining <= 0) break;
+    const room = 99 - updatedStats[key];
+    if (room <= 0) continue;
+    const applied = Math.min(remaining, room);
+    updatedStats[key] = clampStat(updatedStats[key] + applied);
+    appliedChanges.push({ statKey: key, delta: applied });
+    remaining -= applied;
+  }
+
+  return { updatedStats, appliedChanges };
+}
+
+export const STAT_SHORT_LABELS: Record<keyof PlayerStats, string> = {
+  atk: 'ATQ',
+  def: 'DEF',
+  gk: 'POR',
+  pas: 'PAS',
+  dri: 'REG',
+};
+
+export const MAX_PLAYER_PROGRESSION_EVENTS = 6;
+
+export function recordPlayerProgression(
+  prevPlayer: Player,
+  nextPlayer: Player,
+  meta: {
+    season: number;
+    round: number;
+    source: PlayerProgressionSource;
+    statKey?: keyof PlayerStats;
+    matchRating?: number;
+  }
+): Player {
+  const priority = getStatPriorityForPosition(nextPlayer.position);
+  const orderedKeys: (keyof PlayerStats)[] = meta.statKey
+    ? [meta.statKey, ...priority.filter((k) => k !== meta.statKey)]
+    : [...priority];
+
+  const changes: { statKey: keyof PlayerStats; delta: number }[] = [];
+  for (const key of orderedKeys) {
+    const d = nextPlayer.stats[key] - prevPlayer.stats[key];
+    if (d !== 0) {
+      changes.push({ statKey: key, delta: d });
+    }
+  }
+  if (changes.length === 0) return nextPlayer;
+
+  const existing: PlayerProgression = prevPlayer.progression ?? {
+    baseOvr: prevPlayer.ovr,
+    statDeltas: { atk: 0, def: 0, gk: 0, pas: 0, dri: 0 },
+    events: [],
+  };
+
+  const nextStatDeltas: PlayerStats = { ...existing.statDeltas };
+  const addedEvents: PlayerProgressionEvent[] = [];
+  const runningStats: PlayerStats = { ...prevPlayer.stats };
+  let runningOvr = prevPlayer.ovr;
+
+  for (let i = 0; i < changes.length; i++) {
+    const ch = changes[i];
+    nextStatDeltas[ch.statKey] += ch.delta;
+    runningStats[ch.statKey] = nextPlayer.stats[ch.statKey];
+    const stepOvrAfter =
+      i === changes.length - 1
+        ? nextPlayer.ovr
+        : calculatePlayerOvr(nextPlayer.position, runningStats);
+
+    addedEvents.push({
+      season: meta.season,
+      round: meta.round,
+      source: meta.source,
+      statKey: ch.statKey,
+      delta: ch.delta,
+      ovrBefore: runningOvr,
+      ovrAfter: stepOvrAfter,
+      ...(typeof meta.matchRating === 'number'
+        ? { matchRating: Math.round(meta.matchRating * 10) / 10 }
+        : {}),
+    });
+    runningOvr = stepOvrAfter;
+  }
+
+  const nextEvents = [...existing.events, ...addedEvents].slice(-MAX_PLAYER_PROGRESSION_EVENTS);
+
+  return {
+    ...nextPlayer,
+    progression: {
+      baseOvr: existing.baseOvr,
+      statDeltas: nextStatDeltas,
+      events: nextEvents,
+    },
+  };
+}
+
+/**
+ * Arcade Mode performance-based progression/regression from match rating (3.0..10.0).
+ * Replaces daily minigame training so players evolve organically from on-pitch form:
+ * - >= 8.5 (or MVP >= 8.0): +2 primary stat
+ * - >= 7.5 (or MVP >= 7.2): +1 primary stat
+ * - 5.5..7.4: neutral (0)
+ * - <= 5.4: -1 primary stat
+ * - <= 4.3: -2 primary stat
+ */
+export function getMatchPerformanceStatChange(
+  rating: number,
+  position: Position,
+  isMvp = false
+): { statKey: keyof PlayerStats; delta: number } | null {
+  const statKey = getPrimaryStatKeyForPosition(position);
+  if (rating >= 8.5 || (isMvp && rating >= 8.0)) {
+    return { statKey, delta: 2 };
+  }
+  if (rating >= 7.5 || (isMvp && rating >= 7.2)) {
+    return { statKey, delta: 1 };
+  }
+  if (rating <= 4.3) {
+    return { statKey, delta: -2 };
+  }
+  if (rating <= 5.4) {
+    return { statKey, delta: -1 };
+  }
+  return null;
+}
+
+export function applyMatchPerformanceDeltaToPlayer(
+  player: Player,
+  statKey: keyof PlayerStats,
+  delta: number
+): Player {
+  if (delta === 0) return player;
+  const { updatedStats, appliedChanges } = applyStatDeltaWithSpillover(
+    player.stats,
+    player.position,
+    statKey,
+    delta,
+    30
+  );
+
+  if (appliedChanges.length === 0) return player;
+
+  const ovr = calculatePlayerOvr(player.position, updatedStats);
+  return {
+    ...player,
+    stats: updatedStats,
+    ovr,
+    tier: calculatePlayerTier(ovr),
+    marketValue: calculateMarketValue(ovr),
+    seasonSalary: calculateSeasonSalary(ovr),
+  };
 }
 
 /**
  * Advances a player by +1 year at season end with natural career progression:
- * - Prospects (new age <= 21): +1 natural development in primary stat (up to 99)
+ * - Prospects (new age <= 21): +1 natural development in primary stat (spilling over by position weight if at 99)
  * - Prime (22..33): steady physical peak
  * - Late career (new age >= 35, or >= 36 for GKs): -1 gradual decline in primary stat (floor 40)
  */
-export function agePlayerForNewSeason(player: Player): Player {
+export function agePlayerForNewSeason(player: Player, season = 1): Player {
   const nextAge = clampPlayerAge((player.age || 24) + 1);
   const primaryKey = getPrimaryStatKeyForPosition(player.position);
   const declineThreshold = player.position === 'POR' ? 36 : 35;
 
   let statDelta = 0;
-  if (nextAge <= 21 && player.stats[primaryKey] < 99) {
+  if (nextAge <= 21) {
     statDelta = 1;
-  } else if (nextAge >= declineThreshold && player.stats[primaryKey] > 40) {
+  } else if (nextAge >= declineThreshold) {
     statDelta = -1;
   }
 
@@ -581,12 +799,23 @@ export function agePlayerForNewSeason(player: Player): Player {
     };
   }
 
-  const updatedStats: PlayerStats = {
-    ...player.stats,
-    [primaryKey]: clampStat(player.stats[primaryKey] + statDelta),
-  };
+  const { updatedStats, appliedChanges } = applyStatDeltaWithSpillover(
+    player.stats,
+    player.position,
+    primaryKey,
+    statDelta,
+    40
+  );
+
+  if (appliedChanges.length === 0) {
+    return {
+      ...player,
+      age: nextAge,
+    };
+  }
+
   const ovr = calculatePlayerOvr(player.position, updatedStats);
-  return {
+  const agedPlayer: Player = {
     ...player,
     age: nextAge,
     stats: updatedStats,
@@ -595,6 +824,13 @@ export function agePlayerForNewSeason(player: Player): Player {
     marketValue: calculateMarketValue(ovr),
     seasonSalary: calculateSeasonSalary(ovr),
   };
+
+  return recordPlayerProgression(player, agedPlayer, {
+    season,
+    round: 0,
+    source: 'age',
+    statKey: primaryKey,
+  });
 }
 
 export function calculatePlayerTier(ovr: number): PlayerTier {
@@ -872,10 +1108,15 @@ export function applyTrainingDeltaToPlayer(
   const delta = isMain ? mainDelta : otherDelta;
   if (delta === 0) return player;
 
-  const updatedStats: PlayerStats = {
-    ...player.stats,
-    [meta.statKey]: clampStat(player.stats[meta.statKey] + delta),
-  };
+  const { updatedStats, appliedChanges } = applyStatDeltaWithSpillover(
+    player.stats,
+    player.position,
+    meta.statKey,
+    delta,
+    1
+  );
+  if (appliedChanges.length === 0) return player;
+
   const ovr = calculatePlayerOvr(player.position, updatedStats);
   return {
     ...player,
@@ -1082,11 +1323,39 @@ const allOffers = league.transferOffers ?? [];
 const pendingOffers = allOffers.filter((o) => o.status === 'pending');
 const resolvedOffers = allOffers.filter((o) => o.status !== 'pending').slice(0, 20);
 
+// Cap player progression ring buffer to MAX_PLAYER_PROGRESSION_EVENTS
+const compactedPlayers = (league.players ?? []).map((p) => {
+  if (!p.progression || p.progression.events.length <= MAX_PLAYER_PROGRESSION_EVENTS) {
+    return p;
+  }
+  return {
+    ...p,
+    progression: {
+      ...p.progression,
+      events: p.progression.events.slice(-MAX_PLAYER_PROGRESSION_EVENTS),
+    },
+  };
+});
+
+// Cap transferHistory to 100 entries and retain detailed auction bids only on the 40 most recent (top 6 bids each)
+const compactedTransferHistory = (league.transferHistory ?? []).slice(0, 100).map((entry, idx) => {
+  if (!entry.bids || entry.bids.length === 0) return entry;
+  if (idx >= 40) {
+    const { bids: _dropped, ...rest } = entry;
+    return rest;
+  }
+  if (entry.bids.length > 6) {
+    return { ...entry, bids: entry.bids.slice(0, 6) };
+  }
+  return entry;
+});
+
 return {
   ...league,
+  players: compactedPlayers,
   matches: compactedMatches,
   feed: (league.feed ?? []).slice(0, 45),
-  transferHistory: (league.transferHistory ?? []).slice(0, 100),
+  transferHistory: compactedTransferHistory,
   transferOffers: [...pendingOffers, ...resolvedOffers],
   minigameScores: boundedMinigameScores,
 };
@@ -1148,13 +1417,17 @@ export function migrateLeagueState(league: LeagueState): LeagueState {
     typeof league.stateVersion === 'number' &&
     Number.isFinite(league.stateVersion) &&
     league.stateVersion >= 1;
+  const hasGameMode = league.gameMode === 'classic' || league.gameMode === 'arcade';
+  const hasReadyIds = Array.isArray(league.arcadeReadyClubIds);
 
-  if (!changed && hasHistory && hasInitialBudget && hasStateVersion) {
+  if (!changed && hasHistory && hasInitialBudget && hasStateVersion && hasGameMode && hasReadyIds) {
     return league;
   }
 
   return {
     ...league,
+    gameMode: league.gameMode === 'arcade' ? 'arcade' : 'classic',
+    arcadeReadyClubIds: hasReadyIds ? league.arcadeReadyClubIds : [],
     initialBudget: hasInitialBudget ? league.initialBudget : DEFAULT_INITIAL_BUDGET,
     stateVersion: hasStateVersion ? Math.floor(league.stateVersion) : 1,
     players: changed ? migratedPlayers : league.players,

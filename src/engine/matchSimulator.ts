@@ -8,24 +8,40 @@ import type {
   MatchTeamStats,
   Mentality,
   Player,
+  PlayerStats,
   Position,
 } from '../types/game';
 import {
+  applyMatchPerformanceDeltaToPlayer,
   calculateAttendanceAndGateReceipts,
   calculateFanHappinessDelta,
   calculateProratedSalaryExpense,
   calculateProratedSponsorIncome,
   FORMATIONS,
   getEffectiveOvr,
+  getMatchPerformanceStatChange,
   getPositionCompatibility,
   getPositionLine,
+  getStatPriorityForPosition,
   getTierFromOvr,
+  recordPlayerProgression,
   type PositionCompatibility,
 } from './calculations';
 import { createSeededRng } from './generators';
 
 export const REAL_MATCH_DURATION_MS = 6 * 60 * 1000; // 6 real minutes (360s) = 94 match minutes (~3.83s/match min)
+export const ARCADE_MATCH_DURATION_MS = 60 * 1000; // 1 real minute (60s) = 94 match minutes (~0.64s/match min)
 export const TOTAL_MATCH_MINUTES = 94;
+
+export interface MatchPerformanceChange {
+  playerId: string;
+  clubId: string;
+  playerName: string;
+  statKey: keyof PlayerStats;
+  delta: number;
+  ovrBefore: number;
+  ovrAfter: number;
+}
 
 export interface StartingXISlot {
   slotIndex: number;
@@ -702,31 +718,40 @@ export function simulateDeterministicMatch(
 export function getSynchronizedMatchMinute(
   startMs: number,
   nowMs: number,
-  speedMultiplier = 1
+  speedMultiplier = 1,
+  durationMs = REAL_MATCH_DURATION_MS
 ): number {
+  const safeDuration = Math.max(1000, durationMs);
   const elapsedMs = Math.max(0, (nowMs - startMs) * speedMultiplier);
-  const ratio = Math.min(1, elapsedMs / REAL_MATCH_DURATION_MS);
+  const ratio = Math.min(1, elapsedMs / safeDuration);
   return Math.floor(ratio * TOTAL_MATCH_MINUTES);
 }
 
 /**
  * Settles a finished match: gate receipts (home), prorated sponsors, prorated salaries,
- * fan happiness, standings, and stamina drain/recovery.
+ * fan happiness, standings, stamina drain/recovery, and (in Arcade Mode) performance-based stat evolution.
  */
 export function applyMatchSettlement(
   match: MatchRecord,
   clubs: Club[],
   players: Player[],
-  totalRounds: number
+  totalRounds: number,
+  options?: { applyPerformanceStats?: boolean }
 ): {
   updatedMatch: MatchRecord;
   updatedClubs: Club[];
   updatedPlayers: Player[];
+  performanceChanges: MatchPerformanceChange[];
 } {
   const home = clubs.find((c) => c.id === match.homeClubId);
   const away = clubs.find((c) => c.id === match.awayClubId);
   if (!home || !away) {
-    return { updatedMatch: { ...match, status: 'finished' }, updatedClubs: clubs, updatedPlayers: players };
+    return {
+      updatedMatch: { ...match, status: 'finished' },
+      updatedClubs: clubs,
+      updatedPlayers: players,
+      performanceChanges: [],
+    };
   }
 
   const homeOutcome: 'win' | 'draw' | 'loss' =
@@ -796,20 +821,78 @@ export function applyMatchSettlement(
     return c;
   });
 
-  // Stamina drain for starters (-14), recovery for bench (+18)
-  const starterIds = new Set([...home.tactics.starterIds, ...away.tactics.starterIds]);
-  const involvedClubIds = new Set([home.id, away.id]);
-  const updatedPlayers = players.map((p) => {
-    if (!p.ownerClubId || !involvedClubIds.has(p.ownerClubId)) return p;
-    const delta = starterIds.has(p.id) ? -14 : 18;
-    return {
-      ...p,
-      stamina: Math.max(25, Math.min(100, p.stamina + delta)),
-    };
-  });
-
   const analytics =
     match.analytics ?? computeMatchAnalytics(match, home, away, homePlayers, awayPlayers);
+
+  // Build performance-based stat deltas for Arcade Mode (replaces daily minigame training)
+  const perfDeltaByPlayerId = new Map<
+    string,
+    { statKey: keyof PlayerStats; delta: number; rating: number }
+  >();
+  if (options?.applyPerformanceStats) {
+    for (const r of analytics.playerRatings) {
+      const change = getMatchPerformanceStatChange(
+        r.rating,
+        r.position,
+        r.playerId === analytics.mvpPlayerId
+      );
+      if (change) {
+        perfDeltaByPlayerId.set(r.playerId, { ...change, rating: r.rating });
+      }
+    }
+  }
+
+  // Stamina drain for starters (-14), recovery for bench (+18), plus optional Arcade performance stats
+  const starterIds = new Set([...home.tactics.starterIds, ...away.tactics.starterIds]);
+  const involvedClubIds = new Set([home.id, away.id]);
+  const performanceChanges: MatchPerformanceChange[] = [];
+
+  const updatedPlayers = players.map((p) => {
+    if (!p.ownerClubId || !involvedClubIds.has(p.ownerClubId)) return p;
+    const staminaDelta = starterIds.has(p.id) ? -14 : 18;
+    let nextPlayer: Player = {
+      ...p,
+      stamina: Math.max(25, Math.min(100, p.stamina + staminaDelta)),
+    };
+
+    const perfChange = perfDeltaByPlayerId.get(p.id);
+    if (perfChange) {
+      const ovrBefore = nextPlayer.ovr;
+      const evolvedRaw = applyMatchPerformanceDeltaToPlayer(
+        nextPlayer,
+        perfChange.statKey,
+        perfChange.delta
+      );
+      const evolved = recordPlayerProgression(nextPlayer, evolvedRaw, {
+        season: match.season,
+        round: match.round,
+        source: 'match',
+        statKey: perfChange.statKey,
+        matchRating: perfChange.rating,
+      });
+      const statKeys: (keyof PlayerStats)[] = [
+        perfChange.statKey,
+        ...getStatPriorityForPosition(nextPlayer.position).filter((k) => k !== perfChange.statKey),
+      ];
+      for (const statKey of statKeys) {
+        const appliedDelta = evolved.stats[statKey] - nextPlayer.stats[statKey];
+        if (appliedDelta !== 0) {
+          performanceChanges.push({
+            playerId: p.id,
+            clubId: p.ownerClubId,
+            playerName: p.name,
+            statKey,
+            delta: appliedDelta,
+            ovrBefore,
+            ovrAfter: evolved.ovr,
+          });
+        }
+      }
+      nextPlayer = evolved;
+    }
+
+    return nextPlayer;
+  });
 
   return {
     updatedMatch: {
@@ -820,5 +903,6 @@ export function applyMatchSettlement(
     },
     updatedClubs,
     updatedPlayers,
+    performanceChanges,
   };
 }

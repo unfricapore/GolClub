@@ -4,6 +4,10 @@ import type {
   MatchEvent,
   MatchRecord,
   Player,
+  PlayerProgression,
+  PlayerProgressionEvent,
+  PlayerProgressionSource,
+  PlayerStats,
   Position,
 } from '../types/game';
 import {
@@ -55,6 +59,88 @@ type CompactPlayerTupleV3 =
       number | null, // 13: cpuOfferAmount
     ];
 
+// Compact progression tuple for v4 players (only persisted when player has progression history)
+// Event: [season, round, srcStatCode (srcIdx*5 + statIdx), delta, ovrAfter, ovrDelta (0 if unchanged), ratingTenths?]
+type CompactProgEventTuple =
+  | [number, number, number, number, number] // ovrBefore === ovrAfter, no matchRating
+  | [number, number, number, number, number, number] // with ovrBefore (or ratingTenths via ovrDelta)
+  | [number, number, number, number, number, number, number]; // with ovrDelta AND ratingTenths
+
+type CompactProgressionTuple = [
+  number, // baseOvr
+  [number, number, number, number, number], // [atk, def, gk, pas, dri] cumulative deltas
+  CompactProgEventTuple[],
+];
+
+const PROG_SOURCES: PlayerProgressionSource[] = ['match', 'training', 'age'];
+const PROG_STAT_KEYS: (keyof PlayerStats)[] = ['atk', 'def', 'gk', 'pas', 'dri'];
+
+function encodeProgression(prog: PlayerProgression): CompactProgressionTuple {
+  const deltas: [number, number, number, number, number] = [
+    prog.statDeltas.atk,
+    prog.statDeltas.def,
+    prog.statDeltas.gk,
+    prog.statDeltas.pas,
+    prog.statDeltas.dri,
+  ];
+  const events: CompactProgEventTuple[] = prog.events.map((ev) => {
+    const srcIdx = Math.max(0, PROG_SOURCES.indexOf(ev.source));
+    const statIdx = Math.max(0, PROG_STAT_KEYS.indexOf(ev.statKey));
+    const code = srcIdx * 5 + statIdx;
+    const ovrDelta = ev.ovrAfter - ev.ovrBefore;
+    if (typeof ev.matchRating === 'number') {
+      return [
+        ev.season,
+        ev.round,
+        code,
+        ev.delta,
+        ev.ovrAfter,
+        ovrDelta,
+        Math.round(ev.matchRating * 10),
+      ];
+    }
+    if (ovrDelta !== 0) {
+      return [ev.season, ev.round, code, ev.delta, ev.ovrAfter, ovrDelta];
+    }
+    return [ev.season, ev.round, code, ev.delta, ev.ovrAfter];
+  });
+  return [prog.baseOvr, deltas, events];
+}
+
+function decodeProgression(raw: CompactProgressionTuple): PlayerProgression {
+  const [baseOvr, deltas, rawEvents] = raw;
+  const events: PlayerProgressionEvent[] = Array.isArray(rawEvents)
+    ? rawEvents.map((t) => {
+        const code = t[2] ?? 0;
+        const srcIdx = Math.floor(code / 5);
+        const statIdx = code % 5;
+        const ovrAfter = t[4];
+        const ovrDelta = t.length > 5 && typeof t[5] === 'number' ? t[5] : 0;
+        return {
+          season: t[0],
+          round: t[1],
+          source: PROG_SOURCES[srcIdx] ?? 'match',
+          statKey: PROG_STAT_KEYS[statIdx] ?? 'atk',
+          delta: t[3],
+          ovrBefore: ovrAfter - ovrDelta,
+          ovrAfter,
+          ...(t.length > 6 && typeof t[6] === 'number' ? { matchRating: t[6] / 10 } : {}),
+        };
+      })
+    : [];
+  return {
+    baseOvr,
+    statDeltas: {
+      atk: deltas?.[0] ?? 0,
+      def: deltas?.[1] ?? 0,
+      gk: deltas?.[2] ?? 0,
+      pas: deltas?.[3] ?? 0,
+      dri: deltas?.[4] ?? 0,
+    },
+    events,
+  };
+}
+
 // Compact v4 tuple: persists nationality & age alongside stats to minimize Firestore Enterprise Write Units (1 unit / KiB)
 type CompactPlayerTupleV4 =
   | [
@@ -90,6 +176,25 @@ type CompactPlayerTupleV4 =
       number, // 13: age
       0 | 1, // 14: isForSale
       number | null, // 15: cpuOfferAmount
+    ]
+  | [
+      string,
+      string,
+      string,
+      Position,
+      string,
+      number,
+      number,
+      number,
+      number,
+      number,
+      number,
+      number,
+      CountryCode, // 12: nationality
+      number, // 13: age
+      0 | 1, // 14: isForSale
+      number | null, // 15: cpuOfferAmount
+      CompactProgressionTuple, // 16: optional player progression history
     ];
 
 type CompactGoalTuple =
@@ -123,7 +228,22 @@ interface CompactLeagueWireV4 extends Omit<LeagueState, 'players' | 'matches'> {
 }
 
 function encodePlayerV4(p: Player): CompactPlayerTupleV4 {
-  const base: CompactPlayerTupleV4 = [
+  const base: [
+    string,
+    string,
+    string,
+    Position,
+    string,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    CountryCode,
+    number,
+  ] = [
     p.id,
     p.ownerClubId ?? '',
     p.name,
@@ -139,6 +259,23 @@ function encodePlayerV4(p: Player): CompactPlayerTupleV4 {
     p.nationality,
     p.age,
   ];
+  const hasProgression = Boolean(
+    p.progression &&
+      (p.progression.events.length > 0 ||
+        p.progression.statDeltas.atk !== 0 ||
+        p.progression.statDeltas.def !== 0 ||
+        p.progression.statDeltas.gk !== 0 ||
+        p.progression.statDeltas.pas !== 0 ||
+        p.progression.statDeltas.dri !== 0)
+  );
+  if (hasProgression && p.progression) {
+    return [
+      ...base,
+      p.isForSale ? 1 : 0,
+      p.cpuOfferAmount ?? null,
+      encodeProgression(p.progression),
+    ];
+  }
   if (p.isForSale || p.cpuOfferAmount !== null) {
     return [...base, p.isForSale ? 1 : 0, p.cpuOfferAmount ?? null];
   }
@@ -147,6 +284,7 @@ function encodePlayerV4(p: Player): CompactPlayerTupleV4 {
 
 function decodePlayerV4(t: CompactPlayerTupleV4): Player {
   const ovr = t[10];
+  const rawProg = t.length > 16 ? t[16] : undefined;
   return {
     id: t[0],
     ownerClubId: t[1] || null,
@@ -169,6 +307,7 @@ function decodePlayerV4(t: CompactPlayerTupleV4): Player {
     age: t[13],
     isForSale: t.length > 14 ? t[14] === 1 : false,
     cpuOfferAmount: t.length > 15 && typeof t[15] === 'number' ? t[15] : null,
+    ...(rawProg ? { progression: decodeProgression(rawProg) } : {}),
   };
 }
 
@@ -414,7 +553,9 @@ export function resolveOptimisticVersionUpdate(
   expectedVersion: number,
   conflictMode: MutationConflictMode,
   updater: (current: LeagueState) => LeagueState
-): { conflict: true; serverLeague: LeagueState } | { conflict: false; nextLeague: LeagueState } {
+):
+  | { conflict: true; serverLeague: LeagueState }
+  | { conflict: false; nextLeague: LeagueState; noOp?: boolean } {
   const serverVersion =
     typeof serverLeague.stateVersion === 'number' && serverLeague.stateVersion >= 1
       ? Math.floor(serverLeague.stateVersion)
@@ -427,7 +568,16 @@ export function resolveOptimisticVersionUpdate(
     };
   }
 
-  const updated = updater({ ...serverLeague, stateVersion: serverVersion });
+  const baseLeague: LeagueState = { ...serverLeague, stateVersion: serverVersion };
+  const updated = updater(baseLeague);
+  if (updated === baseLeague) {
+    return {
+      conflict: false,
+      noOp: true,
+      nextLeague: baseLeague,
+    };
+  }
+
   const compacted = compactLeagueForStorage(updated);
   return {
     conflict: false,
