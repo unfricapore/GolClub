@@ -22,11 +22,14 @@ import {
   CREST_SHAPES,
   DEFAULT_CLUB_CREST_CONFIG,
   DEFAULT_INITIAL_BUDGET,
+  filterMarketPlayers,
   formatExactMoney,
   formatMoneyInputValue,
   generateCpuOffer,
   generatePlayerAge,
   getClubAvailableBidBudget,
+  getClubCommittedDirectOffers,
+  getClubCommittedFunds,
   getEffectiveOvr,
   getEffectiveTeamOvr,
   getMatchPerformanceStatChange,
@@ -34,6 +37,7 @@ import {
   getPlayerAgeStage,
   getPositionCompatibility,
   getPositionLine,
+  getTrainingRoundKey,
   isValidCrestPattern,
   isValidCrestShape,
   isValidPosition,
@@ -67,6 +71,7 @@ import {
 import {
   advanceArcadePhase,
   approvePendingMember,
+  cancelDirectTransferOffer,
   completeCurrentRound,
   countHumanManagers,
   createNewLeagueLobby,
@@ -78,6 +83,8 @@ import {
   requestJoinLeague,
   resolveDailyMarketAndRotate,
   resolveDailyTrainingCutoff,
+  resolveManualMarketAndRotate,
+  resolveRoundTraining,
   respondCpuOffer,
   sendDirectTransferOffer,
   setLeagueGameMode,
@@ -431,26 +438,26 @@ test('Accumulated bid locking, Bot AI market bidding, transferHistory logging, o
   const myClub = league.clubs[0];
   assert.equal(myClub.budget, 2_500_000);
 
-  // Max 3 training attempts per day
+  // Max 3 training attempts per round
   league = recordMinigameAttempt(league, myClub.id, 'ataque', 120);
   league = recordMinigameAttempt(league, myClub.id, 'ataque', 350);
   league = recordMinigameAttempt(league, myClub.id, 'ataque', 210);
   league = recordMinigameAttempt(league, myClub.id, 'ataque', 999);
+  const round1Key = getTrainingRoundKey(league.currentSeason, league.currentRound);
   const atkScore = league.minigameScores.find(
-    (s) => s.clubId === myClub.id && s.type === 'ataque' && s.date === league.activeDate
+    (s) => s.clubId === myClub.id && s.type === 'ataque' && s.date === round1Key
   )!;
   assert.equal(atkScore.attemptsUsed, 3);
   assert.equal(atkScore.bestScore, 350);
 
-  // Snapshot bot stats before training cutoff -> organic Bot training should improve Bots
+  // Snapshot bot stats before training resolution -> organic Bot training should improve Bots
   const botClubs = league.clubs.filter((c) => c.isBot);
   const botStatSumBefore = league.players
     .filter((p) => botClubs.some((b) => b.id === p.ownerClubId))
     .reduce((acc, p) => acc + p.stats.atk + p.stats.def + p.stats.gk + p.stats.pas + p.stats.dri, 0);
 
-  const prevDate = league.activeDate;
   league = resolveDailyTrainingCutoff(league);
-  assert.notEqual(league.activeDate, prevDate);
+  assert.equal(league.lastSettledTrainingKey, round1Key);
 
   const botStatSumAfter = league.players
     .filter((p) => botClubs.some((b) => b.id === p.ownerClubId))
@@ -495,9 +502,15 @@ test('Accumulated bid locking, Bot AI market bidding, transferHistory logging, o
     assert.ok(bot.budget >= 0, `Bot ${bot.clubName} went negative (${bot.budget})`);
   }
 
-  // Sell a player to CPU -> logged in transferHistory as cpu_sale
+  // Sell a player to CPU (deferred to next market close) -> logged in transferHistory as cpu_sale
   const sellable = league.players.find((p) => p.ownerClubId === myClub.id)!;
   league = togglePlayerForSale(league, myClub.id, sellable.id);
+  assert.equal(
+    league.players.find((p) => p.id === sellable.id)!.cpuOfferAmount,
+    null,
+    'Marking a player for sale must NOT generate an instant CPU offer'
+  );
+  league = resolveDailyMarketAndRotate(league);
   const listed = league.players.find((p) => p.id === sellable.id)!;
   assert.ok(listed.cpuOfferAmount && listed.cpuOfferAmount > 0);
   const budgetBeforeSale = league.clubs.find((c) => c.id === myClub.id)!.budget;
@@ -511,13 +524,20 @@ test('Accumulated bid locking, Bot AI market bidding, transferHistory logging, o
     'CPU sale must be logged in transferHistory'
   );
 
-  // Direct transfer to a rival bot -> logged in transferHistory as direct_transfer
+  // Direct transfer to a rival bot (pending until next market close) -> logged in transferHistory as direct_transfer
   const rivalBot = league.clubs.find((c) => c.isBot)!;
   const rivalPlayer = league.players
     .filter((p) => p.ownerClubId === rivalBot.id)
     .sort((a, b) => a.marketValue - b.marketValue)[0];
-  const offerAmt = Math.round((rivalPlayer.marketValue * 1.2) / 10_000) * 10_000;
+  const offerAmt = Math.round((rivalPlayer.marketValue * 1.25) / 10_000) * 10_000;
   league = sendDirectTransferOffer(league, myClub.id, rivalBot.id, rivalPlayer.id, offerAmt);
+  assert.ok(
+    league.transferOffers.some(
+      (o) => o.fromClubId === myClub.id && o.playerId === rivalPlayer.id && o.status === 'pending'
+    ),
+    'Direct offer to AI Bot must remain pending until market close'
+  );
+  league = resolveDailyMarketAndRotate(league);
   assert.ok(
     league.transferHistory.some(
       (t) =>
@@ -526,7 +546,7 @@ test('Accumulated bid locking, Bot AI market bidding, transferHistory logging, o
         t.toClubId === myClub.id &&
         t.playerId === rivalPlayer.id
     ),
-    'Direct transfer must be logged in transferHistory'
+    'Direct transfer to AI Bot must resolve on market close and be logged in transferHistory'
   );
 
   // Upgrade stadium (ensure club has budget or check upgrade)
@@ -1794,4 +1814,347 @@ test('ClubCrest SVG engine renders all 8 reference presets at 20/48/96px, 20 sha
   );
   assert.ok(singleRibbon.includes('CNT'));
   assert.ok(!singleRibbon.includes('M 8 42 Q 50 30 92 42'));
+});
+
+test('Market 1:1 round sync (Classic 1 & 2/day), deferred CPU sales anti-exploit, deferred Bot direct offers & committed budget, and specific position + budget filters', () => {
+  // 1. Classic Mode (both 1 and 2 matches/day): settling a round automatically closes & rotates the market in the same cycle
+  for (const matchesPerDay of [1, 2] as const) {
+    let lg = createNewLeagueLobby({
+      leagueName: `Liga Clásica ${matchesPerDay}/día`,
+      gameMode: 'classic',
+      maxTeams: 10,
+      matchesPerDay,
+      marketSize: 16,
+      adminId: 'u_admin',
+      managerName: 'Rubén',
+      clubName: 'Barrio FC',
+      primaryColor: '#15803D',
+      secondaryColor: '#FDE047',
+    });
+    lg = startLeagueSeason(lg);
+    const myClub = lg.clubs.find((c) => c.userId === 'u_admin')!;
+    const freeAgentBefore = lg.players
+      .filter((p) => p.ownerClubId === null)
+      .sort((a, b) => a.marketValue - b.marketValue)[0];
+    const freeIdsBefore = new Set(lg.players.filter((p) => p.ownerClubId === null).map((p) => p.id));
+
+    // Place a winning blind bid before Round 1 settles
+    lg = placeBlindMarketBid(lg, myClub.id, freeAgentBefore.id, freeAgentBefore.marketValue + 50_000);
+    assert.equal(lg.marketBids.length, 1);
+
+    // Settling Round 1 must resolve the blind bid & rotate free agents atomically
+    lg = startCurrentRoundMatches(lg);
+    lg = completeCurrentRound(lg);
+    assert.equal(lg.currentRound, 2);
+    assert.equal(lg.marketBids.length, 0, 'Market bids must be cleared on round settlement');
+    const signed = lg.players.find((p) => p.id === freeAgentBefore.id);
+    assert.ok(signed && signed.ownerClubId !== null, 'Bid player must be resolved on round settlement');
+    const freeIdsAfter = lg.players.filter((p) => p.ownerClubId === null).map((p) => p.id);
+    assert.equal(freeIdsAfter.length, 16);
+    assert.ok(
+      freeIdsAfter.every((id) => !freeIdsBefore.has(id)),
+      'Market free agents must rotate cleanly on round settlement'
+    );
+  }
+
+  // 2. Deferred CPU sales & anti-exploit on reject
+  let lg = createDemoLeagueState('u_mkt_ux', 'Rubén', 'mkt_deferred_seed');
+  const myClub = lg.clubs.find((c) => c.userId === 'u_mkt_ux')!;
+  const myPlayer = lg.players.find((p) => p.ownerClubId === myClub.id)!;
+
+  lg = togglePlayerForSale(lg, myClub.id, myPlayer.id);
+  const afterList = lg.players.find((p) => p.id === myPlayer.id)!;
+  assert.equal(afterList.isForSale, true);
+  assert.equal(afterList.cpuOfferAmount, null, 'Must NOT generate instant CPU offer on toggleForSale');
+
+  // Market close generates CPU offer
+  lg = resolveDailyMarketAndRotate(lg);
+  const afterClose = lg.players.find((p) => p.id === myPlayer.id)!;
+  assert.ok(afterClose.cpuOfferAmount && afterClose.cpuOfferAmount > 0);
+
+  // Rejecting CPU offer clears it without regenerating immediately (anti-exploit)
+  lg = respondCpuOffer(lg, myClub.id, myPlayer.id, false);
+  const afterReject = lg.players.find((p) => p.id === myPlayer.id)!;
+  assert.equal(afterReject.isForSale, true);
+  assert.equal(afterReject.cpuOfferAmount, null, 'Rejecting CPU offer must NOT generate a new instant offer');
+
+  // Next market close generates a fresh CPU offer again
+  lg = resolveDailyMarketAndRotate(lg);
+  const afterSecondClose = lg.players.find((p) => p.id === myPlayer.id)!;
+  assert.ok(afterSecondClose.cpuOfferAmount && afterSecondClose.cpuOfferAmount > 0);
+
+  // 3. Deferred Bot direct offers: pending -> update delta -> cancel -> re-offer -> resolve on market close
+  const botClub = lg.clubs.find((c) => c.isBot)!;
+  const botPlayers = lg.players
+    .filter((p) => p.ownerClubId === botClub.id)
+    .sort((a, b) => a.marketValue - b.marketValue);
+  const targetA = botPlayers[0];
+  const targetB = botPlayers[1];
+
+  // Ensure buyer has plenty of budget for clean math
+  lg = {
+    ...lg,
+    clubs: lg.clubs.map((c) => (c.id === myClub.id ? { ...c, budget: 3_000_000 } : c)),
+  };
+  const buyerBefore = lg.clubs.find((c) => c.id === myClub.id)!;
+
+  // Lowball offer to Bot stays pending (NOT instantly rejected!)
+  lg = sendDirectTransferOffer(lg, myClub.id, botClub.id, targetA.id, 100_000);
+  const offerA = lg.transferOffers.find(
+    (o) => o.fromClubId === myClub.id && o.playerId === targetA.id && o.status === 'pending'
+  )!;
+  assert.ok(offerA, 'Offer to AI Bot must stay pending until market close');
+  assert.equal(getClubCommittedDirectOffers(lg.transferOffers, myClub.id), 100_000);
+  assert.equal(
+    getClubAvailableBidBudget(buyerBefore, lg.marketBids, undefined, lg.transferOffers),
+    2_900_000
+  );
+
+  // Updating the same offer recalculates ONLY the difference (zero double-locking)
+  lg = sendDirectTransferOffer(lg, myClub.id, botClub.id, targetA.id, 2_800_000);
+  const pendingForA = lg.transferOffers.filter(
+    (o) => o.fromClubId === myClub.id && o.playerId === targetA.id && o.status === 'pending'
+  );
+  assert.equal(pendingForA.length, 1, 'Must keep strictly 1 active pending offer per player');
+  assert.equal(pendingForA[0].amount, 2_800_000);
+  assert.equal(getClubCommittedFunds(lg.marketBids, lg.transferOffers, myClub.id), 2_800_000);
+
+  // Cancelling releases funds immediately
+  lg = cancelDirectTransferOffer(lg, pendingForA[0].id, myClub.id);
+  assert.equal(getClubCommittedDirectOffers(lg.transferOffers, myClub.id), 0);
+  assert.equal(
+    getClubAvailableBidBudget(buyerBefore, lg.marketBids, undefined, lg.transferOffers),
+    3_000_000
+  );
+
+  // Send 1 lowball offer (targetA) and 1 strong offer (targetB) -> resolve on market close
+  const strongAmt = Math.round((targetB.marketValue * 1.3) / 10_000) * 10_000;
+  lg = sendDirectTransferOffer(lg, myClub.id, botClub.id, targetA.id, 10_000);
+  lg = sendDirectTransferOffer(lg, myClub.id, botClub.id, targetB.id, strongAmt);
+  lg = resolveDailyMarketAndRotate(lg);
+
+  const resolvedA = lg.transferOffers.find((o) => o.playerId === targetA.id && o.fromClubId === myClub.id)!;
+  const resolvedB = lg.transferOffers.find((o) => o.playerId === targetB.id && o.fromClubId === myClub.id)!;
+  assert.equal(resolvedA.status, 'rejected', 'Lowball offer to Bot must be rejected at market close');
+  assert.equal(resolvedB.status, 'accepted', 'Fair strong offer to Bot must be accepted at market close');
+  assert.equal(lg.players.find((p) => p.id === targetB.id)?.ownerClubId, myClub.id);
+
+  // 4. Combined market filtering by specific position + available budget + min/max range + club-listed players
+  const freeAgents = lg.players.filter((p) => p.ownerClubId === null);
+  const samplePos = freeAgents[0].position;
+  const affordableOnly = filterMarketPlayers(lg.players, {
+    line: 'ALL',
+    position: samplePos,
+    tier: 'ALL',
+    withinBudgetOnly: true,
+    availableBudget: 2_500_000,
+    minPrice: 200_000,
+    maxPrice: 2_000_000,
+  });
+  for (const p of affordableOnly) {
+    assert.equal(p.ownerClubId, null);
+    assert.equal(p.position, samplePos);
+    assert.ok(p.marketValue < 2_500_000);
+    assert.ok(p.marketValue >= 200_000 && p.marketValue <= 2_000_000);
+  }
+
+  // Club-listed players appear alongside free agents when includeClubListed is enabled
+  const listedInMarket = filterMarketPlayers(lg.players, {
+    line: 'ALL',
+    position: 'ALL',
+    tier: 'ALL',
+    withinBudgetOnly: false,
+    availableBudget: 10_000_000,
+    minPrice: null,
+    maxPrice: null,
+    includeClubListed: true,
+    source: 'all',
+  });
+  assert.ok(
+    listedInMarket.some((p) => p.id === myPlayer.id && p.ownerClubId === myClub.id),
+    'Club player marked isForSale must appear in Mercado Diario alongside free agents'
+  );
+  const onlyClubListed = filterMarketPlayers(lg.players, {
+    line: 'ALL',
+    position: 'ALL',
+    tier: 'ALL',
+    withinBudgetOnly: false,
+    availableBudget: 10_000_000,
+    minPrice: null,
+    maxPrice: null,
+    includeClubListed: true,
+    source: 'listed',
+  });
+  assert.ok(onlyClubListed.length >= 1);
+  assert.ok(onlyClubListed.every((p) => p.ownerClubId !== null && p.isForSale));
+});
+
+test('Round-synced 1:1 training (Classic 1 & 2/day + Arcade), idempotency, practice mode / manual market guard, and legacy ISO migration', () => {
+  // 1. Classic Mode (both 1 and 2 matches/day): settling a round resolves Match + Market + Training atomically & resets attempts to 0/3
+  for (const matchesPerDay of [1, 2] as const) {
+    let lg = createNewLeagueLobby({
+      leagueName: `Entreno J1 ${matchesPerDay}/d`,
+      gameMode: 'classic',
+      maxTeams: 10,
+      matchesPerDay,
+      marketSize: 16,
+      adminId: 'u_solo',
+      managerName: 'Rubén',
+      clubName: 'FC Único',
+      primaryColor: '#15803D',
+      secondaryColor: '#FFFFFF',
+    });
+
+    // In lobby (preseason): Practice mode — minigames don't record competitive scores or apply penalties
+    const myLobbyClub = lg.clubs[0];
+    const playersBeforeLobby = JSON.stringify(lg.players);
+    lg = recordMinigameAttempt(lg, myLobbyClub.id, 'ataque', 500);
+    assert.equal(lg.minigameScores.length, 0, 'Lobby practice must not record competitive minigameScores');
+    lg = resolveRoundTraining(lg);
+    assert.equal(JSON.stringify(lg.players), playersBeforeLobby, 'Lobby must never apply training stats or penalties');
+
+    // Manual market rotation IS allowed in lobby
+    const lobbyMarketBefore = new Set(lg.players.filter((p) => p.ownerClubId === null).map((p) => p.id));
+    lg = resolveManualMarketAndRotate(lg);
+    const lobbyMarketAfter = lg.players.filter((p) => p.ownerClubId === null).map((p) => p.id);
+    if (lobbyMarketBefore.size > 0) {
+      assert.ok(lobbyMarketAfter.some((id) => !lobbyMarketBefore.has(id)));
+    }
+
+    // Start season -> active
+    lg = startLeagueSeason(lg);
+    const myClub = lg.clubs.find((c) => c.userId === 'u_solo')!;
+    const r1Key = getTrainingRoundKey(lg.currentSeason, lg.currentRound);
+    assert.equal(r1Key, 'T1-J1');
+
+    // Manual market rotation MUST be blocked during active season
+    const activeMarketBefore = lg.players.filter((p) => p.ownerClubId === null).map((p) => p.id);
+    const manualBlocked = resolveManualMarketAndRotate(lg);
+    assert.deepEqual(
+      manualBlocked.players.filter((p) => p.ownerClubId === null).map((p) => p.id),
+      activeMarketBefore,
+      'Manual market close must be a strict no-op while league.status === active'
+    );
+
+    // Single-human safeguard: play 'ataque' (>0 => +3/+1), skip 'porteria' (0 => -1)
+    const strikerBefore = lg.players.find((p) => p.ownerClubId === myClub.id && p.position === 'DC')!;
+    const gkBefore = lg.players.find((p) => p.ownerClubId === myClub.id && p.position === 'POR')!;
+    const strikerAtkBefore = strikerBefore.stats.atk;
+    const gkStatBefore = gkBefore.stats.gk;
+
+    lg = recordMinigameAttempt(lg, myClub.id, 'ataque', 410);
+    lg = recordMinigameAttempt(lg, myClub.id, 'ataque', 520);
+    const r1Entry = lg.minigameScores.find(
+      (s) => s.clubId === myClub.id && s.date === r1Key && s.type === 'ataque'
+    )!;
+    assert.equal(r1Entry.attemptsUsed, 2);
+    assert.equal(r1Entry.bestScore, 520);
+
+    // Place a blind bid too to prove Match + Market + Training settle in ONE atomic call
+    const freeTarget = lg.players
+      .filter((p) => p.ownerClubId === null && p.marketValue + 50_000 <= myClub.budget)
+      .sort((a, b) => a.marketValue - b.marketValue)[0];
+    lg = placeBlindMarketBid(lg, myClub.id, freeTarget.id, freeTarget.marketValue + 50_000);
+
+    lg = startCurrentRoundMatches(lg);
+    lg = completeCurrentRound(lg);
+
+    assert.equal(lg.currentRound, 2);
+    assert.equal(lg.lastSettledTrainingKey, 'T1-J1');
+    assert.equal(lg.marketBids.length, 0, 'Market bids resolved atomically with round settlement');
+    assert.ok(
+      lg.feed.some((f) => f.category === 'training' && f.message.includes('Entreno Jornada 1 aplicado')),
+      'League feed must log round training summary'
+    );
+
+    // Single-human safeguard assertions: striker gained +3 ATK, goalkeeper lost -1 GK (skipped porteria)
+    const strikerAfter = lg.players.find((p) => p.id === strikerBefore.id)!;
+    const gkAfter = lg.players.find((p) => p.id === gkBefore.id)!;
+    assert.equal(strikerAfter.stats.atk, Math.min(99, strikerAtkBefore + 3));
+    assert.equal(gkAfter.stats.gk, Math.max(1, gkStatBefore - 1));
+
+    // Next round (T1-J2) starts cleanly at 0/3 attempts
+    const r2Key = getTrainingRoundKey(lg.currentSeason, lg.currentRound);
+    assert.equal(r2Key, 'T1-J2');
+    assert.equal(
+      lg.minigameScores.filter((s) => s.clubId === myClub.id && s.date === r2Key).length,
+      0,
+      'Round 2 must start with fresh 0/3 training attempts'
+    );
+
+    // 2. Strict idempotency: calling resolveRoundTraining again for T1-J1 does NOTHING
+    const playersAfterR1 = JSON.stringify(lg.players);
+    const feedCountAfterR1 = lg.feed.length;
+    const duplicate = resolveRoundTraining(lg, 1, 1);
+    assert.equal(JSON.stringify(duplicate.players), playersAfterR1, 'Idempotent guard must prevent double stat apply');
+    assert.equal(duplicate.feed.length, feedCountAfterR1, 'Idempotent guard must not duplicate feed entries');
+  }
+
+  // 3. Arcade Mode: settling round via Ready-Check marks lastSettledTrainingKey cleanly without spurious -1 penalties
+  let arc = createNewLeagueLobby({
+    leagueName: 'Arcade Sync Test',
+    gameMode: 'arcade',
+    maxTeams: 10,
+    matchesPerDay: 1,
+    marketSize: 16,
+    adminId: 'u_a1',
+    managerName: 'Rubén',
+    clubName: 'Arcade FC',
+    primaryColor: '#15803D',
+    secondaryColor: '#FDE047',
+  });
+  arc = startLeagueSeason(arc);
+  const arcClub = arc.clubs.find((c) => c.userId === 'u_a1')!;
+  arc = toggleArcadeReady(arc, arcClub.id, 'prep', 1, 10_000);
+  assert.equal(getArcadeRoundPhase(arc), 'live');
+  arc = toggleArcadeReady(arc, arcClub.id, 'live', 1, 70_000);
+  assert.equal(arc.currentRound, 2);
+  assert.equal(arc.lastSettledTrainingKey, 'T1-J1');
+  assert.ok(
+    !arc.feed.some((f) => f.message.includes('Penalizados (-1)')),
+    'Arcade Mode with disabled minigames must not apply spurious -1 penalties'
+  );
+
+  // 4. Retrocompatible legacy migration: ISO YYYY-MM-DD minigameScores migrate to T{season}-J{round}
+  const activeForMigration = startLeagueSeason(
+    createNewLeagueLobby({
+      leagueName: 'Liga Migración Entreno',
+      gameMode: 'classic',
+      maxTeams: 10,
+      matchesPerDay: 1,
+      marketSize: 16,
+      adminId: 'u_mig',
+      managerName: 'Rubén',
+      clubName: 'Club Mig',
+      primaryColor: '#15803D',
+      secondaryColor: '#FFFFFF',
+    })
+  );
+  const migClub = activeForMigration.clubs.find((c) => c.userId === 'u_mig')!;
+  const legacyWithIsoScores = {
+    ...activeForMigration,
+    currentSeason: 1,
+    currentRound: 3,
+    activeDate: '2026-12-06',
+    minigameScores: [
+      { clubId: migClub.id, date: '2026-12-05', type: 'regate' as const, bestScore: 150, attemptsUsed: 2 },
+      { clubId: migClub.id, date: '2026-12-06', type: 'ataque' as const, bestScore: 480, attemptsUsed: 2 },
+      { clubId: migClub.id, date: '2026-12-06', type: 'porteria' as const, bestScore: 310, attemptsUsed: 1 },
+    ],
+  };
+
+  const migrated = migrateLeagueState(legacyWithIsoScores);
+  assert.equal(
+    migrated.minigameScores.some((s) => s.date === '2026-12-06' || s.date === '2026-12-05'),
+    false,
+    'Legacy ISO dates must be migrated/cleaned'
+  );
+  const migratedAtk = migrated.minigameScores.find(
+    (s) => s.clubId === migClub.id && s.date === 'T1-J3' && s.type === 'ataque'
+  );
+  const migratedGk = migrated.minigameScores.find(
+    (s) => s.clubId === migClub.id && s.date === 'T1-J3' && s.type === 'porteria'
+  );
+  assert.ok(migratedAtk && migratedAtk.bestScore === 480 && migratedAtk.attemptsUsed === 2);
+  assert.ok(migratedGk && migratedGk.bestScore === 310 && migratedGk.attemptsUsed === 1);
 });

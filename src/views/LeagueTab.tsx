@@ -36,6 +36,7 @@ interface LeagueTabProps {
   busyAction?: string | null;
   nowMs: number;
   onOpenMatch: (match: MatchRecord, forceStart?: boolean) => void;
+  onInspectClub?: (clubId: string) => void;
 }
 
 type LeagueSubTab = 'standings' | 'calendar' | 'scorers' | 'honours';
@@ -58,6 +59,7 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
   busyAction,
   nowMs,
   onOpenMatch,
+  onInspectClub,
 }) => {
   const isArcade = league.gameMode === 'arcade';
   const [subTab, setSubTab] = useState<LeagueSubTab>('standings');
@@ -265,7 +267,12 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
                         </span>
                       </td>
                       <td className="py-2.5 px-2">
-                        <div className="flex items-center gap-2.5 min-w-0">
+                        <button
+                          type="button"
+                          onClick={() => onInspectClub?.(club.id)}
+                          title={isMine ? 'Ir a tu plantilla' : 'Ver plantilla en Clubes Rivales'}
+                          className="flex items-center gap-2.5 min-w-0 text-left group cursor-pointer"
+                        >
                           <ClubCrest
                             primaryColor={club.primaryColor}
                             secondaryColor={club.secondaryColor}
@@ -276,14 +283,14 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
                             size={26}
                           />
                           <div className="min-w-0">
-                            <div className="text-[var(--text-primary)] truncate max-w-[140px] sm:max-w-none">
+                            <div className="text-[var(--text-primary)] group-hover:text-[var(--accent-bright)] group-hover:underline underline-offset-2 transition-colors truncate max-w-[140px] sm:max-w-none">
                               {club.clubName}
                             </div>
                             <div className="text-[11px] font-normal text-[var(--text-muted)] truncate">
                               {club.isBot ? 'Bot IA' : club.managerName}
                             </div>
                           </div>
-                        </div>
+                        </button>
                       </td>
                       <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums text-[var(--text-secondary)]">
                         {club.standing.played}

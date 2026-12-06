@@ -35,12 +35,14 @@ import {
   calculateProratedSponsorIncome,
   compactLeagueForStorage,
   formatExactMoney,
+  getTrainingRoundKey,
   sortStandings,
 } from './engine/calculations';
 import { createDemoLeagueState } from './engine/generators';
 import {
   advanceArcadePhase,
   approvePendingMember,
+  cancelDirectTransferOffer,
   cancelMarketBid,
   completeCurrentRound,
   createNewLeagueLobby,
@@ -52,8 +54,7 @@ import {
   recordMinigameAttempt,
   rejectOrRemoveMember,
   requestJoinLeague,
-  resolveDailyMarketAndRotate,
-  resolveDailyTrainingCutoff,
+  resolveManualMarketAndRotate,
   respondCpuOffer,
   respondDirectTransferOffer,
   sendDirectTransferOffer,
@@ -137,6 +138,11 @@ export default function App() {
   const [cloudLeaguesLoaded, setCloudLeaguesLoaded] = useState(false);
   const [activeLeagueId, setActiveLeagueId] = useState<string>('');
   const [activeTab, setActiveTab] = useState<TabId>('dashboard');
+  const [marketNavTarget, setMarketNavTarget] = useState<{
+    subTab: 'rivals';
+    rivalClubId: string;
+    nonce: number;
+  } | null>(null);
 
   const [showLeagueModal, setShowLeagueModal] = useState(false);
   const [leagueModalInitialMode, setLeagueModalInitialMode] = useState<LeagueModalMode>('manage');
@@ -982,6 +988,21 @@ export default function App() {
     [mutateActiveLeague]
   );
 
+  const handleInspectClub = useCallback(
+    (clubId: string) => {
+      if (!clubId) return;
+      if (myClub && clubId === myClub.id) {
+        setActiveTab('squad');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+      setMarketNavTarget({ subTab: 'rivals', rivalClubId: clubId, nonce: Date.now() });
+      setActiveTab('market');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    [myClub]
+  );
+
   // Header derived metrics
   const standings = useMemo(
     () => (activeLeague ? sortStandings(activeLeague.clubs) : []),
@@ -1178,12 +1199,17 @@ export default function App() {
     );
   }
 
-  const activeMinigameRecord = activeMinigame
-    ? activeLeague.minigameScores.find(
-        (s) =>
-          s.clubId === myClub.id && s.date === activeLeague.activeDate && s.type === activeMinigame
-      )
-    : undefined;
+  const activeTrainingRoundKey = getTrainingRoundKey(
+    activeLeague.currentSeason,
+    activeLeague.currentRound || 1
+  );
+  const activeMinigameRecord =
+    activeMinigame && activeLeague.status === 'active'
+      ? activeLeague.minigameScores.find(
+          (s) =>
+            s.clubId === myClub.id && s.date === activeTrainingRoundKey && s.type === activeMinigame
+        )
+      : undefined;
 
   const homeClubForModal = activeMatchObj
     ? activeLeague.clubs.find((c) => c.id === activeMatchObj.homeClubId)
@@ -1457,6 +1483,7 @@ export default function App() {
               setLeagueModalInitialMode('edit-club');
               setShowLeagueModal(true);
             }}
+            onInspectClub={handleInspectClub}
           />
         )}
 
@@ -1469,6 +1496,7 @@ export default function App() {
             busyAction={busyAction}
             nowMs={nowMs}
             onOpenMatch={handleOpenMatch}
+            onInspectClub={handleInspectClub}
           />
         )}
 
@@ -1531,18 +1559,7 @@ export default function App() {
           <TrainingTab
             league={activeLeague}
             myClub={myClub}
-            isAdmin={isLeagueAdmin}
-            isDemo={user.isDemo}
-            busyAction={busyAction}
             onLaunchMinigame={(type) => setActiveMinigame(type)}
-            onResolveDailyCutoff={() =>
-              void mutateActiveLeague((lg) => resolveDailyTrainingCutoff(lg), {
-                conflictMode: 'strict_conflict',
-                requireAdmin: true,
-                actionKey: 'resolve_training',
-                actionName: 'resolve_training',
-              })
-            }
           />
         )}
 
@@ -1553,6 +1570,7 @@ export default function App() {
             isAdmin={isLeagueAdmin}
             isDemo={user.isDemo}
             busyAction={busyAction}
+            navTarget={marketNavTarget}
             onPlaceBid={(playerId, amount) =>
               void mutateActiveLeague((lg) => placeBlindMarketBid(lg, myClub.id, playerId, amount), {
                 conflictMode: 'merge_retry',
@@ -1566,7 +1584,7 @@ export default function App() {
               })
             }
             onResolveMarket={async () =>
-              mutateActiveLeague((lg) => resolveDailyMarketAndRotate(lg), {
+              mutateActiveLeague((lg) => resolveManualMarketAndRotate(lg), {
                 conflictMode: 'strict_conflict',
                 requireAdmin: true,
                 actionKey: 'resolve_market',
@@ -1591,12 +1609,19 @@ export default function App() {
                 { conflictMode: 'merge_retry', actionName: 'send_direct_offer' }
               )
             }
+            onCancelDirectOffer={(offerId) =>
+              void mutateActiveLeague((lg) => cancelDirectTransferOffer(lg, offerId, myClub.id), {
+                conflictMode: 'merge_retry',
+                actionName: 'cancel_direct_offer',
+              })
+            }
             onRespondDirectOffer={(offerId, accept) =>
               void mutateActiveLeague((lg) => respondDirectTransferOffer(lg, offerId, accept), {
                 conflictMode: 'merge_retry',
                 actionName: 'respond_direct_offer',
               })
             }
+            onInspectClub={handleInspectClub}
           />
         )}
       </main>
@@ -1734,14 +1759,16 @@ export default function App() {
           type={activeMinigame}
           attemptsUsed={activeMinigameRecord?.attemptsUsed ?? 0}
           bestToday={activeMinigameRecord?.bestScore ?? 0}
+          isPracticeMode={activeLeague.status !== 'active'}
           clubPrimaryColor={myClub.primaryColor}
           clubSecondaryColor={myClub.secondaryColor}
-          onComplete={(score) =>
+          onComplete={(score) => {
+            if (activeLeague.status !== 'active') return;
             void mutateActiveLeague(
               (lg) => recordMinigameAttempt(lg, myClub.id, activeMinigame, score),
               { conflictMode: 'merge_retry', actionName: `minigame_${activeMinigame}` }
-            )
-          }
+            );
+          }}
           onClose={() => setActiveMinigame(null)}
         />
       )}

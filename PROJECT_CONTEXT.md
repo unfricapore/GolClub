@@ -100,10 +100,10 @@ Panel de mando diario del club:
 - **Aviso de pretemporada** (si la liga aún está en lobby o entre temporadas) con el código de invitación, acceso rápido a `Personalizar club` y botón para gestionar la liga.
 - **Tarjeta del próximo partido:** muestra ambos escudos, mánagers, cuenta atrás o estado (`Próximo`, `Ready-Check`, `En juego`, `Finalizado`), acceso directo a `Ajustar alineación` y el botón contextual del Match Center (`Ver Previa`, `Ver Partido en Vivo` o `Ver Resumen`). En Modo Clásico el administrador dispone además de un acceso de pruebas para adelantar la jornada.
 - **Panel de ritmo de liga:**
-  - En **Modo Clásico**, muestra el **Entrenamiento Diario** con las disciplinas completadas hoy (`X/5 jugados`), intentos por minijuego (`0/3`) y balance económico base por jornada.
+  - En **Modo Clásico**, muestra el **Entrenamiento · Jornada X** con las disciplinas completadas en la jornada (`X/5 jugados`), intentos por minijuego (`0/3`) —o **Modo práctica** en pretemporada— y balance económico base por jornada.
   - En **Modo Arcade**, muestra el panel **Modo Arcade · Ready-Check** con el estado de confirmación de cada mánager humano, botón de confirmación (`Estoy Listo` / `Liquidar` / `Cerrar Temporada`), opción de `Forzar` para el administrador y resumen de la progresión por partido.
 - **Clasificación compacta:** muestra el Top 3 y tu club (expandible a toda la tabla) con acceso directo a la vista de Liga.
-- **Muro de la Liga:** cronología social con fichajes (destacando subastas competidas), resultados de jornadas, lideratos diarios de entrenamiento o evolución por rendimiento, ampliaciones de estadio y novedades de la liga.
+- **Muro de la Liga:** cronología social con fichajes (destacando subastas competidas), resultados de jornadas, resúmenes de entrenamiento por jornada o evolución por rendimiento, ampliaciones de estadio y novedades de la liga.
 
 ### Liga
 Centro de competición organizado en 4 subpestañas:
@@ -126,16 +126,17 @@ Gestión táctica y deportiva del vestuario:
 - **Listado completo de jugadores:** ordenable por titularidad, nombre, posición, edad (con etapa de carrera), rango, `OVR`, energía y las 5 estadísticas (`ATQ`, `DEF`, `POR`, `PAS`, `REG`), con bandera de nacionalidad, indicadores interactivos de evolución de carrera (curva, acumulados por stat e historial reciente), valor de mercado, salario anual y acceso rápido para poner o quitar al jugador del mercado (`Poner en venta`). Incluye una guía consultable de los 4 rangos.
 
 ### Entreno *(solo Modo Clásico)*
-Gimnasio competitivo diario basado en habilidad (oculto en **Modo Arcade**, donde los futbolistas evolucionan por su rendimiento en partido):
-- **5 minijuegos arcade:** `Regate`, `Ataque`, `Defensa`, `Pases` y `Portería`, cada uno vinculado a una estadística concreta y a unas líneas principales del campo. Cada disciplina admite **3 intentos diarios** y guarda tu mejor marca del día.
-- **Ranking Diario (solo humanos):** tabla por disciplina que enfrenta exclusivamente a los mánagers humanos de la liga (los Bots IA no participan) y previsualiza el impacto en estadísticas al cierre del día (`Cerrar Día y Aplicar Stats`).
+Gimnasio competitivo sincronizado **1:1 con cada jornada** basado en habilidad (oculto en **Modo Arcade**, donde los futbolistas evolucionan por su rendimiento en partido):
+- **5 minijuegos arcade:** `Regate`, `Ataque`, `Defensa`, `Pases` y `Portería`, cada uno vinculado a una estadística concreta y a unas líneas principales del campo. Cada disciplina admite **3 intentos por jornada** y guarda tu mejor marca de la jornada.
+- **Ranking de la Jornada (solo humanos):** tabla por disciplina que enfrenta exclusivamente a los mánagers humanos de la liga (los Bots IA no participan) y previsualiza el impacto en estadísticas que se aplicará automáticamente al liquidar la jornada (junto con el partido y el mercado, sin cierres manuales).
+- **Modo práctica (Pretemporada / Entre temporadas):** mientras la temporada no está activa, los 5 minijuegos pueden jugarse sin límite para practicar controles sin aplicar mejoras ni penalizaciones.
 
 ### Mercado
-Economía de fichajes estructurada en 4 subpestañas:
-- **Mercado Diario:** catálogo rotatorio de agentes libres con filtros y ordenación, donde los mánagers envían, actualizan o retiran directamente desde cada tarjeta sus **pujas ciegas** (mostrando saldo comprometido y saldo disponible para pujar). En Clásico se resuelve al cierre diario; en Arcade rota automáticamente al completarse el *Ready-Check*.
-- **Ventas y CPU:** gestión de jugadores propios puestos a la venta; cada jugador listado recibe una oferta automática de la CPU (alrededor del valor de mercado) que puede aceptarse o rechazarse.
-- **Clubes Rivales:** consulta de las plantillas del resto de clubes de la liga (incluyendo la evolución de sus jugadores) para enviar **ofertas directas de traspaso**, así como gestionar las ofertas recibidas de otros mánagers.
-- **Historial:** registro cronológico de todos los movimientos de la temporada (`Fichaje de mercado`, `Venta a CPU`, `Traspaso directo`) filtrable por alcance, tipo de operación y club. Cuando 2 o más clubes compitieron en una subasta, despliega el **Detalle de la subasta** con todas las pujas, margen ganador y avisos de ofertas sin fondos.
+Economía de fichajes sincronizada **1:1 con cada jornada** (en temporada activa se cierra y rota únicamente al liquidar cada jornada, tanto con 1 como con 2 partidos/día en Modo Clásico o mediante *Ready-Check* en Modo Arcade; en pretemporada y entre temporadas el administrador conserva el botón manual `Cerrar Pujas y Rotar`), estructurada en 4 subpestañas:
+- **Mercado Diario:** escaparate unificado que muestra los agentes libres de la rotación junto a los futbolistas puestos **`En Venta`** por cualquier club de la liga (identificados con escudo y nombre clicable de su club para enviarles una oferta directa al instante). Incluye filtros combinables por **línea**, **posición exacta** (las 12 posiciones con contador en vivo), **rango**, filtro de procedencia (`Todos` / `Libres` / `En venta` cuando hay jugadores en venta), chip **`Dentro de mi presupuesto`** y **barra deslizante de rango de precio mínimo–máximo**, además de contador de resultados y botón `Limpiar filtros`. Los mánagers envían, actualizan o retiran sus **pujas ciegas** u ofertas directas desde cada tarjeta con saldo comprometido unificado y saldo disponible.
+- **Ventas y Ofertas:** gestión de jugadores propios listados `En Venta` (visibles inmediatamente en el Mercado Diario para el resto de mánagers) junto a las ofertas recibidas de otros mánagers humanos; la oferta de la CPU es **diferida** y llega en el siguiente cierre de mercado (mostrando el estado `En venta · Ofertas en el próximo cierre` y botón `Retirar de la venta`). Al rechazar una oferta de la CPU no se genera otra al instante, evitando re-intentos en el mismo ciclo.
+- **Clubes Rivales:** consulta de plantillas rivales (accesible también haciendo clic en cualquier club rival desde `Clasificación` o `Historial`) para enviar **ofertas directas de traspaso**. Las ofertas a **Bots IA** quedan en `Pendiente` hasta el próximo cierre de mercado; cada fila con oferta activa queda resaltada con su pastilla, importe precargado, botón `Actualizar` y acceso rápido `Quitar`, diferenciando abajo entre ofertas `Pendientes` y `Resueltas`.
+- **Historial:** registro cronológico de todos los movimientos de la temporada (`Fichaje de mercado`, `Venta a CPU`, `Traspaso directo`) filtrable por alcance, tipo de operación y club, con nombres y escudos clicables hacia `Clubes Rivales` (o `Plantilla` si es tu propio club) tanto en `Origen → Destino` como en el **Detalle de la subasta**.
 
 ### Match Center
 Experiencia unificada en 3 fases para vivir cada encuentro en un modal dedicado con sonido activable/silenciable:
@@ -149,7 +150,7 @@ Experiencia unificada en 3 fases para vivir cada encuentro en un modal dedicado 
 
 - **Estructura de liga:** entre **10 y 20 equipos** (número par); temporada a doble vuelta (`(N − 1) × 2` jornadas). Si faltan humanos al iniciar, el sistema completa las plazas con **Bots IA**.
 - **Modos de juego y ritmo de competición:** seleccionables en pretemporada (bloqueados durante una temporada activa):
-  - **Modo Clásico (Diario):** **1 o 2 partidos al día** en horarios locales fijos, partidos en directo de **6 minutos reales** (`90+4'`) y centro de entrenamiento con 5 minijuegos diarios.
+  - **Modo Clásico (Diario):** **1 o 2 partidos al día** en horarios locales fijos, partidos en directo de **6 minutos reales** (`90+4'`) y centro de entrenamiento con 5 minijuegos sincronizados 1:1 con cada jornada.
   - **Modo Arcade (Entre Amigos):** avance bajo **Ready-Check** de los mánagers humanos (sin horarios fijos ni minijuegos): al confirmar todos, rota el mercado y arrancan partidos rápidos de **1 minuto** enfocados en eventos clave; al confirmar tras el partido, se liquida la jornada y se aplican cambios de stats por rendimiento. En la **última jornada**, una vez confirman todos, el **administrador** ejecuta el cierre definitivo de la temporada.
 - **Plantilla inicial:** exactamente **14 jugadores** por club cubriendo las 12 posiciones específicas (`2 POR`, `4 DEF`, `5 MED`, `3 DEL`) con media inicial entre **40 y 65 `OVR`**. Todos los futbolistas tienen nacionalidad (24 países), edad (17–42 años) y etapa de carrera (`Promesa`, `Plenitud`, `Veterano`, `Leyenda`).
 - **Progresión, desbordamiento >99 y evolución por edad:**
@@ -176,14 +177,14 @@ Experiencia unificada en 3 fases para vivir cada encuentro en un modal dedicado 
   - 10 niveles de estadio, desde **4.500** hasta **45.000 asientos** (`+4.500` por nivel).
   - Desbloqueo de espacios de patrocinio: 1 (Niv. 1), 2 (Niv. 2), 3 (Niv. 4) y 4 (Niv. 7), entre 6 patrocinadores disponibles (de €1,8M a €19M por temporada).
   - 4 tarifas de entradas: `Bajo` (€12, +3 felicidad), `Normal` (€22, 0), `Alto` (€36, -3) y `Abusivo` (€55, -7). Los resultados también modifican la felicidad (`+6` victoria, `+1` empate, `-6` derrota).
-- **Entrenamiento diario competitivo:**
-  - 5 disciplinas (`Regate`, `Ataque`, `Defensa`, `Pases`, `Portería`), 3 intentos al día por disciplina.
+- **Entrenamiento competitivo por jornada:**
+  - 5 disciplinas (`Regate`, `Ataque`, `Defensa`, `Pases`, `Portería`), **3 intentos por jornada** en cada disciplina (con reinicio automático a `0/3` para la siguiente jornada al liquidar) y **Modo práctica** libre en pretemporada/entre temporadas.
   - `Ataque` es contrarreloj (35 s); las otras 4 son modo supervivencia a un fallo sin límite de tiempo.
-  - Reparto diario entre mánagers humanos: **1º** `+3` en posiciones principales y `+1` en el resto; **2º** `+2` principales; **3º** `+1` principales; **4º+** `0`; **último clasificado y todos los empatados a 0 puntos** sufren **`-1`** en posiciones principales.
+  - Reparto automático al liquidar cada jornada entre mánagers humanos: **1º** `+3` en posiciones principales y `+1` en el resto (en ligas con 1 solo humano, si obtiene `> 0` puntos recibe el premio de 1º sin penalización de último); **2º** `+2` principales; **3º** `+1` principales; **4º+** `0`; **último clasificado y todos los empatados a 0 puntos** sufren **`-1`** en posiciones principales. En el mismo paso se aplica la progresión orgánica equivalente a los Bots IA.
 - **Mercado y traspasos:**
-  - Mercado diario configurable entre **10 y 50 jugadores** con puja ciega.
-  - Venta a CPU con oferta automática en torno al **±5%** del valor de mercado.
-  - Traspasos directos entre clubes respetando el mínimo de **11 jugadores** en plantilla del club vendedor.
+  - Mercado configurable entre **10 y 50 jugadores** sincronizado **1:1 con cada jornada** (`1 jornada = 1 cierre y rotación` que resuelve en bloque pujas ciegas, ofertas directas a Bots IA, ofertas diferidas de la CPU y nueva rotación).
+  - Venta a CPU diferida al siguiente cierre de mercado (sin re-intentos inmediatos al rechazar).
+  - Traspasos directos entre clubes (con ofertas pendientes a Bots IA evaluadas al cierre de mercado y saldo comprometido unificado) respetando el mínimo de **11 jugadores** en plantilla del club vendedor.
 
 ---
 
@@ -211,6 +212,7 @@ Glosario de términos exactos empleados en la interfaz para mantener coherencia 
 | **Puja ciega / Saldo comprometido** | Mecánica de oferta secreta en el `Mercado Diario` y dinero reservado mientras las pujas siguen abiertas. |
 | **Detalle de la subasta** | Desglose en el `Historial` que muestra todas las pujas recibidas y el margen ganador cuando 2 o más clubes compiten por un jugador. |
 | **Modo Clásico / Modo Arcade** | Los dos ritmos de liga: diario con horario fijo y minijuegos frente a partidas ágiles con *Ready-Check*, partidos de 1 minuto y progresión por rendimiento. |
+| **Entrenamiento de Jornada / Modo práctica** | Ciclo competitivo de 5 minijuegos vinculado 1:1 a cada jornada (3 intentos/jornada) y modo libre sin penalizaciones en pretemporada. |
 | **Ready-Check** | Confirmación sincronizada entre mánagers humanos en Modo Arcade para rotar mercado, lanzar partidos y liquidar jornadas. |
 | **Evolución de carrera** | Indicador (`▲ / ▼`) e historial interactivo de subidas y bajadas de un futbolista por partido, entreno o edad. |
 | **Taquilla / Balance base por jornada** | Ingreso de entradas como local y resultado fijo de patrocinadores menos salarios por jornada. |
@@ -221,7 +223,7 @@ Glosario de términos exactos empleados en la interfaz para mantener coherencia 
 
 ## 6. Estado del Proyecto e Ideas en Exploración (Sección Manual)
 
-**GolClub** se encuentra en **desarrollo activo**: el núcleo jugable (ligas privadas en Modo Clásico y Modo Arcade con Ready-Check y Bots IA, pizarra táctica, 5 minijuegos diarios, evolución de carrera con desbordamiento >99, mercado con pujas e historial de subastas, estadio con patrocinadores, Match Center de 6 min / 1 min, identidad pixel art adaptable Día/Noche, fondo de estadio animado y modo oscuro *Verde Estadio Nocturno*) ya está operativo, mientras se siguen puliendo el equilibrio y nuevas mecánicas.
+**GolClub** se encuentra en **desarrollo activo**: el núcleo jugable (ligas privadas en Modo Clásico y Modo Arcade con Ready-Check y Bots IA, pizarra táctica, 5 minijuegos por jornada sincronizados con el cierre de mercado y partidos, evolución de carrera con desbordamiento >99, mercado con pujas e historial de subastas, estadio con patrocinadores, Match Center de 6 min / 1 min, identidad pixel art adaptable Día/Noche, fondo de estadio animado y modo oscuro *Verde Estadio Nocturno*) ya está operativo, mientras se siguen puliendo el equilibrio y nuevas mecánicas.
 
 <!-- MANUAL_NOTES_START -->
 *(Espacio reservado para añadir a mano ideas futuras, cambios en estudio o objetivos de diseño sin que se sobreescriban al actualizar el documento).*

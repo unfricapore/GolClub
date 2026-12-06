@@ -21,6 +21,7 @@ import {
   generatePlayerAge,
   getEffectiveOvr,
   getPositionCompatibility,
+  getTrainingRoundKey,
   SPONSOR_CATALOG,
 } from './calculations';
 import {
@@ -981,14 +982,15 @@ export function createDemoLeagueState(
   );
   const totalRounds = (clubs.length - 1) * 2;
 
-  // Seed realistic friend scores in today's training so ranking competition is immediately clear
+  // Seed realistic friend scores in Round 1 training so ranking competition is immediately clear
+  const round1TrainingKey = getTrainingRoundKey(season, 1);
   const minigameScores = [
-    { clubId: 'club_carlos', date: today, type: 'regate' as const, bestScore: 260, attemptsUsed: 2 },
-    { clubId: 'club_ana', date: today, type: 'regate' as const, bestScore: 310, attemptsUsed: 3 },
-    { clubId: 'club_carlos', date: today, type: 'ataque' as const, bestScore: 420, attemptsUsed: 2 },
-    { clubId: 'club_ana', date: today, type: 'porteria' as const, bestScore: 380, attemptsUsed: 3 },
-    { clubId: 'club_luis', date: today, type: 'pases' as const, bestScore: 290, attemptsUsed: 1 },
-    { clubId: 'club_ana', date: today, type: 'defensa' as const, bestScore: 340, attemptsUsed: 2 },
+    { clubId: 'club_carlos', date: round1TrainingKey, type: 'regate' as const, bestScore: 260, attemptsUsed: 2 },
+    { clubId: 'club_ana', date: round1TrainingKey, type: 'regate' as const, bestScore: 310, attemptsUsed: 3 },
+    { clubId: 'club_carlos', date: round1TrainingKey, type: 'ataque' as const, bestScore: 420, attemptsUsed: 2 },
+    { clubId: 'club_ana', date: round1TrainingKey, type: 'porteria' as const, bestScore: 380, attemptsUsed: 3 },
+    { clubId: 'club_luis', date: round1TrainingKey, type: 'pases' as const, bestScore: 290, attemptsUsed: 1 },
+    { clubId: 'club_ana', date: round1TrainingKey, type: 'defensa' as const, bestScore: 340, attemptsUsed: 2 },
   ];
 
   const now = Date.now();

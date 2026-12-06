@@ -36,7 +36,7 @@ export const AuthLanding: React.FC<AuthLandingProps> = ({
             </h1>
 
             <p className="text-sm sm:text-[15px] text-[#B8C9BF] max-w-xl leading-relaxed mb-5">
-              Crea ligas privadas de 10 a 20 equipos con relleno automático de Bots IA, entrena en 5 minijuegos arcade diarios para subir tus estadísticas, ficha por puja ciega y vive los partidos 2D en tiempo real.
+              Crea ligas privadas de 10 a 20 equipos con relleno automático de Bots IA, entrena en 5 minijuegos arcade cada jornada para subir tus estadísticas, ficha por puja ciega y vive los partidos 2D en tiempo real.
             </p>
 
             {authError && (
@@ -118,11 +118,11 @@ export const AuthLanding: React.FC<AuthLandingProps> = ({
               <ol className="space-y-2 text-sm text-[#D1DDD6]">
                 <li className="flex items-baseline gap-3">
                   <span className="font-mono text-xs font-bold text-[#86EFAC]">01.</span>
-                  <span>Entrena en Regate, Ataque, Defensa, Pases y Portería (3 intentos/día).</span>
+                  <span>Entrena en Regate, Ataque, Defensa, Pases y Portería (3 intentos/jornada).</span>
                 </li>
                 <li className="flex items-baseline gap-3">
                   <span className="font-mono text-xs font-bold text-[#86EFAC]">02.</span>
-                  <span>Puja a ciegas en el mercado diario y gestiona salarios prorrateados.</span>
+                  <span>Puja a ciegas en el mercado de cada jornada y gestiona salarios prorrateados.</span>
                 </li>
                 <li className="flex items-baseline gap-3">
                   <span className="font-mono text-xs font-bold text-[#86EFAC]">03.</span>

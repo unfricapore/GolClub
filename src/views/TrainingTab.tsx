@@ -1,8 +1,9 @@
 import React, { useMemo, useState } from 'react';
-import { CalendarCheck, Play, Trophy } from 'lucide-react';
+import { Clock, Info, Play, Trophy } from 'lucide-react';
 import type { Club, LeagueState, MinigameType } from '../types/game';
 import {
   calculateDailyTrainingRanking,
+  getTrainingRoundKey,
   MINIGAME_META,
 } from '../engine/calculations';
 import { ClubCrest } from '../components/ClubCrest';
@@ -10,11 +11,7 @@ import { ClubCrest } from '../components/ClubCrest';
 interface TrainingTabProps {
   league: LeagueState;
   myClub: Club;
-  isAdmin: boolean;
-  isDemo: boolean;
-  busyAction?: string | null;
   onLaunchMinigame: (type: MinigameType) => void;
-  onResolveDailyCutoff: () => void;
 }
 
 const DISCIPLINES: MinigameType[] = ['regate', 'ataque', 'defensa', 'pases', 'porteria'];
@@ -22,15 +19,15 @@ const DISCIPLINES: MinigameType[] = ['regate', 'ataque', 'defensa', 'pases', 'po
 export const TrainingTab: React.FC<TrainingTabProps> = ({
   league,
   myClub,
-  isAdmin,
-  isDemo,
-  busyAction,
   onLaunchMinigame,
-  onResolveDailyCutoff,
 }) => {
-  const canResolveTraining = isDemo || isAdmin;
-  const isResolvingTraining = busyAction === 'resolve_training';
   const [selectedDiscipline, setSelectedDiscipline] = useState<MinigameType>('regate');
+
+  const isActiveSeason = league.status === 'active';
+  const isArcade = league.gameMode === 'arcade';
+  const currentRound = Math.max(1, league.currentRound || 1);
+  const totalRounds = league.totalRounds || 18;
+  const roundCycleKey = getTrainingRoundKey(league.currentSeason, currentRound);
 
   const humanClubs = useMemo(
     () => league.clubs.filter((c) => !c.isBot && c.status === 'approved'),
@@ -44,15 +41,15 @@ export const TrainingTab: React.FC<TrainingTabProps> = ({
       calculateDailyTrainingRanking(
         humanClubIds,
         league.minigameScores,
-        league.activeDate,
+        roundCycleKey,
         selectedDiscipline
       ),
-    [humanClubIds, league.activeDate, league.minigameScores, selectedDiscipline]
+    [humanClubIds, league.minigameScores, roundCycleKey, selectedDiscipline]
   );
 
   const selectedMeta = MINIGAME_META[selectedDiscipline];
 
-  const formatDeltaText = (main: number, other: number) => {
+  const formatDeltaText = (main: number) => {
     if (main === 3) return `+3 ${selectedMeta.mainPositions.join('/')} · +1 resto`;
     if (main > 0) return `+${main} ${selectedMeta.mainPositions.join('/')}`;
     if (main < 0) return `${main} ${selectedMeta.mainPositions.join('/')}`;
@@ -61,30 +58,44 @@ export const TrainingTab: React.FC<TrainingTabProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Header & Daily Cutoff Info */}
-      <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h2 className="font-display text-3xl font-bold text-[var(--text-primary)]">
-            Centro de Entrenamiento · {league.activeDate}
-          </h2>
-          <p className="text-sm text-[var(--text-secondary)] mt-0.5">
-            3 intentos diarios por minijuego · Solo compiten mánagers humanos (Bots IA excluidos). Empates a 0 penalizan a todos con -1.
-          </p>
+      {/* Header & Round Cycle Info (Synchronized 1:1 with Round Settlement) */}
+      <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-4 sm:p-5 space-y-3">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0">
+            <h2 className="font-display text-2xl sm:text-3xl font-bold text-[var(--text-primary)]">
+              {isActiveSeason
+                ? `Entrenamiento · Jornada ${currentRound}/${totalRounds}`
+                : 'Entrenamiento de Jornada'}
+            </h2>
+            <p className="text-xs sm:text-sm text-[var(--text-secondary)] mt-0.5">
+              {isArcade
+                ? '3 intentos por disciplina en cada jornada · Se aplica automáticamente con el Ready-Check / cierre de jornada'
+                : `3 intentos por disciplina en cada jornada · Se aplica automáticamente al finalizar cada jornada (${league.matchesPerDay === 2 ? '2 partidos/día' : '1 partido/día'})`}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {isArcade ? (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--bg-highlight)] border border-[var(--accent-primary)]/40 text-xs font-semibold text-[var(--accent-bright)]">
+                ⚡ Se aplica con el Ready-Check
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-xs font-semibold text-[var(--text-secondary)]">
+                <Clock className="w-3.5 h-3.5 text-[var(--accent-bright)]" />
+                Aplicación automática tras cada jornada ({league.matchesPerDay}/día)
+              </span>
+            )}
+          </div>
         </div>
-        {canResolveTraining && (
-          <button
-            type="button"
-            disabled={Boolean(busyAction)}
-            onClick={onResolveDailyCutoff}
-            className={`inline-flex items-center gap-2 px-4 py-2.5 text-white text-sm font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-              busyAction
-                ? 'bg-[#1F3429] opacity-65 cursor-not-allowed'
-                : 'bg-[#14201A] hover:bg-[#15803D] dark:bg-[#1F3A2B] dark:hover:bg-[#3E8E52] dark:border dark:border-[#4DA864]/70 cursor-pointer'
-            }`}
-          >
-            <CalendarCheck className="w-4 h-4" />
-            {isResolvingTraining ? 'Aplicando stats...' : 'Cerrar Día y Aplicar Stats'}
-          </button>
+
+        {/* Practice Mode Notice in Preseason (lobby) / Offseason */}
+        {!isActiveSeason && (
+          <div className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-lg bg-[#FEF3C7] dark:bg-[#B45309]/20 border border-[#F5C84B] dark:border-[#D97706]/50 text-xs text-[#92400E] dark:text-[#FDE68A]">
+            <Info className="w-4 h-4 shrink-0 mt-0.5" />
+            <span className="font-medium leading-relaxed">
+              Modo práctica · El ranking competitivo y las mejoras por jornada se activan al comenzar la temporada. Puedes probar los 5 minijuegos sin límite ni penalizaciones.
+            </span>
+          </div>
         )}
       </section>
 
@@ -92,12 +103,14 @@ export const TrainingTab: React.FC<TrainingTabProps> = ({
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
         {DISCIPLINES.map((type) => {
           const meta = MINIGAME_META[type];
-          const myEntry = league.minigameScores.find(
-            (s) => s.clubId === myClub.id && s.date === league.activeDate && s.type === type
-          );
+          const myEntry = isActiveSeason
+            ? league.minigameScores.find(
+                (s) => s.clubId === myClub.id && s.date === roundCycleKey && s.type === type
+              )
+            : undefined;
           const attempts = myEntry?.attemptsUsed ?? 0;
           const best = myEntry?.bestScore ?? 0;
-          const exhausted = attempts >= 3;
+          const exhausted = isActiveSeason && attempts >= 3;
           const isSelected = selectedDiscipline === type;
 
           return (
@@ -127,12 +140,18 @@ export const TrainingTab: React.FC<TrainingTabProps> = ({
 
               <div className="space-y-3">
                 <div className="flex items-center justify-between text-xs font-mono tabular-nums pt-2 border-t border-[var(--border-inner)]">
-                  <span className="text-[var(--text-secondary)]">
-                    Intentos <strong className="text-[var(--text-primary)]">{attempts}/3</strong>
-                  </span>
-                  <span className="text-[var(--text-secondary)]">
-                    Mejor <strong className="text-[var(--accent-bright)]">{best}</strong>
-                  </span>
+                  {isActiveSeason ? (
+                    <>
+                      <span className="text-[var(--text-secondary)]">
+                        Intentos <strong className="text-[var(--text-primary)]">{attempts}/3</strong>
+                      </span>
+                      <span className="text-[var(--text-secondary)]">
+                        Mejor <strong className="text-[var(--accent-bright)]">{best}</strong>
+                      </span>
+                    </>
+                  ) : (
+                    <span className="text-[var(--text-muted)]">Práctica libre</span>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-2">
@@ -150,16 +169,18 @@ export const TrainingTab: React.FC<TrainingTabProps> = ({
                     }`}
                   >
                     <Play className="w-3.5 h-3.5" />
-                    {exhausted ? 'Completado' : 'Jugar'}
+                    {!isActiveSeason ? 'Practicar' : exhausted ? 'Completado' : 'Jugar'}
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedDiscipline(type)}
-                    className="px-2.5 py-2 rounded-lg text-xs font-semibold bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-inner)] text-[var(--text-primary)] cursor-pointer"
-                    aria-label={`Ver ranking de ${meta.name}`}
-                  >
-                    <Trophy className="w-3.5 h-3.5" />
-                  </button>
+                  {isActiveSeason && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedDiscipline(type)}
+                      className="px-2.5 py-2 rounded-lg text-xs font-semibold bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-inner)] text-[var(--text-primary)] cursor-pointer"
+                      aria-label={`Ver ranking de ${meta.name}`}
+                    >
+                      <Trophy className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
               </div>
             </div>
@@ -167,15 +188,17 @@ export const TrainingTab: React.FC<TrainingTabProps> = ({
         })}
       </div>
 
-      {/* Daily Human-Only Leaderboard for Selected Discipline */}
+      {/* Round Human-Only Leaderboard for Selected Discipline */}
       <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl overflow-hidden">
         <div className="px-5 py-4 border-b border-[var(--border-inner)] flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="font-display text-2xl font-bold text-[var(--text-primary)]">
-              Ranking Diario: {selectedMeta.name} ({selectedMeta.statLabel})
+              {isActiveSeason
+                ? `Ranking de la Jornada ${currentRound}: ${selectedMeta.name} (${selectedMeta.statLabel})`
+                : `Ranking Competitivo: ${selectedMeta.name} (${selectedMeta.statLabel})`}
             </h3>
             <p className="text-xs text-[var(--text-secondary)]">
-              1º: +3/+1 · 2º: +2 · 3º: +1 · 4º+: 0 · Último / empates a 0: -1 para todos los empatados
+              Solo mánagers humanos (Bots IA excluidos) · 1º: +3/+1 · 2º: +2 · 3º: +1 · 4º+: 0 · Último / empates a 0: -1
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-1 p-1 bg-[var(--bg-pill)] border border-[var(--border-inner)] rounded-lg max-w-full">
@@ -196,76 +219,82 @@ export const TrainingTab: React.FC<TrainingTabProps> = ({
           </div>
         </div>
 
-        <div className="overflow-x-auto app-scrollbar">
-          <table className="w-full text-left border-collapse text-sm">
-            <thead>
-              <tr className="border-b border-[var(--border-inner)] bg-[var(--bg-elevated)] text-[11px] font-semibold text-[var(--text-muted)]">
-                <th className="py-2.5 px-4 w-12">Pos</th>
-                <th className="py-2.5 px-2">Mánager / Club</th>
-                <th className="py-2.5 px-2 text-right">Intentos</th>
-                <th className="py-2.5 px-2 text-right">Mejor Marca</th>
-                <th className="py-2.5 px-4 text-right">Cambio al Cierre</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[var(--border-inner)]">
-              {ranking.map((entry) => {
-                const club = clubMap.get(entry.clubId);
-                if (!club) return null;
-                const isMine = club.id === myClub.id;
-                return (
-                  <tr
-                    key={entry.clubId}
-                    className={
-                      isMine
-                        ? 'bg-[var(--bg-highlight)] font-semibold'
-                        : 'hover:bg-[var(--bg-hover)]/50 transition-colors'
-                    }
-                  >
-                    <td className="py-3 px-4 font-mono text-xs tabular-nums text-[var(--text-secondary)]">
-                      {entry.rank}º
-                    </td>
-                    <td className="py-3 px-2">
-                      <div className="flex items-center gap-2.5">
-                        <ClubCrest
-                          primaryColor={club.primaryColor}
-                          secondaryColor={club.secondaryColor}
-                          shortName={club.shortName}
-                          crest={club.crest}
-                          crestShape={club.crestShape}
-                          crestPattern={club.crestPattern}
-                          size={24}
-                        />
-                        <div>
-                          <div className="text-[var(--text-primary)]">{club.managerName}</div>
-                          <div className="text-[11px] font-normal text-[var(--text-muted)]">
-                            {club.clubName}
+        {!isActiveSeason ? (
+          <div className="px-5 py-10 text-center text-xs sm:text-sm text-[var(--text-secondary)]">
+            El ranking competitivo se abrirá automáticamente al comenzar la <strong className="text-[var(--text-primary)]">Jornada 1</strong>.
+          </div>
+        ) : (
+          <div className="overflow-x-auto app-scrollbar">
+            <table className="w-full text-left border-collapse text-sm">
+              <thead>
+                <tr className="border-b border-[var(--border-inner)] bg-[var(--bg-elevated)] text-[11px] font-semibold text-[var(--text-muted)]">
+                  <th className="py-2.5 px-4 w-12">Pos</th>
+                  <th className="py-2.5 px-2">Mánager / Club</th>
+                  <th className="py-2.5 px-2 text-right">Intentos</th>
+                  <th className="py-2.5 px-2 text-right">Mejor Marca</th>
+                  <th className="py-2.5 px-4 text-right">Cambio al Cierre</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border-inner)]">
+                {ranking.map((entry) => {
+                  const club = clubMap.get(entry.clubId);
+                  if (!club) return null;
+                  const isMine = club.id === myClub.id;
+                  return (
+                    <tr
+                      key={entry.clubId}
+                      className={
+                        isMine
+                          ? 'bg-[var(--bg-highlight)] font-semibold'
+                          : 'hover:bg-[var(--bg-hover)]/50 transition-colors'
+                      }
+                    >
+                      <td className="py-3 px-4 font-mono text-xs tabular-nums text-[var(--text-secondary)]">
+                        {entry.rank}º
+                      </td>
+                      <td className="py-3 px-2">
+                        <div className="flex items-center gap-2.5">
+                          <ClubCrest
+                            primaryColor={club.primaryColor}
+                            secondaryColor={club.secondaryColor}
+                            shortName={club.shortName}
+                            crest={club.crest}
+                            crestShape={club.crestShape}
+                            crestPattern={club.crestPattern}
+                            size={24}
+                          />
+                          <div>
+                            <div className="text-[var(--text-primary)]">{club.managerName}</div>
+                            <div className="text-[11px] font-normal text-[var(--text-muted)]">
+                              {club.clubName}
+                            </div>
                           </div>
                         </div>
-                      </div>
-                    </td>
-                    <td className="py-3 px-2 text-right font-mono text-xs tabular-nums text-[var(--text-secondary)]">
-                      {entry.attemptsUsed}/3
-                    </td>
-                    <td className="py-3 px-2 text-right font-mono font-bold tabular-nums text-[var(--text-primary)]">
-                      {entry.score} pts
-                    </td>
-                    <td
-                      className={`py-3 px-4 text-right font-mono text-xs font-bold tabular-nums ${
-                        entry.mainDelta > 0
-                          ? 'text-[var(--accent-bright)]'
-                          : entry.mainDelta < 0
-                          ? 'text-[var(--danger-text)]'
-                          : 'text-[var(--text-muted)]'
-                      }`}
-                    >
-                      {formatDeltaText(entry.mainDelta, entry.otherDelta)}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+                      </td>
+                      <td className="py-3 px-2 text-right font-mono text-xs tabular-nums text-[var(--text-secondary)]">
+                        {entry.attemptsUsed}/3
+                      </td>
+                      <td className="py-3 px-2 text-right font-mono font-bold tabular-nums text-[var(--text-primary)]">
+                        {entry.score} pts
+                      </td>
+                      <td
+                        className={`py-3 px-4 text-right font-mono text-xs font-bold tabular-nums ${
+                          entry.mainDelta > 0
+                            ? 'text-[var(--accent-bright)]'
+                            : entry.mainDelta < 0
+                            ? 'text-[var(--danger-text)]'
+                            : 'text-[var(--text-muted)]'
+                        }`}
+                      >
+                        {formatDeltaText(entry.mainDelta)}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
       </section>
     </div>
   );

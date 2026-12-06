@@ -5,6 +5,7 @@ import {
   calculateProratedSalaryExpense,
   calculateProratedSponsorIncome,
   formatExactMoney,
+  getTrainingRoundKey,
   MINIGAME_META,
   sortStandings,
 } from '../engine/calculations';
@@ -22,6 +23,7 @@ interface DashboardTabProps {
   onOpenMatch: (match: MatchRecord, forceStart?: boolean) => void;
   onOpenLeagueAdmin: () => void;
   onCustomizeClub?: () => void;
+  onInspectClub?: (clubId: string) => void;
 }
 
 function formatCountdown(targetMs: number, nowMs: number): string {
@@ -45,6 +47,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
   onOpenMatch,
   onOpenLeagueAdmin,
   onCustomizeClub,
+  onInspectClub,
 }) => {
   const isArcade = league.gameMode === 'arcade';
   const arcadeReadySet = useMemo(
@@ -89,14 +92,18 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
   const salaryPerRound = calculateProratedSalaryExpense(myPlayers, league.totalRounds || 18);
   const netPerRound = sponsorPerRound - salaryPerRound;
 
-  const playedDisciplinesToday = useMemo(() => {
+  const isActiveSeason = league.status === 'active';
+  const activeTrainingKey = getTrainingRoundKey(league.currentSeason, league.currentRound || 1);
+
+  const playedDisciplinesThisRound = useMemo(() => {
+    if (!isActiveSeason) return 0;
     const set = new Set(
       league.minigameScores
-        .filter((s) => s.clubId === myClub.id && s.date === league.activeDate && s.attemptsUsed > 0)
+        .filter((s) => s.clubId === myClub.id && s.date === activeTrainingKey && s.attemptsUsed > 0)
         .map((s) => s.type)
     );
     return set.size;
-  }, [league.activeDate, league.minigameScores, myClub.id]);
+  }, [activeTrainingKey, isActiveSeason, league.minigameScores, myClub.id]);
 
   const compactStandings = useMemo(() => {
     if (showFullTable) return standings;
@@ -463,21 +470,27 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
             <div>
               <div className="flex items-center justify-between">
                 <h2 className="font-display text-2xl font-bold text-[var(--text-primary)]">
-                  Entrenamiento Diario
+                  {isActiveSeason
+                    ? `Entrenamiento · Jornada ${league.currentRound || 1}`
+                    : 'Entrenamiento · Pretemporada'}
                 </h2>
                 <span className="font-mono text-sm font-bold text-[var(--accent-bright)] tabular-nums">
-                  {playedDisciplinesToday}/5 jugados
+                  {isActiveSeason ? `${playedDisciplinesThisRound}/5 jugados` : 'Modo práctica'}
                 </span>
               </div>
               <p className="text-xs text-[var(--text-secondary)] mt-1">
-                Compite contra los mánagers humanos hoy. Quien no entrene empata a 0 y pierde -1.
+                {isActiveSeason
+                  ? 'Compite contra los mánagers humanos en esta jornada. Quien no entrene empata a 0 y pierde -1.'
+                  : 'Modo práctica: prueba los 5 minijuegos sin penalizaciones antes de que arranque la temporada.'}
               </p>
 
               <div className="mt-4 grid grid-cols-3 sm:grid-cols-5 gap-2">
                 {(Object.keys(MINIGAME_META) as (keyof typeof MINIGAME_META)[]).map((key) => {
-                  const entry = league.minigameScores.find(
-                    (s) => s.clubId === myClub.id && s.date === league.activeDate && s.type === key
-                  );
+                  const entry = isActiveSeason
+                    ? league.minigameScores.find(
+                        (s) => s.clubId === myClub.id && s.date === activeTrainingKey && s.type === key
+                      )
+                    : undefined;
                   const done = (entry?.attemptsUsed ?? 0) > 0;
                   return (
                     <button
@@ -491,7 +504,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                     >
                       <div className="text-[11px] font-semibold truncate">{MINIGAME_META[key].name}</div>
                       <div className="font-mono text-xs font-bold mt-1 tabular-nums text-[var(--text-primary)]">
-                        {entry?.attemptsUsed ?? 0}/3
+                        {isActiveSeason ? `${entry?.attemptsUsed ?? 0}/3` : 'Libre'}
                       </div>
                     </button>
                   );
@@ -581,7 +594,12 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                         {rank}
                       </td>
                       <td className="py-2.5 px-2">
-                        <div className="flex items-center gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() => onInspectClub?.(club.id)}
+                          title={isMine ? 'Ir a tu plantilla' : 'Ver plantilla en Clubes Rivales'}
+                          className="flex items-center gap-2.5 min-w-0 text-left group cursor-pointer"
+                        >
                           <ClubCrest
                             primaryColor={club.primaryColor}
                             secondaryColor={club.secondaryColor}
@@ -592,12 +610,14 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                             size={24}
                           />
                           <div className="min-w-0">
-                            <div className="text-[var(--text-primary)] truncate">{club.clubName}</div>
+                            <div className="text-[var(--text-primary)] group-hover:text-[var(--accent-bright)] group-hover:underline underline-offset-2 transition-colors truncate">
+                              {club.clubName}
+                            </div>
                             <div className="text-[11px] font-normal text-[var(--text-muted)]">
                               {club.isBot ? 'Bot IA' : club.managerName}
                             </div>
                           </div>
-                        </div>
+                        </button>
                       </td>
                       <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums text-[var(--text-secondary)]">
                         {club.standing.played}
@@ -633,7 +653,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
             <div>
               <h2 className="font-display text-2xl font-bold text-[var(--text-primary)]">Muro de la Liga</h2>
               <p className="text-xs text-[var(--text-secondary)]">
-                Fichajes, rankings diarios de entrenamiento y resultados
+                Fichajes, entrenamientos por jornada y resultados
               </p>
             </div>
             <span className="text-xs font-mono text-[var(--text-muted)]">{league.inviteCode}</span>

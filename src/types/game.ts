@@ -216,7 +216,7 @@ export interface Club {
 
 export interface MinigameDailyScore {
   clubId: string;
-  date: string; // YYYY-MM-DD
+  date: string; // Round cycle key "T{season}-J{round}" (legacy saves may hold YYYY-MM-DD until migrated)
   type: MinigameType;
   bestScore: number;
   attemptsUsed: number; // 0..3
@@ -429,6 +429,7 @@ export interface LeagueState {
   feed: FeedEvent[];
   champions: ChampionRecord[];
   lastTrainingResolvedDate?: string;
+  lastSettledTrainingKey?: string; // Idempotency guard: "T{season}-J{round}"
 }
 
 export interface UserProfile {

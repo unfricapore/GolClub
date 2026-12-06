@@ -17,6 +17,7 @@ import type {
   PositionLine,
   SponsorContract,
   TicketPriceLevel,
+  TransferOffer,
 } from '../types/game';
 import {
   inferCountryFromPlayerName,
@@ -1079,9 +1080,35 @@ export interface DailyTrainingRankingEntry {
   otherDelta: number;
 }
 
+/** Canonical training cycle key bound 1:1 to a season and round (e.g. "T1-J3"). */
+export function getTrainingRoundKey(season: number, round: number): string {
+  const safeSeason = Math.max(1, Math.floor(season || 1));
+  const safeRound = Math.max(1, Math.floor(round || 1));
+  return `T${safeSeason}-J${safeRound}`;
+}
+
+const LEGACY_ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const TRAINING_ROUND_KEY_RE = /^T(\d+)-J(\d+)$/;
+
+export function isLegacyIsoDateKey(key: string): boolean {
+  return LEGACY_ISO_DATE_RE.test(key);
+}
+
+function compareTrainingCycleKeys(a: string, b: string): number {
+  const ma = TRAINING_ROUND_KEY_RE.exec(a);
+  const mb = TRAINING_ROUND_KEY_RE.exec(b);
+  if (ma && mb) {
+    const sDiff = Number(ma[1]) - Number(mb[1]);
+    return sDiff !== 0 ? sDiff : Number(ma[2]) - Number(mb[2]);
+  }
+  if (ma && !mb) return 1;
+  if (!ma && mb) return -1;
+  return a.localeCompare(b);
+}
+
 /**
- * Computes the exact daily minigame ranking & stat deltas among human clubs ONLY:
- * - 1st: +3 main pos, +1 rest of squad
+ * Computes the exact round minigame ranking & stat deltas among human clubs ONLY:
+ * - 1st: +3 main pos, +1 rest of squad (single-human safeguard: score > 0 gets +3/+1 without last-place penalty)
  * - 2nd: +2 main pos, 0 rest
  * - 3rd: +1 main pos, 0 rest
  * - 4th+: 0
@@ -1090,7 +1117,7 @@ export interface DailyTrainingRankingEntry {
 export function calculateDailyTrainingRanking(
   humanClubIds: string[],
   scores: MinigameDailyScore[],
-  date: string,
+  cycleKey: string,
   type: MinigameType
 ): DailyTrainingRankingEntry[] {
   if (humanClubIds.length === 0) return [];
@@ -1100,7 +1127,7 @@ export function calculateDailyTrainingRanking(
     scoreMap.set(clubId, { score: 0, attemptsUsed: 0 });
   }
   for (const s of scores) {
-    if (s.date === date && s.type === type && scoreMap.has(s.clubId)) {
+    if (s.date === cycleKey && s.type === type && scoreMap.has(s.clubId)) {
       scoreMap.set(s.clubId, { score: s.bestScore, attemptsUsed: s.attemptsUsed });
     }
   }
@@ -1241,6 +1268,12 @@ export function formatMoney(amount: number): string {
   return `${sign}€${Math.round(abs)}`;
 }
 
+export const LINE_SUBPOSITIONS: Record<Exclude<PositionLine, 'POR'>, readonly Position[]> = {
+  DEF: ['DFC', 'LI', 'LD'],
+  MED: ['MCD', 'MC', 'MCO', 'MI', 'MD'],
+  DEL: ['EI', 'ED', 'DC'],
+} as const;
+
 export function getClubCommittedBids(
   bids: MarketBid[],
   clubId: string,
@@ -1253,13 +1286,101 @@ export function getClubCommittedBids(
   }, 0);
 }
 
+export function getClubCommittedDirectOffers(
+  transferOffers: TransferOffer[] | undefined,
+  clubId: string,
+  excludePlayerId?: string
+): number {
+  if (!Array.isArray(transferOffers) || transferOffers.length === 0) return 0;
+  return transferOffers.reduce((acc, o) => {
+    if (o.fromClubId !== clubId || o.status !== 'pending') return acc;
+    if (excludePlayerId && o.playerId === excludePlayerId) return acc;
+    return acc + o.amount;
+  }, 0);
+}
+
+export function getClubCommittedFunds(
+  bids: MarketBid[],
+  transferOffers: TransferOffer[] | undefined,
+  clubId: string,
+  options?: {
+    excludeBidPlayerId?: string;
+    excludeOfferPlayerId?: string;
+  }
+): number {
+  return (
+    getClubCommittedBids(bids, clubId, options?.excludeBidPlayerId) +
+    getClubCommittedDirectOffers(transferOffers, clubId, options?.excludeOfferPlayerId)
+  );
+}
+
 export function getClubAvailableBidBudget(
   club: Pick<Club, 'id' | 'budget'>,
   bids: MarketBid[],
-  excludePlayerId?: string
+  excludePlayerId?: string,
+  transferOffers?: TransferOffer[],
+  excludeOfferPlayerId?: string
 ): number {
-  const committed = getClubCommittedBids(bids, club.id, excludePlayerId);
+  const committed = getClubCommittedFunds(bids, transferOffers, club.id, {
+    excludeBidPlayerId: excludePlayerId,
+    excludeOfferPlayerId,
+  });
   return Math.max(0, club.budget - committed);
+}
+
+export interface MarketFilterCriteria {
+  line: 'ALL' | PositionLine;
+  position: 'ALL' | Position;
+  tier: 'ALL' | PlayerTier;
+  withinBudgetOnly: boolean;
+  availableBudget: number;
+  minPrice?: number | null;
+  maxPrice: number | null;
+  /** When true, includes club players marked as `isForSale` alongside free agents. */
+  includeClubListed?: boolean;
+  /** Optional pool filter when club-listed players are included. */
+  source?: 'all' | 'free' | 'listed';
+  /** Optional allow-list of approved club IDs for club-listed players. */
+  approvedClubIds?: ReadonlySet<string>;
+}
+
+/**
+ * Pure filter for Mercado Diario players (free agents and optionally club-listed players)
+ * supporting line, specific 12-position, player tier, available budget, and min–max price range.
+ */
+export function filterMarketPlayers(
+  players: Player[],
+  criteria: MarketFilterCriteria
+): Player[] {
+  const includeClubListed = Boolean(criteria.includeClubListed);
+  const source = criteria.source ?? 'all';
+  const minPrice = criteria.minPrice ?? null;
+
+  return players
+    .filter((p) => {
+      const isFree = p.ownerClubId === null;
+      const isListedByClub =
+        !isFree &&
+        p.isForSale &&
+        (!criteria.approvedClubIds || criteria.approvedClubIds.has(p.ownerClubId!));
+
+      if (!includeClubListed) return isFree;
+      if (source === 'free') return isFree;
+      if (source === 'listed') return isListedByClub;
+      return isFree || isListedByClub;
+    })
+    .filter((p) => (criteria.line === 'ALL' ? true : getPositionLine(p.position) === criteria.line))
+    .filter((p) => (criteria.position === 'ALL' ? true : p.position === criteria.position))
+    .filter((p) => (criteria.tier === 'ALL' ? true : p.tier === criteria.tier))
+    .filter((p) => {
+      if (!criteria.withinBudgetOnly) return true;
+      return p.ownerClubId === null
+        ? p.marketValue < criteria.availableBudget
+        : p.marketValue <= criteria.availableBudget;
+    })
+    .filter((p) => (minPrice !== null ? p.marketValue >= minPrice : true))
+    .filter((p) => (criteria.maxPrice !== null ? p.marketValue <= criteria.maxPrice : true))
+    .sort((a, b) => b.ovr - a.ovr || b.marketValue - a.marketValue);
 }
 
 function deterministicHash(str: string): number {
@@ -1373,11 +1494,21 @@ export function compactLeagueForStorage(league: LeagueState): LeagueState {
   };
 });
 
-// Bound minigameScores to the most recent 7 distinct dates to avoid unbounded multi-season growth
+// Bound minigameScores to the active round + most recent cycle key (at most 2 keys);
+// outside active seasons ('lobby' / 'offseason') competitive scores are empty.
 const allScores = league.minigameScores ?? [];
-const uniqueDates = Array.from(new Set(allScores.map((s) => s.date))).sort().slice(-7);
-const allowedDates = new Set(uniqueDates);
-const boundedMinigameScores = allScores.filter((s) => allowedDates.has(s.date));
+let boundedMinigameScores: MinigameDailyScore[] = [];
+if (league.status === 'active') {
+  const activeRoundKey = getTrainingRoundKey(currentSeason, currentRound);
+  const recentKeys = Array.from(new Set(allScores.map((s) => s.date)))
+    .sort(compareTrainingCycleKeys)
+    .slice(-2);
+  const allowedKeys = new Set(recentKeys);
+  if (allScores.some((s) => s.date === activeRoundKey)) {
+    allowedKeys.add(activeRoundKey);
+  }
+  boundedMinigameScores = allScores.filter((s) => allowedKeys.has(s.date));
+}
 
 // Keep all pending transfer offers + at most 20 most recent resolved offers
 const allOffers = league.transferOffers ?? [];
@@ -1398,24 +1529,36 @@ const compactedPlayers = (league.players ?? []).map((p) => {
   };
 });
 
-// Cap transferHistory to 100 entries and retain detailed auction bids only on the 40 most recent (top 6 bids each)
-const compactedTransferHistory = (league.transferHistory ?? []).slice(0, 100).map((entry, idx) => {
-  if (!entry.bids || entry.bids.length === 0) return entry;
-  if (idx >= 40) {
-    const { bids: _dropped, ...rest } = entry;
-    return rest;
+// Cap transferHistory to 60 entries, omit redundant club colors when live club exists, and retain detailed bids on the 25 most recent
+const liveClubIds = new Set((league.clubs ?? []).map((c) => c.id));
+const compactedTransferHistory = (league.transferHistory ?? []).slice(0, 60).map((entry, idx) => {
+  const cleaned = { ...entry };
+  if (cleaned.fromClubId && liveClubIds.has(cleaned.fromClubId)) {
+    delete cleaned.fromShortName;
+    delete cleaned.fromPrimaryColor;
+    delete cleaned.fromSecondaryColor;
   }
-  if (entry.bids.length > 6) {
-    return { ...entry, bids: entry.bids.slice(0, 6) };
+  if (cleaned.toClubId && liveClubIds.has(cleaned.toClubId)) {
+    delete cleaned.toShortName;
+    delete cleaned.toPrimaryColor;
+    delete cleaned.toSecondaryColor;
   }
-  return entry;
+  if (!cleaned.bids || cleaned.bids.length === 0) return cleaned;
+  if (idx >= 25) {
+    delete cleaned.bids;
+    return cleaned;
+  }
+  if (cleaned.bids.length > 5) {
+    cleaned.bids = cleaned.bids.slice(0, 5);
+  }
+  return cleaned;
 });
 
 return {
   ...league,
   players: compactedPlayers,
   matches: compactedMatches,
-  feed: (league.feed ?? []).slice(0, 45),
+  feed: (league.feed ?? []).slice(0, 35),
   transferHistory: compactedTransferHistory,
   transferOffers: [...pendingOffers, ...resolvedOffers],
   minigameScores: boundedMinigameScores,
@@ -1462,6 +1605,21 @@ export function migrateLeagueState(league: LeagueState): LeagueState {
       nextAge = generatePlayerAge(nextPos, p.ovr, pseudoRng);
     }
 
+    let nextForSale = Boolean(p.isForSale);
+    if (typeof p.isForSale !== 'boolean') {
+      playerChanged = true;
+    }
+    let nextCpuOffer: number | null =
+      typeof p.cpuOfferAmount === 'number' && Number.isFinite(p.cpuOfferAmount) && p.cpuOfferAmount > 0
+        ? Math.round(p.cpuOfferAmount)
+        : null;
+    if (!nextForSale && nextCpuOffer !== null) {
+      nextCpuOffer = null;
+      playerChanged = true;
+    } else if (p.cpuOfferAmount === undefined || (p.cpuOfferAmount !== null && p.cpuOfferAmount !== nextCpuOffer)) {
+      playerChanged = true;
+    }
+
     if (!playerChanged) return p;
     changed = true;
     return {
@@ -1469,6 +1627,8 @@ export function migrateLeagueState(league: LeagueState): LeagueState {
       position: nextPos,
       nationality: nextNationality,
       age: nextAge,
+      isForSale: nextForSale,
+      cpuOfferAmount: nextCpuOffer,
     };
   });
 
@@ -1491,6 +1651,7 @@ export function migrateLeagueState(league: LeagueState): LeagueState {
   });
 
   const hasHistory = Array.isArray(league.transferHistory);
+  const hasOffers = Array.isArray(league.transferOffers);
   const hasInitialBudget = typeof league.initialBudget === 'number' && league.initialBudget > 0;
   const hasStateVersion =
     typeof league.stateVersion === 'number' &&
@@ -1499,7 +1660,64 @@ export function migrateLeagueState(league: LeagueState): LeagueState {
   const hasGameMode = league.gameMode === 'classic' || league.gameMode === 'arcade';
   const hasReadyIds = Array.isArray(league.arcadeReadyClubIds);
 
-  if (!changed && !clubsChanged && hasHistory && hasInitialBudget && hasStateVersion && hasGameMode && hasReadyIds) {
+  // Migrate legacy ISO calendar-date minigameScores (YYYY-MM-DD) to round-based keys ("T{season}-J{round}")
+  const rawScores = Array.isArray(league.minigameScores) ? league.minigameScores : [];
+  const hasLegacyDateScores = rawScores.some((s) => isLegacyIsoDateKey(s.date));
+  let migratedMinigameScores = rawScores;
+  let scoresChanged = !Array.isArray(league.minigameScores);
+
+  if (hasLegacyDateScores) {
+    scoresChanged = true;
+    const currentRoundKey = getTrainingRoundKey(league.currentSeason || 1, league.currentRound || 1);
+    const legacyDates = Array.from(
+      new Set(rawScores.filter((s) => isLegacyIsoDateKey(s.date)).map((s) => s.date))
+    ).sort();
+    const activeLegacyDate =
+      league.activeDate && legacyDates.includes(league.activeDate)
+        ? league.activeDate
+        : legacyDates[legacyDates.length - 1];
+
+    const dedupMap = new Map<string, MinigameDailyScore>();
+    for (const entry of rawScores) {
+      let targetKey: string | null = entry.date;
+      if (isLegacyIsoDateKey(entry.date)) {
+        if (league.status === 'active' && entry.date === activeLegacyDate) {
+          targetKey = currentRoundKey;
+        } else {
+          targetKey = null;
+        }
+      }
+      if (!targetKey) continue;
+      const mapKey = `${entry.clubId}__${targetKey}__${entry.type}`;
+      const existing = dedupMap.get(mapKey);
+      if (existing) {
+        dedupMap.set(mapKey, {
+          ...existing,
+          bestScore: Math.max(existing.bestScore, entry.bestScore),
+          attemptsUsed: Math.min(3, Math.max(existing.attemptsUsed, entry.attemptsUsed)),
+        });
+      } else {
+        dedupMap.set(mapKey, {
+          ...entry,
+          date: targetKey,
+          attemptsUsed: Math.min(3, Math.max(0, entry.attemptsUsed)),
+        });
+      }
+    }
+    migratedMinigameScores = Array.from(dedupMap.values());
+  }
+
+  if (
+    !changed &&
+    !clubsChanged &&
+    !scoresChanged &&
+    hasHistory &&
+    hasOffers &&
+    hasInitialBudget &&
+    hasStateVersion &&
+    hasGameMode &&
+    hasReadyIds
+  ) {
     return league;
   }
 
@@ -1511,6 +1729,8 @@ export function migrateLeagueState(league: LeagueState): LeagueState {
     stateVersion: hasStateVersion ? Math.floor(league.stateVersion) : 1,
     clubs: clubsChanged ? migratedClubs : league.clubs,
     players: changed ? migratedPlayers : league.players,
+    minigameScores: scoresChanged ? migratedMinigameScores : league.minigameScores,
+    transferOffers: hasOffers ? league.transferOffers : [],
     transferHistory: hasHistory ? league.transferHistory : [],
   };
 }

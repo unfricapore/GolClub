@@ -343,7 +343,7 @@ function decodePlayerV3Legacy(t: CompactPlayerTupleV3): Player {
   };
 }
 
-function encodeMatch(m: MatchRecord): CompactMatchEntry {
+function encodeMatch(m: MatchRecord, livePlayerIds?: ReadonlySet<string>): CompactMatchEntry {
   if (m.status === 'scheduled' && m.timeline.length === 0 && !m.analytics && !m.economics) {
     return ['s', m.id, m.season, m.round, m.homeClubId, m.awayClubId, m.scheduledAt];
   }
@@ -354,7 +354,8 @@ function encodeMatch(m: MatchRecord): CompactMatchEntry {
         const isPen: 0 | 1 = ev.kind === 'penalty_goal' || ev.isPenalty ? 1 : 0;
         const isAway: 0 | 1 = ev.team === 'away' ? 1 : 0;
         const pId = ev.playerId ?? '';
-        const pName = ev.playerName ?? '';
+        // Omit redundant scorer name on wire when pId is present in live players (restored losslessly on decode)
+        const pName = pId && livePlayerIds?.has(pId) ? '' : ev.playerName ?? '';
         if (ev.assistPlayerName) {
           return [ev.minute, isPen, isAway, pId, pName, ev.assistPlayerName];
         }
@@ -376,7 +377,10 @@ function encodeMatch(m: MatchRecord): CompactMatchEntry {
   return ['o', m];
 }
 
-function decodeMatch(entry: CompactMatchEntry): MatchRecord {
+function decodeMatch(
+  entry: CompactMatchEntry,
+  playerNameById?: ReadonlyMap<string, string>
+): MatchRecord {
   if (entry[0] === 's') {
     return {
       id: entry[1],
@@ -399,14 +403,16 @@ function decodeMatch(entry: CompactMatchEntry): MatchRecord {
       const team: 'home' | 'away' = g[2] === 1 ? 'away' : 'home';
       if (team === 'home') runningHome += 1;
       else runningAway += 1;
+      const pId = g[3] || undefined;
+      const pName = g[4] || (pId ? playerNameById?.get(pId) : undefined);
       const ev: MatchEvent = {
         minute: g[0],
         kind: isPen ? 'penalty_goal' : 'goal',
         team,
         ballZone: 0,
         ballY: 0.5,
-        playerId: g[3] || undefined,
-        playerName: g[4] || undefined,
+        playerId: pId,
+        playerName: pName,
         isPenalty: isPen || undefined,
         text: '',
         homeScore: runningHome,
@@ -468,12 +474,13 @@ export function packStateSnapshot(league: LeagueState): PackedStateSnapshotV2 {
       ? Math.floor(compacted.stateVersion)
       : 1;
   const { players, matches, clubs, ...rest } = compacted;
+  const livePlayerIds = new Set(players.map((p) => p.id));
   const wire: CompactLeagueWireV4 = {
     ...rest,
     clubs: clubs.map(compactClubForWire),
     stateVersion,
     _p: players.map(encodePlayerV4),
-    _m: matches.map(encodeMatch),
+    _m: matches.map((m) => encodeMatch(m, livePlayerIds)),
   };
   return {
     v: 4,
@@ -511,10 +518,12 @@ export function unpackStateSnapshot(raw: unknown): LeagueState | null {
     try {
       const wire = JSON.parse(rec.json) as CompactLeagueWireV4;
       const { _p, _m, ...rest } = wire;
+      const decodedPlayers = Array.isArray(_p) ? _p.map(decodePlayerV4) : [];
+      const playerNameById = new Map(decodedPlayers.map((p) => [p.id, p.name]));
       const inflated: LeagueState = {
         ...rest,
-        players: Array.isArray(_p) ? _p.map(decodePlayerV4) : [],
-        matches: Array.isArray(_m) ? _m.map(decodeMatch) : [],
+        players: decodedPlayers,
+        matches: Array.isArray(_m) ? _m.map((m) => decodeMatch(m, playerNameById)) : [],
       };
       const migrated = migrateLeagueState(inflated);
       const version = extractStateVersion(rec);
@@ -535,7 +544,7 @@ export function unpackStateSnapshot(raw: unknown): LeagueState | null {
       const inflated: LeagueState = {
         ...rest,
         players: Array.isArray(_p) ? _p.map(decodePlayerV3Legacy) : [],
-        matches: Array.isArray(_m) ? _m.map(decodeMatch) : [],
+        matches: Array.isArray(_m) ? _m.map((m) => decodeMatch(m)) : [],
       };
       const migrated = migrateLeagueState(inflated);
       const version = extractStateVersion(rec);

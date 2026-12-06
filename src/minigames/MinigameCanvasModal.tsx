@@ -26,6 +26,7 @@ interface MinigameCanvasModalProps {
   type: MinigameType;
   attemptsUsed: number;
   bestToday: number;
+  isPracticeMode?: boolean;
   clubPrimaryColor: string;
   clubSecondaryColor: string;
   onComplete: (score: number) => void;
@@ -62,6 +63,7 @@ export const MinigameCanvasModal: React.FC<MinigameCanvasModalProps> = ({
   type,
   attemptsUsed,
   bestToday,
+  isPracticeMode = false,
   clubPrimaryColor,
   clubSecondaryColor,
   onComplete,
@@ -1469,7 +1471,9 @@ export const MinigameCanvasModal: React.FC<MinigameCanvasModalProps> = ({
                   className="inline-flex items-center gap-2 px-6 py-3 bg-[#15803D] hover:bg-[#16A34A] text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer"
                 >
                   <Play className="w-4 h-4" />
-                  Empezar Intento {Math.min(3, attemptsUsed + 1)}/3
+                  {isPracticeMode
+                    ? 'Empezar Práctica'
+                    : `Empezar Intento ${Math.min(3, attemptsUsed + 1)}/3`}
                 </button>
               </div>
             </div>
@@ -1508,23 +1512,31 @@ export const MinigameCanvasModal: React.FC<MinigameCanvasModalProps> = ({
                 {hudScore} puntos
               </h3>
               <p className="mt-2 text-xs sm:text-sm text-[#B8C9BF]">
-                Mejor marca de hoy:{' '}
-                <strong className="text-[#FDE047] font-mono">
-                  {Math.max(bestToday, hudScore)}
-                </strong>
-                {' · '}
-                Intentos restantes:{' '}
-                <strong className="text-white font-mono">{attemptsRemainingAfterThis}/3</strong>
+                {isPracticeMode ? (
+                  <>
+                    Modo práctica · Sin impacto en el ranking competitivo
+                  </>
+                ) : (
+                  <>
+                    Mejor marca de la jornada:{' '}
+                    <strong className="text-[#FDE047] font-mono">
+                      {Math.max(bestToday, hudScore)}
+                    </strong>
+                    {' · '}
+                    Intentos restantes:{' '}
+                    <strong className="text-white font-mono">{attemptsRemainingAfterThis}/3</strong>
+                  </>
+                )}
               </p>
               <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
-                {attemptsRemainingAfterThis > 0 && (
+                {(isPracticeMode || attemptsRemainingAfterThis > 0) && (
                   <button
                     type="button"
                     onClick={startRun}
                     className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#1F3128] hover:bg-[#2A4236] text-white text-sm font-semibold rounded-lg cursor-pointer"
                   >
                     <RotateCcw className="w-4 h-4" />
-                    Otro Intento
+                    {isPracticeMode ? 'Practicar de nuevo' : 'Otro Intento'}
                   </button>
                 )}
                 <button
