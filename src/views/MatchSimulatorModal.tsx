@@ -441,41 +441,57 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
       aria-label="Match Center · Partido"
     >
       <div className="w-full max-w-5xl max-h-[90vh] bg-[#0F1B15] border border-[#283E33] dark:border-[#94C5A5]/30 rounded-2xl overflow-hidden text-white shadow-2xl flex flex-col">
-        {/* Broadcast Scoreboard Header (Always pinned) */}
-        <div className="shrink-0 px-3.5 sm:px-6 py-3.5 sm:py-4 bg-gradient-to-r from-[#0B1410] via-[#112119] to-[#0B1410] border-b border-[#24392E] grid grid-cols-[1fr_auto_1fr] items-center gap-2 sm:gap-5">
+        {/* Broadcast Scoreboard Header (Always pinned; stacked crest+name on mobile for full readability) */}
+        <div className="shrink-0 px-3 sm:px-6 py-3 sm:py-4 bg-gradient-to-r from-[#0B1410] via-[#112119] to-[#0B1410] border-b border-[#24392E] grid grid-cols-[1fr_auto_1fr] items-center gap-2 sm:gap-5">
           {/* Home Team */}
-          <div className="flex items-center gap-2.5 sm:gap-3.5 min-w-0">
-            <ClubCrest
-              primaryColor={homeClub.primaryColor}
-              secondaryColor={homeClub.secondaryColor}
-              shortName={homeClub.shortName}
-              crest={homeClub.crest}
-              crestShape={homeClub.crestShape}
-              crestPattern={homeClub.crestPattern}
-              size={44}
-            />
-            <div className="min-w-0">
-              <div className="font-display text-base sm:text-2xl font-bold leading-tight truncate text-white">
+          <div className="flex flex-col sm:flex-row items-center gap-1.5 sm:gap-3.5 min-w-0 text-center sm:text-left">
+            <span className="sm:hidden shrink-0">
+              <ClubCrest
+                primaryColor={homeClub.primaryColor}
+                secondaryColor={homeClub.secondaryColor}
+                shortName={homeClub.shortName}
+                crest={homeClub.crest}
+                crestShape={homeClub.crestShape}
+                crestPattern={homeClub.crestPattern}
+                size={36}
+              />
+            </span>
+            <span className="hidden sm:inline-flex shrink-0">
+              <ClubCrest
+                primaryColor={homeClub.primaryColor}
+                secondaryColor={homeClub.secondaryColor}
+                shortName={homeClub.shortName}
+                crest={homeClub.crest}
+                crestShape={homeClub.crestShape}
+                crestPattern={homeClub.crestPattern}
+                size={44}
+              />
+            </span>
+            <div className="min-w-0 w-full">
+              <div className="font-display text-sm sm:text-2xl font-bold leading-tight line-clamp-2 sm:truncate text-white">
                 {homeClub.clubName}
               </div>
-              <div className="text-[11px] sm:text-xs text-[#8DA497] truncate">
+              <div className="hidden sm:block text-xs text-[#8DA497] truncate">
                 Local · {homeClub.tactics.formation}
                 {homeRedCards > 0 && viewPhase === 'live' && (
                   <span className="ml-1.5 text-[#FCA5A5] font-mono">🟥×{homeRedCards}</span>
                 )}
               </div>
+              {homeRedCards > 0 && viewPhase === 'live' && (
+                <div className="sm:hidden text-[10px] text-[#FCA5A5] font-mono">🟥×{homeRedCards}</div>
+              )}
             </div>
           </div>
 
           {/* Center Score & Broadcast Clock */}
-          <div className="text-center shrink-0 px-2">
+          <div className="text-center shrink-0 px-1.5 sm:px-2">
             <div
-              className="font-mono text-2xl sm:text-4xl font-bold tabular-nums tracking-wider text-white leading-none"
+              className="font-mono text-2xl sm:text-4xl font-bold tabular-nums tracking-wider text-white leading-none whitespace-nowrap"
               data-testid="match-score"
             >
               {viewPhase === 'preview' ? 'VS' : `${displayedHomeScore} - ${displayedAwayScore}`}
             </div>
-            <div className="mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#162920] border border-[#294336] text-[10px] sm:text-xs font-mono font-semibold text-[#86EFAC] tabular-nums">
+            <div className="mt-1.5 inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-0.5 rounded-full bg-[#162920] border border-[#294336] text-[10px] sm:text-xs font-mono font-semibold text-[#86EFAC] tabular-nums whitespace-nowrap">
               {viewPhase === 'live' && !visualPause && (
                 <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E] animate-pulse" />
               )}
@@ -484,66 +500,79 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
           </div>
 
           {/* Away Team */}
-          <div className="flex items-center gap-2.5 sm:gap-3.5 min-w-0 justify-end">
-            <div className="text-right min-w-0">
-              <div className="font-display text-base sm:text-2xl font-bold leading-tight truncate text-white">
+          <div className="flex flex-col-reverse sm:flex-row items-center gap-1.5 sm:gap-3.5 min-w-0 sm:justify-end text-center sm:text-right">
+            <div className="min-w-0 w-full">
+              <div className="font-display text-sm sm:text-2xl font-bold leading-tight line-clamp-2 sm:truncate text-white">
                 {awayClub.clubName}
               </div>
-              <div className="text-[11px] sm:text-xs text-[#8DA497] truncate">
+              <div className="hidden sm:block text-xs text-[#8DA497] truncate">
                 {awayRedCards > 0 && viewPhase === 'live' && (
                   <span className="mr-1.5 text-[#FCA5A5] font-mono">🟥×{awayRedCards}</span>
                 )}
                 Visitante · {awayClub.tactics.formation}
               </div>
+              {awayRedCards > 0 && viewPhase === 'live' && (
+                <div className="sm:hidden text-[10px] text-[#FCA5A5] font-mono">🟥×{awayRedCards}</div>
+              )}
             </div>
-            <ClubCrest
-              primaryColor={awayClub.primaryColor}
-              secondaryColor={awayClub.secondaryColor}
-              shortName={awayClub.shortName}
-              crest={awayClub.crest}
-              crestShape={awayClub.crestShape}
-              crestPattern={awayClub.crestPattern}
-              size={44}
-            />
+            <span className="sm:hidden shrink-0">
+              <ClubCrest
+                primaryColor={awayClub.primaryColor}
+                secondaryColor={awayClub.secondaryColor}
+                shortName={awayClub.shortName}
+                crest={awayClub.crest}
+                crestShape={awayClub.crestShape}
+                crestPattern={awayClub.crestPattern}
+                size={36}
+              />
+            </span>
+            <span className="hidden sm:inline-flex shrink-0">
+              <ClubCrest
+                primaryColor={awayClub.primaryColor}
+                secondaryColor={awayClub.secondaryColor}
+                shortName={awayClub.shortName}
+                crest={awayClub.crest}
+                crestShape={awayClub.crestShape}
+                crestPattern={awayClub.crestPattern}
+                size={44}
+              />
+            </span>
           </div>
         </div>
 
-        {/* Sub-Toolbar (Always pinned) */}
-        <div className="shrink-0 px-3.5 sm:px-5 py-2 bg-[#13221A] border-b border-[#24392E] flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div className="flex items-center gap-2">
+        {/* Sub-Toolbar (Always pinned; Sound & Close strictly right-aligned) */}
+        <div className="shrink-0 px-3 sm:px-5 py-2 bg-[#13221A] border-b border-[#24392E] flex items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
             {viewPhase === 'live' && (
               <>
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#1B3025] text-[#86EFAC] font-mono text-[11px] font-semibold">
-                  <Radio className="w-3.5 h-3.5" />
-                  {isArcade
-                    ? 'Modo Arcade · 1 min (eventos clave)'
-                    : "Tiempo real · 6 min reales (90+4')"}
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#1B3025] text-[#86EFAC] font-mono text-[11px] font-semibold whitespace-nowrap shrink-0">
+                  <Radio className="w-3.5 h-3.5 animate-pulse shrink-0" />
+                  En directo
                 </span>
                 <button
                   type="button"
                   onClick={skipToFullTime}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#1F3429] hover:bg-[#2A4537] border border-[#325142] text-[#FDE047] font-semibold transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#1F3429] hover:bg-[#2A4537] border border-[#325142] text-[#FDE047] font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
                   title="Saltar la animación y ver directamente el marcador y el resumen del partido"
                 >
-                  <FastForward className="w-3.5 h-3.5" />
+                  <FastForward className="w-3.5 h-3.5 shrink-0" />
                   Ir al Final
                 </button>
               </>
             )}
             {viewPhase === 'preview' && (
-              <span className="text-[#9BB0A4] font-medium">
-                Match Center · Previa de la Jornada {match.round} ·{' '}
-                {isArcade ? '1 min · Modo Arcade' : '6 min reales'}
+              <span className="text-[#9BB0A4] font-medium truncate">
+                Match Center · Previa de la Jornada {match.round}
               </span>
             )}
             {viewPhase === 'summary' && (
-              <span className="text-[#86EFAC] font-medium">
+              <span className="text-[#86EFAC] font-medium truncate">
                 Match Center · Acta Final, Estadísticas y MVP
               </span>
             )}
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1 shrink-0 ml-auto">
             <button
               type="button"
               onClick={() => {

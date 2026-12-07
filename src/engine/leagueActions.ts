@@ -963,10 +963,12 @@ export function startLeagueSeason(league: LeagueState): LeagueState {
     return c;
   });
 
-  const targetCount = Math.min(
-    league.maxTeams,
-    Math.max(10, ensuredApproved.length % 2 === 0 ? ensuredApproved.length : ensuredApproved.length + 1)
-  );
+  // Always fill with AI bots up to the exact configured league size (`league.maxTeams`, even count 10..20)
+  const configuredTarget = Math.max(10, Math.min(20, Math.round(league.maxTeams || 10)));
+  const evenConfigured = configuredTarget % 2 === 0 ? configuredTarget : Math.min(20, configuredTarget + 1);
+  const evenApproved =
+    ensuredApproved.length % 2 === 0 ? ensuredApproved.length : ensuredApproved.length + 1;
+  const targetCount = Math.max(evenConfigured, evenApproved);
   const botsNeeded = Math.max(0, targetCount - ensuredApproved.length);
   const botPack = generateBotClubsAndPlayers(
     botsNeeded,
@@ -974,7 +976,8 @@ export function startLeagueSeason(league: LeagueState): LeagueState {
     league.currentSeason,
     `${league.id}_s${league.currentSeason}`,
     usedNames,
-    league.initialBudget ?? DEFAULT_INITIAL_BUDGET
+    league.initialBudget ?? DEFAULT_INITIAL_BUDGET,
+    ensuredApproved.map((c) => c.shortName)
   );
 
   let finalClubs = [...ensuredApproved, ...botPack.clubs];
@@ -1325,7 +1328,8 @@ export function placeBlindMarketBid(
     playerId,
     league.transferOffers
   );
-  if (cleanAmount <= player.marketValue || cleanAmount > availableBudget) return league;
+  // Minimum valid blind bid is >= player.marketValue (strictly rejecting only amounts below marketValue)
+  if (cleanAmount < player.marketValue || cleanAmount > availableBudget) return league;
 
   const filtered = league.marketBids.filter(
     (b) => !(b.clubId === clubId && b.playerId === playerId)

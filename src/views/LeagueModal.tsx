@@ -471,13 +471,13 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
           </button>
         </div>
 
-        {/* Mode Switcher */}
-        <div className="shrink-0 px-4 sm:px-5 pt-3.5 flex flex-wrap items-center gap-2 border-b border-[var(--border-inner)] pb-3">
+        {/* Mode Switcher: on mobile, Liga Actual on row 1 + Create/Join side-by-side on row 2 */}
+        <div className="shrink-0 px-3.5 sm:px-5 pt-2.5 sm:pt-3.5 pb-2.5 sm:pb-3 border-b border-[var(--border-inner)] flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-1.5 sm:gap-2">
           {activeLeague && (
             <button
               type="button"
               onClick={() => setMode('manage')}
-              className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg cursor-pointer transition-colors ${mode === 'manage' || mode === 'edit-club'
+              className={`w-full sm:w-auto px-3 sm:px-3.5 py-1.5 text-xs font-semibold rounded-lg cursor-pointer transition-colors truncate text-left sm:text-center ${mode === 'manage' || mode === 'edit-club'
                   ? 'bg-[#14201A] dark:bg-[#1E3529] text-white'
                   : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                 }`}
@@ -485,28 +485,30 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
               Liga Actual ({activeLeague.name})
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => setMode('create')}
-            className={`inline-flex items-center gap-1 px-3.5 py-1.5 text-xs font-semibold rounded-lg cursor-pointer transition-colors ${mode === 'create'
-                ? 'bg-[var(--accent-primary)] text-white'
-                : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-              }`}
-          >
-            <Plus className="w-3.5 h-3.5" />
-            Crear Nueva Liga
-          </button>
-          <button
-            type="button"
-            onClick={() => setMode('join')}
-            className={`inline-flex items-center gap-1 px-3.5 py-1.5 text-xs font-semibold rounded-lg cursor-pointer transition-colors ${mode === 'join'
-                ? 'bg-[var(--accent-primary)] text-white'
-                : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-              }`}
-          >
-            <UserPlus className="w-3.5 h-3.5" />
-            Unirse con Código
-          </button>
+          <div className="grid grid-cols-2 sm:flex items-center gap-1.5 sm:gap-2">
+            <button
+              type="button"
+              onClick={() => setMode('create')}
+              className={`inline-flex items-center justify-center gap-1 px-2.5 sm:px-3.5 py-1.5 text-xs font-semibold rounded-lg cursor-pointer transition-colors whitespace-nowrap ${mode === 'create'
+                  ? 'bg-[var(--accent-primary)] text-white'
+                  : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+            >
+              <Plus className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">Crear Nueva Liga</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setMode('join')}
+              className={`inline-flex items-center justify-center gap-1 px-2.5 sm:px-3.5 py-1.5 text-xs font-semibold rounded-lg cursor-pointer transition-colors whitespace-nowrap ${mode === 'join'
+                  ? 'bg-[var(--accent-primary)] text-white'
+                  : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+            >
+              <UserPlus className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">Unirse con Código</span>
+            </button>
+          </div>
         </div>
 
         {/* Scrollable Content */}

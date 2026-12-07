@@ -15,6 +15,7 @@ import {
   formatExactMoney,
   getEffectiveOvr,
   getEffectiveTeamOvr,
+  getFatigueTooltip,
   getOutOfPositionTooltip,
   getPlayerAgeStage,
   getPositionCompatibility,
@@ -25,6 +26,7 @@ import {
   isPlayerKnocked,
   POSITION_TACTICAL_ORDER,
 } from '../engine/calculations';
+import { ENERGY_BALANCE, getEnergyFatiguePenaltyPct } from '../config/careerBalance';
 import { getCountryInfo } from '../engine/nationalities';
 import { buildAutoLineup } from '../engine/generators';
 import { CountryFlag } from '../components/CountryFlag';
@@ -52,10 +54,10 @@ interface SquadTabProps {
   onToggleForSale: (playerId: string) => void;
 }
 
-const MENTALITIES: { id: Mentality; label: string; desc: string }[] = [
-  { id: 'defensive', label: 'Defensiva', desc: '+9% Defensa · -9% Ataque' },
-  { id: 'balanced', label: 'Equilibrada', desc: 'Balance estándar' },
-  { id: 'offensive', label: 'Ofensiva', desc: '+9% Ataque · -8% Defensa' },
+const MENTALITIES: { id: Mentality; label: string }[] = [
+  { id: 'defensive', label: 'Defensiva' },
+  { id: 'balanced', label: 'Equilibrada' },
+  { id: 'offensive', label: 'Ofensiva' },
 ];
 
 const TIER_RANK: Record<PlayerTier, number> = {
@@ -806,8 +808,8 @@ export const SquadTab: React.FC<SquadTabProps> = ({
             return null;
           })()}
 
-          {/* Interactive 2D Mowed-Grass Pitch */}
-          <div className="relative w-full aspect-[4/3] sm:aspect-[16/11] pitch-stripes rounded-lg border-2 border-[#14532D] overflow-visible select-none">
+          {/* Interactive 2D Mowed-Grass Pitch (taller vertical ratio on mobile so 4-5 lines never overlap) */}
+          <div className="relative w-full min-h-[490px] sm:min-h-0 sm:aspect-[16/11] pitch-stripes rounded-lg border-2 border-[#14532D] overflow-visible select-none">
             {/* Clipped pitch markings */}
             <div className="absolute inset-0 rounded-[6px] overflow-hidden pointer-events-none">
               <div className="absolute inset-3 border border-white/50 rounded-sm" />
@@ -828,6 +830,9 @@ export const SquadTab: React.FC<SquadTabProps> = ({
               const outOfPos = compat.isOutOfPosition;
               const isMinor = compat.severity === 'minor';
               const isSevere = compat.severity === 'severe' || compat.severity === 'critical';
+              const fatiguePct = getEnergyFatiguePenaltyPct(player.stamina);
+              const isFatigued = fatiguePct > 0;
+              const isHeavyFatigue = player.stamina < 30;
               const tooltip = getOutOfPositionTooltip(player, slot.position) ?? undefined;
               const slotFullName = getPositionFullName(slot.position);
 
@@ -839,7 +844,7 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                   ? 'ring-3 ring-[#FDE047] bg-[#FDE047]'
                   : isUnavailable
                     ? 'ring-2 ring-[#EF4444] bg-[#DC2626]/40 shadow-[0_0_16px_rgba(239,68,68,0.85)] opacity-85'
-                    : isKnocked
+                    : isKnocked || isHeavyFatigue
                       ? 'ring-2 ring-[#F59E0B] bg-[#F59E0B]/25 shadow-[0_0_12px_rgba(245,158,11,0.65)]'
                       : outOfPos
                         ? isSevere
@@ -855,7 +860,11 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                   : isMinor
                     ? 'bg-[#B45309]/95 border border-[#FCD34D] text-[#FEF9C3] shadow-sm'
                     : 'bg-[#D97706] border border-[#FDE68A] text-[#FFFBEB] shadow-sm'
-                : 'bg-[#0B1410] text-white';
+                : isHeavyFatigue
+                  ? 'bg-[#DC2626] border border-[#FCA5A5] text-white shadow-sm'
+                  : isFatigued
+                    ? 'bg-[#B45309] border border-[#FCD34D] text-[#FEF9C3] shadow-sm'
+                    : 'bg-[#0B1410] text-white';
 
               const penaltyPillClass = isSevere
                 ? 'bg-[rgba(220,38,38,0.34)] border border-[#EF4444] text-[#FEE2E2] shadow-[0_1px_6px_rgba(220,38,38,0.45)]'
@@ -878,7 +887,7 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                   onClick={() => handleSelectForSwap(player.id)}
                   title={
                     tooltip ??
-                    `${player.name} (${countryName}, ${player.age} años) · ${slot.position} (${slotFullName})`
+                    `${player.name} (${countryName}, ${player.age} años) · ${slot.position} (${slotFullName}) · Energía ${player.stamina}%`
                   }
                   aria-label={
                     tooltip
@@ -896,8 +905,8 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                           : 'hover:scale-105 z-10'
                   }`}
                 >
-                  {/* Visual hover/focus tooltip for out-of-position players */}
-                  {outOfPos && tooltip && !isDragging && (
+                  {/* Visual hover/focus tooltip for out-of-position, knock, or low-energy fatigue */}
+                  {tooltip && !isDragging && (
                     <span
                       role="tooltip"
                       className="pointer-events-none opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity absolute -top-9 left-1/2 -translate-x-1/2 px-2 py-1 rounded-md bg-[#09120D]/95 border border-white/20 text-[10px] font-medium text-white whitespace-nowrap shadow-xl z-40"
@@ -907,27 +916,40 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                   )}
 
                   <div className={`relative rounded-md p-0.5 transition-all ${avatarFrameClass}`}>
-                    <PlayerAvatar
-                      seed={player.avatarSeed}
-                      tier={getTierFromOvr(player.ovr)}
-                      primaryColor={myClub.primaryColor}
-                      secondaryColor={myClub.secondaryColor}
-                      size={36}
-                    />
+                    <span className="sm:hidden block">
+                      <PlayerAvatar
+                        seed={player.avatarSeed}
+                        tier={getTierFromOvr(player.ovr)}
+                        primaryColor={myClub.primaryColor}
+                        secondaryColor={myClub.secondaryColor}
+                        size={32}
+                      />
+                    </span>
+                    <span className="hidden sm:block">
+                      <PlayerAvatar
+                        seed={player.avatarSeed}
+                        tier={getTierFromOvr(player.ovr)}
+                        primaryColor={myClub.primaryColor}
+                        secondaryColor={myClub.secondaryColor}
+                        size={36}
+                      />
+                    </span>
                     <span
-                      className={`absolute -top-1.5 -right-1.5 px-1 font-mono text-[10px] font-bold rounded tabular-nums ${ovrBadgeClass}`}
+                      className={`absolute -top-1 -right-1 sm:-top-1.5 sm:-right-1.5 px-1 font-mono text-[9px] sm:text-[10px] font-bold leading-tight rounded tabular-nums ${ovrBadgeClass}`}
                     >
                       {effOvr}
                     </span>
                     {player.progression && (
-                      <span className="absolute -bottom-1.5 -left-1.5">
+                      <span className="hidden sm:inline-flex absolute -bottom-1.5 -left-1.5">
                         <PlayerProgressionBadge player={player} compact />
                       </span>
                     )}
                   </div>
 
-                  <div className="mt-0.5 inline-flex items-center gap-1 px-1.5 py-0.5 bg-[#0B1410]/85 rounded text-[10px] font-semibold text-white whitespace-nowrap max-w-[104px]">
-                    <CountryFlag code={player.nationality} size={12} showTooltip={false} />
+                  <div className="mt-0.5 inline-flex items-center gap-0.5 sm:gap-1 px-1 sm:px-1.5 py-[1px] sm:py-0.5 bg-[#0B1410]/85 rounded text-[9px] sm:text-[10px] font-semibold text-white whitespace-nowrap max-w-[64px] sm:max-w-[104px]">
+                    <span className="hidden sm:inline-flex shrink-0">
+                      <CountryFlag code={player.nationality} size={12} showTooltip={false} />
+                    </span>
                     <span className="truncate">
                       {player.name.split(' ').slice(1).join(' ') || player.name}
                     </span>
@@ -939,16 +961,28 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                     </div>
                   ) : outOfPos ? (
                     <div
-                      className={`mt-0.5 inline-flex items-center gap-0.5 text-[9px] font-mono font-bold px-1.5 py-0.5 rounded backdrop-blur-[2px] whitespace-nowrap ${penaltyPillClass}`}
+                      className={`mt-0.5 inline-flex items-center gap-0.5 text-[8px] sm:text-[9px] font-mono font-bold px-1 sm:px-1.5 py-[1px] sm:py-0.5 rounded backdrop-blur-[2px] whitespace-nowrap ${penaltyPillClass}`}
                     >
-                      {!isMinor && <span>⚠</span>}
+                      {!isMinor && <span className="hidden sm:inline">⚠</span>}
                       <span>
                         {slot.position} -{compat.penaltyPct}%
                       </span>
                     </div>
+                  ) : isFatigued ? (
+                    <div
+                      className={`mt-0.5 inline-flex items-center gap-0.5 text-[8px] sm:text-[9px] font-mono font-bold px-1 rounded whitespace-nowrap ${
+                        isHeavyFatigue
+                          ? 'bg-[#DC2626]/85 text-white'
+                          : 'bg-[#B45309]/85 text-[#FEF3C7]'
+                      }`}
+                    >
+                      <span>{slot.position}</span>
+                      <span>· {player.stamina}%</span>
+                    </div>
                   ) : (
-                    <div className="text-[9px] font-mono text-[#D1FAE5] bg-[#0B1410]/70 px-1 rounded whitespace-nowrap">
-                      {slot.position} · {player.stamina}%
+                    <div className="mt-0.5 text-[8px] sm:text-[9px] font-mono text-[#D1FAE5] bg-[#0B1410]/70 px-1 rounded whitespace-nowrap">
+                      <span>{slot.position}</span>
+                      <span className="hidden sm:inline"> · {player.stamina}%</span>
                     </div>
                   )}
                 </button>
@@ -959,8 +993,8 @@ export const SquadTab: React.FC<SquadTabProps> = ({
 
         {/* Mentality + Bench + Wage Bill (5 cols) */}
         <section className="lg:col-span-5 space-y-5">
-          {/* Mentality Selector */}
-          <div className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-5">
+          {/* Mentality Selector (clean titles only) */}
+          <div className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-4 sm:p-5">
             <h3 className="font-display text-xl font-bold text-[var(--text-primary)]">
               Mentalidad del Equipo
             </h3>
@@ -975,16 +1009,13 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                       setDraftTactics((prev) => ({ ...prev, mentality: m.id }));
                       setJustSaved(false);
                     }}
-                    className={`p-2.5 rounded-lg border text-left transition-colors cursor-pointer ${
+                    className={`py-2.5 px-2 rounded-lg border text-center transition-colors cursor-pointer ${
                       active
-                        ? 'bg-[var(--bg-highlight)] border-[var(--accent-primary)] text-[var(--text-primary)]'
-                        : 'bg-[var(--bg-elevated)] border-[var(--border-inner)] text-[var(--text-secondary)] hover:border-[var(--accent-primary)]/60 hover:bg-[var(--bg-hover)]'
+                        ? 'bg-[var(--bg-highlight)] border-[var(--accent-primary)] text-[var(--accent-bright)] shadow-2xs'
+                        : 'bg-[var(--bg-elevated)] border-[var(--border-inner)] text-[var(--text-secondary)] hover:border-[var(--accent-primary)]/60 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
                     }`}
                   >
-                    <div className="text-xs font-bold text-[var(--text-primary)]">{m.label}</div>
-                    <div className="text-[11px] text-[var(--text-secondary)] mt-0.5 leading-tight">
-                      {m.desc}
-                    </div>
+                    <div className="text-xs sm:text-sm font-bold leading-none">{m.label}</div>
                   </button>
                 );
               })}
@@ -1012,7 +1043,7 @@ export const SquadTab: React.FC<SquadTabProps> = ({
               )}
             </div>
             <p className="text-xs text-[var(--text-secondary)] mt-0.5">
-              Los suplentes recuperan +18% energía en cada partido para rotar.
+              Los suplentes recuperan +{ENERGY_BALANCE.benchRecovery}% energía en cada partido para rotar.
             </p>
 
             <div className="mt-3 space-y-2 max-h-[250px] overflow-y-auto match-scrollbar pr-1">
@@ -1205,25 +1236,58 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                 const tierTheme = TIER_STYLES[tier];
                 const ageStage = getPlayerAgeStage(p.age);
                 const country = getCountryInfo(p.nationality);
+                const fatiguePct = getEnergyFatiguePenaltyPct(p.stamina);
+                const fatigueTip = getFatigueTooltip(p) ?? undefined;
                 return (
                   <tr key={p.id} className={`${tierTheme.rowBg} transition-colors`}>
-                    <td className="py-2.5 px-4">
-                      <div className="flex items-center gap-3">
-                        <PlayerAvatar
-                          seed={p.avatarSeed}
-                          tier={tier}
-                          primaryColor={myClub.primaryColor}
-                          secondaryColor={myClub.secondaryColor}
-                          size={38}
-                        />
+                    <td className="py-2 px-3 sm:py-2.5 sm:px-4">
+                      <div className="flex items-center gap-2.5 sm:gap-3">
+                        <span className="sm:hidden shrink-0">
+                          <PlayerAvatar
+                            seed={p.avatarSeed}
+                            tier={tier}
+                            primaryColor={myClub.primaryColor}
+                            secondaryColor={myClub.secondaryColor}
+                            size={34}
+                          />
+                        </span>
+                        <span className="hidden sm:inline-flex shrink-0">
+                          <PlayerAvatar
+                            seed={p.avatarSeed}
+                            tier={tier}
+                            primaryColor={myClub.primaryColor}
+                            secondaryColor={myClub.secondaryColor}
+                            size={38}
+                          />
+                        </span>
                         <div className="min-w-0">
-                          <div className="flex items-center gap-1.5 font-semibold text-[var(--text-primary)] flex-wrap">
-                            <CountryFlag code={p.nationality} size={16} />
-                            <span>{p.name}</span>
-                            <PlayerStatusBadges player={p} />
+                          <div className="flex items-center gap-1.5 font-semibold text-xs sm:text-sm text-[var(--text-primary)] whitespace-nowrap">
+                            <span className="hidden sm:inline-flex shrink-0">
+                              <CountryFlag code={p.nationality} size={15} />
+                            </span>
+                            <span className="truncate max-w-[155px] sm:max-w-none">{p.name}</span>
+                            <PlayerStatusBadges player={p} compact />
                           </div>
-                          <div className="text-[11px] text-[var(--text-secondary)]">
-                            {country.name} · {isStarter ? 'Titular' : 'Suplente'} · Energía {p.stamina}%
+                          <div className="mt-0.5 flex items-center gap-1 text-[11px] text-[var(--text-secondary)] whitespace-nowrap">
+                            <span className="sm:hidden inline-flex shrink-0">
+                              <CountryFlag code={p.nationality} size={13} showTooltip={false} />
+                            </span>
+                            <span>{country.name}</span>
+                            <span>·</span>
+                            <span>{isStarter ? 'Titular' : 'Suplente'}</span>
+                            <span>·</span>
+                            <span
+                              title={fatigueTip}
+                              className={
+                                fatiguePct > 0
+                                  ? p.stamina < 30
+                                    ? 'font-semibold text-[#DC2626] dark:text-[#FCA5A5] cursor-help underline decoration-dotted'
+                                    : 'font-semibold text-[#B45309] dark:text-[#FCD34D] cursor-help underline decoration-dotted'
+                                  : undefined
+                              }
+                            >
+                              {p.stamina}%{fatiguePct > 0 ? ` (-${fatiguePct}%)` : ''}
+                            </span>
                           </div>
                         </div>
                       </div>

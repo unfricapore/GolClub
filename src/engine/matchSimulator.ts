@@ -38,7 +38,12 @@ import {
   type PositionCompatibility,
 } from './calculations';
 import { createSeededRng } from './generators';
-import { applyAgeWeightedStatGain } from '../config/careerBalance';
+import {
+  applyAgeWeightedStatGain,
+  computeMatchStaminaDelta,
+  ENERGY_BALANCE,
+  getEnergyPerformanceMultiplier,
+} from '../config/careerBalance';
 
 export const REAL_MATCH_DURATION_MS = 6 * 60 * 1000; // 6 real minutes (360s) = 94 match minutes (~3.83s/match min)
 export const ARCADE_MATCH_DURATION_MS = 60 * 1000; // 1 real minute (60s) = 94 match minutes (~0.64s/match min)
@@ -114,7 +119,7 @@ function getMentalityMods(mentality: Mentality): { atk: number; def: number } {
 }
 
 function getPlayerStaminaFactor(p: Player): number {
-  return 0.72 + (Math.max(10, p.stamina) / 100) * 0.28;
+  return getEnergyPerformanceMultiplier(p.stamina);
 }
 
 /**
@@ -134,9 +139,8 @@ export function pickBestInjurySubstitute(
 
   for (const candidate of eligible) {
     const effOvr = getEffectiveOvr(candidate, slotPosition);
-    const staminaFactor = getPlayerStaminaFactor(candidate);
     const knockBias = isPlayerKnocked(candidate) ? -1.5 : 0;
-    const score = effOvr * staminaFactor + knockBias;
+    const score = effOvr + knockBias;
     if (score > bestScore) {
       bestScore = score;
       best = candidate;
@@ -440,8 +444,11 @@ export function rollMedicalIncident(
  */
 export function getMedicalRiskMultiplier(player: Pick<Player, 'stamina' | 'age'>): number {
   let mult = 1.0;
-  if (player.stamina < 25) mult *= 2.3;
-  else if (player.stamina < 45) mult *= 1.55;
+  if (player.stamina < ENERGY_BALANCE.injuryRisk.highThreshold) {
+    mult *= ENERGY_BALANCE.injuryRisk.highMultiplier;
+  } else if (player.stamina < ENERGY_BALANCE.injuryRisk.moderateThreshold) {
+    mult *= ENERGY_BALANCE.injuryRisk.moderateMultiplier;
+  }
 
   if (player.age >= 34) mult *= 1.65;
   else if (player.age >= 31) mult *= 1.35;
@@ -1576,10 +1583,12 @@ export function applyMatchSettlement(
     const part = participation.get(p.id);
     const minutesPlayed = part?.minutesPlayed ?? 0;
 
-    // 1. Proportional stamina drain for minutes played, or +18 recovery if rested (0 min)
-    const staminaDelta =
-      minutesPlayed > 0 ? -Math.round(14 * (minutesPlayed / 90)) : 18;
-    const nextStamina = Math.max(15, Math.min(100, p.stamina + staminaDelta));
+    // 1. Proportional stamina drain (~7% per 90') or bench recovery (+17% for 0 min) from ENERGY_BALANCE
+    const staminaDelta = computeMatchStaminaDelta(minutesPlayed);
+    const nextStamina = Math.max(
+      ENERGY_BALANCE.minStamina,
+      Math.min(ENERGY_BALANCE.maxStamina, p.stamina + staminaDelta)
+    );
 
     // 2. Tick down PRE-MATCH injuries and suspensions (-1 round served during this round)
     let healthStatus = getPlayerHealthStatus(p);

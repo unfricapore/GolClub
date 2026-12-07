@@ -30,6 +30,34 @@ interface MatchSummaryViewProps {
   onClose: () => void;
 }
 
+/**
+ * Clean football boot SVG icon used for assists in Match Summary ratings
+ * (clearly distinct from yellow/red disciplinary cards).
+ */
+const AssistBootIcon: React.FC<{ className?: string }> = ({ className = 'w-3.5 h-3.5' }) => (
+  <svg
+    viewBox="0 0 20 14"
+    fill="none"
+    aria-hidden="true"
+    className={`inline-block shrink-0 ${className}`}
+  >
+    <path
+      d="M2 3.2C2 2.4 2.7 2 3.4 2.3L5.6 3.5C6.4 3.9 7.3 3.7 7.8 3L8.5 2.1C8.9 1.6 9.7 1.7 10 2.3L12.1 5.6C12.7 6.5 13.7 7.1 14.8 7.3L17.3 7.7C18.3 7.9 19 8.7 19 9.7C19 10.7 18.2 11.4 17.2 11.4H3.2C2.5 11.4 2 10.9 2 10.2V3.2Z"
+      fill="currentColor"
+    />
+    <path
+      d="M9.7 4.4L11 5.1M11.1 5.9L12.4 6.5"
+      stroke="#0B1410"
+      strokeWidth="1.2"
+      strokeLinecap="round"
+    />
+    <rect x="3.2" y="11.4" width="1.6" height="2" rx="0.4" fill="currentColor" />
+    <rect x="6.6" y="11.4" width="1.6" height="2" rx="0.4" fill="currentColor" />
+    <rect x="11.8" y="11.4" width="1.6" height="2" rx="0.4" fill="currentColor" />
+    <rect x="15.4" y="11.4" width="1.6" height="2" rx="0.4" fill="currentColor" />
+  </svg>
+);
+
 function getRatingPillClass(rating: number): string {
   if (rating >= 8.0) {
     return 'bg-[#FEF3C7] text-[#854D0E] border border-[#F5C84B] font-bold';
@@ -259,13 +287,33 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
       <div className="divide-y divide-[#1E3127]">
         {list.map((p) => {
           const isMvp = p.playerId === analytics.mvpPlayerId;
+          const perf = isArcade
+            ? getMatchPerformanceStatChange(p.rating, p.position, isMvp)
+            : null;
+          const perfBadge = perf ? (
+            <span
+              title={
+                settledClicked
+                  ? `Stat ${STAT_SHORT_LABELS[perf.statKey]} modificado por rendimiento`
+                  : `Evolución por rendimiento`
+              }
+              className={`font-mono text-[10px] font-bold px-1.5 py-0.5 rounded border tabular-nums whitespace-nowrap shrink-0 ${
+                perf.delta > 0
+                  ? 'bg-[#15803D]/25 border-[#4ADE80]/50 text-[#86EFAC]'
+                  : 'bg-[#991B1B]/30 border-[#F87171]/50 text-[#FCA5A5]'
+              }`}
+            >
+              {perf.delta > 0 ? `▲ +${perf.delta}` : `▼ ${perf.delta}`} {STAT_SHORT_LABELS[perf.statKey]}
+            </span>
+          ) : null;
+
           return (
             <div
               key={p.playerId}
-              className={`px-3.5 py-2 flex items-center justify-between gap-2 ${isMvp ? 'bg-[#2C2813]/70' : 'hover:bg-[#192C22]'
+              className={`px-3 sm:px-3.5 py-2 flex items-center justify-between gap-2 ${isMvp ? 'bg-[#2C2813]/70' : 'hover:bg-[#192C22]'
                 }`}
             >
-              <div className="flex items-center gap-2.5 min-w-0">
+              <div className="flex items-center gap-2.5 min-w-0 flex-1">
                 <PlayerAvatar
                   seed={p.avatarSeed}
                   tier={p.tier}
@@ -274,7 +322,7 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
                   size={30}
                   darkFrame
                 />
-                <div className="min-w-0">
+                <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5 min-w-0">
                     {p.nationality && <CountryFlag code={p.nationality} size={14} />}
                     <span className="text-xs font-semibold text-white truncate">{p.name}</span>
@@ -285,7 +333,7 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
                       </span>
                     )}
                   </div>
-                  <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono text-[#8DA497]">
+                  <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[10px] font-mono text-[#8DA497]">
                     <span
                       title={getPositionFullName(p.position)}
                       className="font-bold text-[#C4D4CA] cursor-help"
@@ -294,7 +342,15 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
                     </span>
                     {typeof p.age === 'number' && <span>· {p.age}a</span>}
                     {p.goals > 0 && <span className="text-[#FDE047]">⚽×{p.goals}</span>}
-                    {p.assists > 0 && <span className="text-[#86EFAC]">🅰️×{p.assists}</span>}
+                    {p.assists > 0 && (
+                      <span
+                        title={`${p.assists} ${p.assists === 1 ? 'asistencia' : 'asistencias'}`}
+                        className="inline-flex items-center gap-0.5 text-[#38BDF8] font-bold"
+                      >
+                        <AssistBootIcon className="w-3.5 h-2.5" />
+                        <span>×{p.assists}</span>
+                      </span>
+                    )}
                     {p.position === 'POR' && p.saves > 0 && (
                       <span className="text-[#7DD3FC]">🧤×{p.saves}</span>
                     )}
@@ -316,32 +372,14 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
                     {typeof p.minutesPlayed === 'number' && p.minutesPlayed < 90 && (
                       <span className="text-[#6D8578]">({p.minutesPlayed}&apos;)</span>
                     )}
+                    {/* Mobile: show perf stat pill cleanly in row 2 so player name stays wide & legible */}
+                    {perfBadge && <span className="sm:hidden inline-flex">{perfBadge}</span>}
                   </div>
                 </div>
               </div>
 
               <div className="flex items-center gap-1.5 shrink-0">
-                {isArcade && (() => {
-                  const perf = getMatchPerformanceStatChange(p.rating, p.position, isMvp);
-                  if (!perf) return null;
-                  const positive = perf.delta > 0;
-                  return (
-                    <span
-                      title={
-                        settledClicked
-                          ? `Stat ${STAT_SHORT_LABELS[perf.statKey]} modificado por rendimiento`
-                          : `Se aplicará al liquidar la jornada`
-                      }
-                      className={`font-mono text-[10px] font-bold px-1.5 py-0.5 rounded border tabular-nums ${
-                        positive
-                          ? 'bg-[#15803D]/25 border-[#4ADE80]/50 text-[#86EFAC]'
-                          : 'bg-[#991B1B]/30 border-[#F87171]/50 text-[#FCA5A5]'
-                      }`}
-                    >
-                      {positive ? `▲ +${perf.delta}` : `▼ ${perf.delta}`} {STAT_SHORT_LABELS[perf.statKey]}
-                    </span>
-                  );
-                })()}
+                {perfBadge && <span className="hidden sm:inline-flex">{perfBadge}</span>}
                 <span
                   className={`font-mono text-xs px-2 py-0.5 rounded-md tabular-nums shrink-0 ${getRatingPillClass(
                     p.rating
@@ -646,17 +684,17 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
             </div>
           )}
 
-          {/* Arcade Mode: Match Performance Stat Evolution Summary */}
+          {/* Match Performance Stat Evolution Summary */}
           {isArcade && arcadePerfEntries.length > 0 && (
             <div className="p-4 bg-[#13221A] border border-[#24392E] rounded-xl space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <div className="text-xs font-bold text-white flex items-center gap-1.5">
                   <TrendingUp className="w-3.5 h-3.5 text-[#86EFAC]" />
-                  Evolución por Rendimiento · Modo Arcade
+                  Evolución por Rendimiento
                 </div>
-                <span className="text-[11px] text-[#8DA497]">
-                  {settledClicked ? 'Aplicado a tus jugadores' : 'Se aplicará al liquidar'}
-                </span>
+                {settledClicked && (
+                  <span className="text-[11px] text-[#8DA497]">Aplicado a tus jugadores</span>
+                )}
               </div>
               <div className="flex flex-wrap gap-2">
                 {arcadePerfEntries.map(({ rating: r, statKey, delta }) => {
@@ -689,32 +727,41 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
 
           {/* Mirrored Team Comparison Bars */}
           <div className="p-4 bg-[#13221A] border border-[#24392E] rounded-xl space-y-3.5">
-            <div className="flex items-center justify-between text-xs font-semibold text-[#C4D4CA] pb-2 border-b border-[#24392E]">
-              <span className="inline-flex items-center gap-2">
-                <ClubCrest
-                  primaryColor={homeClub.primaryColor}
-                  secondaryColor={homeClub.secondaryColor}
-                  shortName={homeClub.shortName}
-                  crest={homeClub.crest}
-                  crestShape={homeClub.crestShape}
-                  crestPattern={homeClub.crestPattern}
-                  size={22}
-                />
-                {homeClub.clubName}
-              </span>
-              <span className="text-[#8DA497] font-mono text-[11px]">ESTADÍSTICAS</span>
-              <span className="inline-flex items-center gap-2">
-                {awayClub.clubName}
-                <ClubCrest
-                  primaryColor={awayClub.primaryColor}
-                  secondaryColor={awayClub.secondaryColor}
-                  shortName={awayClub.shortName}
-                  crest={awayClub.crest}
-                  crestShape={awayClub.crestShape}
-                  crestPattern={awayClub.crestPattern}
-                  size={22}
-                />
-              </span>
+            <div className="pb-2.5 border-b border-[#24392E] space-y-2 sm:space-y-0">
+              {/* Mobile-only centered ESTADÍSTICAS label on its own clean top row */}
+              <div className="sm:hidden text-center text-[#8DA497] font-mono text-[11px] tracking-wider font-semibold">
+                ESTADÍSTICAS
+              </div>
+              <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 text-xs font-semibold text-[#C4D4CA]">
+                <span className="inline-flex items-center gap-2 min-w-0">
+                  <ClubCrest
+                    primaryColor={homeClub.primaryColor}
+                    secondaryColor={homeClub.secondaryColor}
+                    shortName={homeClub.shortName}
+                    crest={homeClub.crest}
+                    crestShape={homeClub.crestShape}
+                    crestPattern={homeClub.crestPattern}
+                    size={22}
+                  />
+                  <span className="truncate">{homeClub.clubName}</span>
+                </span>
+                <span className="hidden sm:inline text-[#8DA497] font-mono text-[11px] px-2">
+                  ESTADÍSTICAS
+                </span>
+                <span className="sm:hidden text-[#5E7769] font-mono text-[10px]">vs</span>
+                <span className="inline-flex items-center justify-end gap-2 min-w-0">
+                  <span className="truncate text-right">{awayClub.clubName}</span>
+                  <ClubCrest
+                    primaryColor={awayClub.primaryColor}
+                    secondaryColor={awayClub.secondaryColor}
+                    shortName={awayClub.shortName}
+                    crest={awayClub.crest}
+                    crestShape={awayClub.crestShape}
+                    crestPattern={awayClub.crestPattern}
+                    size={22}
+                  />
+                </span>
+              </div>
             </div>
 
             {statRows.map((row) => {

@@ -216,7 +216,107 @@ const BOT_CLUBS: {
     s: '#FFF7ED',
     crest: { shape: 'diamond', pattern: 'double_chevron', accentColor: 'gold', stars: 0, crown: 'none', frame: 'none', doubleBorder: true, textBanner: 'capsule', emblem: 'flame' },
   },
+  {
+    name: 'Castillo Real',
+    short: 'CRE',
+    p: '#6D28D9',
+    s: '#F5F3FF',
+    crest: { shape: 'baroque', pattern: 'half_v', accentColor: 'gold', stars: 1, crown: 'mural', frame: 'none', doubleBorder: true, textBanner: 'ribbon', emblem: 'tower' },
+  },
+  {
+    name: 'Águilas del Norte',
+    short: 'AGN',
+    p: '#0F172A',
+    s: '#FACC15',
+    crest: { shape: 'eagle', pattern: 'chevron', accentColor: 'gold', stars: 0, crown: 'none', frame: 'wings', doubleBorder: true, textBanner: 'top_chief', emblem: 'eagle' },
+  },
+  {
+    name: 'Leones FC',
+    short: 'LEO',
+    p: '#9F1239',
+    s: '#FEF3C7',
+    crest: { shape: 'english', pattern: 'stripes', accentColor: 'gold', stars: 1, crown: 'royal', frame: 'none', doubleBorder: true, textBanner: 'horizontal', emblem: 'lion' },
+  },
+  {
+    name: 'Atlético Volcán',
+    short: 'AVO',
+    p: '#7F1D1D',
+    s: '#FB923C',
+    crest: { shape: 'vertex', pattern: 'rays', accentColor: 'bronze', stars: 0, crown: 'none', frame: 'none', doubleBorder: true, textBanner: 'diagonal', emblem: 'flame' },
+  },
+  {
+    name: 'Sol de Levante',
+    short: 'SLV',
+    p: '#CA8A04',
+    s: '#1E3A8A',
+    crest: { shape: 'laurel_medallion', pattern: 'rays', accentColor: 'gold', stars: 0, crown: 'none', frame: 'laurel', doubleBorder: true, textBanner: 'capsule', emblem: 'sun' },
+  },
+  {
+    name: 'Faro Atlántico',
+    short: 'FAT',
+    p: '#0E7490',
+    s: '#F8FAFC',
+    crest: { shape: 'nordic', pattern: 'hoops', accentColor: 'silver', stars: 0, crown: 'none', frame: 'none', doubleBorder: true, textBanner: 'top_chief', emblem: 'anchor' },
+  },
+  {
+    name: 'Alianza Sierra',
+    short: 'ASI',
+    p: '#166534',
+    s: '#DCFCE7',
+    crest: { shape: 'hexagon', pattern: 'double_chevron', accentColor: 'silver', stars: 0, crown: 'none', frame: 'none', doubleBorder: true, textBanner: 'horizontal', emblem: 'none' },
+  },
+  {
+    name: 'Ciclón Dorado',
+    short: 'CDO',
+    p: '#1E293B',
+    s: '#F59E0B',
+    crest: { shape: 'winged', pattern: 'sash', accentColor: 'gold', stars: 2, crown: 'none', frame: 'none', doubleBorder: true, textBanner: 'diagonal', emblem: 'bolt' },
+  },
+  {
+    name: 'UD Alameda',
+    short: 'UDA',
+    p: '#047857',
+    s: '#FEF9C3',
+    crest: { shape: 'ribbon_shield', pattern: 'pinstripes', accentColor: 'gold', stars: 0, crown: 'none', frame: 'none', doubleBorder: true, textBanner: 'ribbon', emblem: 'ball' },
+  },
+  {
+    name: 'Real Pinar',
+    short: 'RPI',
+    p: '#14532D',
+    s: '#FFFFFF',
+    crest: { shape: 'spanish', pattern: 'center_bar', accentColor: 'gold', stars: 0, crown: 'royal', frame: 'none', doubleBorder: true, textBanner: 'horizontal', emblem: 'none' },
+  },
+  {
+    name: 'Vanguardia CF',
+    short: 'VCF',
+    p: '#4338CA',
+    s: '#E0E7FF',
+    crest: { shape: 'modern', pattern: 'chevron', accentColor: 'silver', stars: 0, crown: 'modern', frame: 'none', doubleBorder: true, textBanner: 'capsule', emblem: 'bolt' },
+  },
+  {
+    name: 'Corona del Sur',
+    short: 'CSU',
+    p: '#881337',
+    s: '#FDE68A',
+    crest: { shape: 'gothic', pattern: 'quarters', accentColor: 'gold', stars: 1, crown: 'royal', frame: 'none', doubleBorder: true, textBanner: 'top_chief', emblem: 'lion' },
+  },
+  {
+    name: 'Halcones Grises',
+    short: 'HGR',
+    p: '#475569',
+    s: '#E2E8F0',
+    crest: { shape: 'italian', pattern: 'saltire', accentColor: 'silver', stars: 0, crown: 'none', frame: 'wings', doubleBorder: true, textBanner: 'horizontal', emblem: 'eagle' },
+  },
+  {
+    name: 'Bahía Azul FC',
+    short: 'BAZ',
+    p: '#2563EB',
+    s: '#BAE6FD',
+    crest: { shape: 'medallion', pattern: 'half_h', accentColor: 'silver', stars: 0, crown: 'none', frame: 'none', doubleBorder: true, textBanner: 'ribbon', emblem: 'anchor' },
+  },
 ];
+
+export const BOT_CLUB_CATALOG_SIZE = BOT_CLUBS.length;
 
 function randInt(rng: () => number, min: number, max: number): number {
   return Math.floor(rng() * (max - min + 1)) + min;
@@ -686,23 +786,42 @@ export function generateBotClubsAndPlayers(
   season: number,
   seed: string,
   usedNames?: Set<string>,
-  initialBudget = DEFAULT_INITIAL_BUDGET
+  initialBudget = DEFAULT_INITIAL_BUDGET,
+  existingShortNames: string[] = []
 ): { clubs: Club[]; players: Player[] } {
   const rng = createSeededRng(`bots_${seed}`);
   const localUsed = usedNames ?? new Set<string>();
-  const used = new Set(existingClubNames.map((n) => n.toLowerCase()));
+  const usedNamesSet = new Set(existingClubNames.map((n) => n.trim().toLowerCase()));
+  const usedShortsSet = new Set(existingShortNames.map((s) => s.trim().toUpperCase()));
   const clubs: Club[] = [];
   const players: Player[] = [];
 
+  // Fisher-Yates shuffle of the 30-club bot pool so every league gets a fresh, varied set of rivals
+  const shuffledPool = [...BOT_CLUBS];
+  for (let i = shuffledPool.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [shuffledPool[i], shuffledPool[j]] = [shuffledPool[j], shuffledPool[i]];
+  }
+
   let cursor = 0;
   for (let i = 0; i < neededCount; i++) {
-    while (cursor < BOT_CLUBS.length && used.has(BOT_CLUBS[cursor].name.toLowerCase())) {
+    while (
+      cursor < shuffledPool.length &&
+      (usedNamesSet.has(shuffledPool[cursor].name.toLowerCase()) ||
+        usedShortsSet.has(shuffledPool[cursor].short.toUpperCase()))
+    ) {
       cursor++;
     }
-    const preset = BOT_CLUBS[cursor % BOT_CLUBS.length];
-    const suffix = cursor >= BOT_CLUBS.length ? ` ${i + 1}` : '';
+    const preset = shuffledPool[cursor % shuffledPool.length];
+    const isOverflow = cursor >= shuffledPool.length;
+    const suffix = isOverflow ? ` ${i + 1}` : '';
     const clubName = `${preset.name}${suffix}`;
-    used.add(clubName.toLowerCase());
+    let shortName = preset.short;
+    if (usedShortsSet.has(shortName.toUpperCase())) {
+      shortName = `${preset.short.slice(0, 2)}${(i + 1) % 10}`.toUpperCase();
+    }
+    usedNamesSet.add(clubName.toLowerCase());
+    usedShortsSet.add(shortName.toUpperCase());
     cursor++;
 
     const clubId = `bot_${seed}_${i + 1}`;
@@ -718,7 +837,7 @@ export function generateBotClubsAndPlayers(
       isBot: true,
       status: 'approved',
       clubName,
-      shortName: preset.short,
+      shortName,
       primaryColor: preset.p,
       secondaryColor: preset.s,
       crest: { ...preset.crest },

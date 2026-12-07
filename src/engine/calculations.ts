@@ -31,6 +31,8 @@ import {
 } from './crestCatalog';
 import {
   CLUB_MAILBOX_MAX_MESSAGES,
+  getEnergyFatiguePenaltyPct,
+  getEnergyPerformanceMultiplier,
   getSeasonNaturalDecline,
   SEASON_AGE_PROGRESSION,
 } from '../config/careerBalance';
@@ -379,15 +381,18 @@ export function clearPlayerMedicalAndDisciplineForNewSeason(player: Player): Pla
 
 /**
  * Computes the effective OVR of a player when deployed in a given tactical slot.
- * Incorporates out-of-position penalty and -12% penalty if playing with a knock ('Tocado').
+ * Incorporates out-of-position penalty, -12% knock penalty ('Tocado'), and progressive
+ * low-energy fatigue penalty (< 70% stamina).
  */
 export function getEffectiveOvr(
-  player: Pick<Player, 'position' | 'ovr'> & Partial<Pick<Player, 'healthStatus' | 'injuryRoundsRemaining'>>,
+  player: Pick<Player, 'position' | 'ovr'> &
+    Partial<Pick<Player, 'healthStatus' | 'injuryRoundsRemaining' | 'stamina'>>,
   slotPos: Position
 ): number {
   const { multiplier } = getPositionCompatibility(player.position, slotPos);
   const knockMult = getPlayerHealthStatus(player) === 'knock' ? KNOCK_OVR_MULTIPLIER : 1;
-  const totalMult = multiplier * knockMult;
+  const energyMult = getEnergyPerformanceMultiplier(player.stamina);
+  const totalMult = multiplier * knockMult * energyMult;
   if (totalMult === 1) return player.ovr;
   return Math.max(1, Math.round(player.ovr * totalMult));
 }
@@ -398,7 +403,8 @@ export function getEffectiveOvr(
  */
 export function getEffectiveTeamOvr(
   starters: (
-    | (Pick<Player, 'position' | 'ovr'> & Partial<Pick<Player, 'healthStatus' | 'injuryRoundsRemaining'>>)
+    | (Pick<Player, 'position' | 'ovr'> &
+        Partial<Pick<Player, 'healthStatus' | 'injuryRoundsRemaining' | 'stamina'>>)
     | null
   )[],
   formation: FormationId
@@ -418,20 +424,61 @@ export function getEffectiveTeamOvr(
 }
 
 /**
- * Builds a clear Spanish explanatory tooltip for an out-of-position player.
+ * Builds a clear Spanish explanatory tooltip for out-of-position, knock, and/or fatigue penalties.
  */
 export function getOutOfPositionTooltip(
-  player: Pick<Player, 'position' | 'ovr'>,
+  player: Pick<Player, 'position' | 'ovr'> &
+    Partial<Pick<Player, 'healthStatus' | 'injuryRoundsRemaining' | 'stamina'>>,
   slotPos: Position
 ): string | null {
   const compat = getPositionCompatibility(player.position, slotPos);
-  if (!compat.isOutOfPosition) return null;
+  const fatiguePct = getEnergyFatiguePenaltyPct(player.stamina);
+  const isKnocked = getPlayerHealthStatus(player) === 'knock';
+
+  if (!compat.isOutOfPosition && fatiguePct === 0 && !isKnocked) return null;
+
   const effOvr = getEffectiveOvr(player, slotPos);
-  const label =
-    compat.severity === 'minor'
-      ? `Posición secundaria (natural: ${player.position})`
-      : `Fuera de posición (natural: ${player.position})`;
-  return `${label} · Media ${player.ovr} → ${effOvr} (-${compat.penaltyPct}%)`;
+  if (compat.isOutOfPosition && fatiguePct === 0 && !isKnocked) {
+    const label =
+      compat.severity === 'minor'
+        ? `Posición secundaria (natural: ${player.position})`
+        : `Fuera de posición (natural: ${player.position})`;
+    return `${label} · Media ${player.ovr} → ${effOvr} (-${compat.penaltyPct}%)`;
+  }
+
+  const reasons: string[] = [];
+  if (compat.isOutOfPosition) {
+    const label =
+      compat.severity === 'minor'
+        ? `Posición secundaria (natural: ${player.position}, -${compat.penaltyPct}%)`
+        : `Fuera de posición (natural: ${player.position}, -${compat.penaltyPct}%)`;
+    reasons.push(label);
+  }
+  if (fatiguePct > 0 && player.stamina !== undefined) {
+    reasons.push(`Fatiga (${Math.round(player.stamina)}% energía, -${fatiguePct}%)`);
+  }
+  if (isKnocked) {
+    reasons.push('Tocado (-12%)');
+  }
+  return `${reasons.join(' · ')} → Media efectiva ${player.ovr} → ${effOvr}`;
+}
+
+/**
+ * Builds a short Spanish tooltip explaining low-energy fatigue impact (for squad roster / bench).
+ */
+export function getFatigueTooltip(
+  player: Pick<Player, 'ovr' | 'stamina'>
+): string | null {
+  const penaltyPct = getEnergyFatiguePenaltyPct(player.stamina);
+  if (penaltyPct <= 0) return null;
+  const effOvr = Math.max(1, Math.round(player.ovr * (1 - penaltyPct / 100)));
+  const riskNote =
+    player.stamina < 30
+      ? ' · Riesgo alto de lesión'
+      : player.stamina < 50
+        ? ' · Riesgo moderado de lesión'
+        : '';
+  return `Fatiga (${Math.round(player.stamina)}% energía): -${penaltyPct}% media efectiva (${player.ovr} → ${effOvr})${riskNote}. Conviene rotar.`;
 }
 
 export const FORMATIONS: Record<
@@ -441,81 +488,81 @@ export const FORMATIONS: Record<
   '4-4-2': {
     label: '4-4-2 Clásico',
     slots: [
-      { position: 'POR', x: 50, y: 86 },
-      { position: 'LI', x: 16, y: 72 },
-      { position: 'DFC', x: 38, y: 74 },
-      { position: 'DFC', x: 62, y: 74 },
-      { position: 'LD', x: 84, y: 72 },
-      { position: 'MI', x: 16, y: 48 },
-      { position: 'MC', x: 38, y: 50 },
-      { position: 'MC', x: 62, y: 50 },
-      { position: 'MD', x: 84, y: 48 },
-      { position: 'DC', x: 36, y: 20 },
-      { position: 'DC', x: 64, y: 20 },
+      { position: 'POR', x: 50, y: 90 },
+      { position: 'LI', x: 15, y: 71 },
+      { position: 'DFC', x: 38, y: 73 },
+      { position: 'DFC', x: 62, y: 73 },
+      { position: 'LD', x: 85, y: 71 },
+      { position: 'MI', x: 15, y: 45 },
+      { position: 'MC', x: 38, y: 47 },
+      { position: 'MC', x: 62, y: 47 },
+      { position: 'MD', x: 85, y: 45 },
+      { position: 'DC', x: 35, y: 17 },
+      { position: 'DC', x: 65, y: 17 },
     ],
   },
   '4-3-3': {
     label: '4-3-3 Ofensivo',
     slots: [
-      { position: 'POR', x: 50, y: 86 },
-      { position: 'LI', x: 16, y: 72 },
-      { position: 'DFC', x: 38, y: 74 },
-      { position: 'DFC', x: 62, y: 74 },
-      { position: 'LD', x: 84, y: 72 },
-      { position: 'MC', x: 26, y: 49 },
-      { position: 'MC', x: 50, y: 52 },
-      { position: 'MC', x: 74, y: 49 },
-      { position: 'EI', x: 20, y: 22 },
-      { position: 'DC', x: 50, y: 16 },
-      { position: 'ED', x: 80, y: 22 },
+      { position: 'POR', x: 50, y: 90 },
+      { position: 'LI', x: 15, y: 71 },
+      { position: 'DFC', x: 38, y: 73 },
+      { position: 'DFC', x: 62, y: 73 },
+      { position: 'LD', x: 85, y: 71 },
+      { position: 'MC', x: 24, y: 46 },
+      { position: 'MC', x: 50, y: 49 },
+      { position: 'MC', x: 76, y: 46 },
+      { position: 'EI', x: 18, y: 20 },
+      { position: 'DC', x: 50, y: 14 },
+      { position: 'ED', x: 82, y: 20 },
     ],
   },
   '3-5-2': {
     label: '3-5-2 Control',
     slots: [
-      { position: 'POR', x: 50, y: 86 },
-      { position: 'DFC', x: 24, y: 74 },
-      { position: 'DFC', x: 50, y: 76 },
-      { position: 'DFC', x: 76, y: 74 },
-      { position: 'MI', x: 12, y: 48 },
-      { position: 'MC', x: 32, y: 53 },
-      { position: 'MC', x: 68, y: 53 },
-      { position: 'MCO', x: 50, y: 39 },
-      { position: 'MD', x: 88, y: 48 },
-      { position: 'DC', x: 36, y: 19 },
-      { position: 'DC', x: 64, y: 19 },
+      { position: 'POR', x: 50, y: 90 },
+      { position: 'DFC', x: 23, y: 72 },
+      { position: 'DFC', x: 50, y: 73 },
+      { position: 'DFC', x: 77, y: 72 },
+      { position: 'MI', x: 12, y: 47 },
+      { position: 'MC', x: 34, y: 53 },
+      { position: 'MC', x: 66, y: 53 },
+      { position: 'MCO', x: 50, y: 34 },
+      { position: 'MD', x: 88, y: 47 },
+      { position: 'DC', x: 35, y: 15 },
+      { position: 'DC', x: 65, y: 15 },
     ],
   },
   '5-3-2': {
     label: '5-3-2 Cerrojazo',
     slots: [
-      { position: 'POR', x: 50, y: 86 },
-      { position: 'LI', x: 12, y: 69 },
-      { position: 'DFC', x: 31, y: 74 },
-      { position: 'DFC', x: 50, y: 76 },
-      { position: 'DFC', x: 69, y: 74 },
-      { position: 'LD', x: 88, y: 69 },
-      { position: 'MCD', x: 50, y: 55 },
-      { position: 'MC', x: 28, y: 46 },
-      { position: 'MC', x: 72, y: 46 },
-      { position: 'DC', x: 36, y: 20 },
-      { position: 'DC', x: 64, y: 20 },
+      { position: 'POR', x: 50, y: 90 },
+      { position: 'LI', x: 11, y: 65 },
+      { position: 'DFC', x: 31, y: 73 },
+      { position: 'DFC', x: 50, y: 74 },
+      { position: 'DFC', x: 69, y: 73 },
+      { position: 'LD', x: 89, y: 65 },
+      { position: 'MCD', x: 50, y: 53 },
+      { position: 'MC', x: 26, y: 41 },
+      { position: 'MC', x: 74, y: 41 },
+      { position: 'DC', x: 35, y: 16 },
+      { position: 'DC', x: 65, y: 16 },
     ],
   },
   '4-2-3-1': {
     label: '4-2-3-1 Equilibrio',
     slots: [
-      { position: 'POR', x: 50, y: 86 },
-      { position: 'LI', x: 16, y: 72 },
-      { position: 'DFC', x: 38, y: 75 },
-      { position: 'DFC', x: 62, y: 75 },
-      { position: 'LD', x: 84, y: 72 },
-      { position: 'MCD', x: 36, y: 56 },
-      { position: 'MCD', x: 64, y: 56 },
-      { position: 'MI', x: 22, y: 36 },
-      { position: 'MCO', x: 50, y: 35 },
-      { position: 'MD', x: 78, y: 36 },
-      { position: 'DC', x: 50, y: 16 },
+      { position: 'POR', x: 50, y: 90 },
+      { position: 'LI', x: 15, y: 72 },
+      { position: 'DFC', x: 38, y: 74 },
+      { position: 'DFC', x: 62, y: 74 },
+      { position: 'LD', x: 85, y: 72 },
+      { position: 'MCD', x: 34, y: 54 },
+      { position: 'MCD', x: 66, y: 54 },
+      { position: 'MI', x: 18, y: 34 },
+      { position: 'MCO', x: 50, y: 33 },
+      { position: 'MD', x: 82, y: 34 },
+      { position: 'DC', x: 50, y: 14 },
     ],
   },
 };

@@ -132,34 +132,34 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
     <div className="space-y-6">
       {/* League Lobby / Offseason Notice Banner */}
       {league.status !== 'active' && (
-        <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
-          <div>
+        <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 overflow-hidden">
+          <div className="min-w-0">
             <h2 className="font-display text-2xl font-bold text-[var(--text-primary)]">
               {league.status === 'lobby'
                 ? 'Pretemporada abierta · Esperando inicio de liga'
                 : `Pretemporada · Temporada ${league.currentSeason}`}
             </h2>
             <p className="text-sm text-[var(--text-secondary)] mt-1">
-              Comparte el código <strong className="font-mono text-[var(--text-primary)]">{league.inviteCode}</strong> con tus amigos. Al iniciar la temporada se rellenarán los huecos con Bots IA hasta completar al menos 10 clubes.
+              Comparte el código <strong className="font-mono text-[var(--text-primary)]">{league.inviteCode}</strong> con tus amigos. Al iniciar la temporada se rellenarán los huecos con Bots IA hasta completar los <strong className="text-[var(--text-primary)]">{league.maxTeams} clubes</strong> de la liga.
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto lg:shrink-0">
             {onCustomizeClub && (
               <button
                 type="button"
                 onClick={onCustomizeClub}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-[var(--text-primary)] text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3 sm:px-3.5 py-2.5 bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-[var(--text-primary)] text-xs sm:text-sm font-semibold rounded-lg transition-colors cursor-pointer"
               >
-                <Pencil className="w-3.5 h-3.5 text-[var(--accent-bright)]" />
-                Personalizar club
+                <Pencil className="w-3.5 h-3.5 text-[var(--accent-bright)] shrink-0" />
+                <span className="truncate">Personalizar club</span>
               </button>
             )}
             <button
               type="button"
               onClick={onOpenLeagueAdmin}
-              className="px-4 py-2.5 bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+              className="flex-1 sm:flex-none inline-flex items-center justify-center px-3 sm:px-4 py-2.5 bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white text-xs sm:text-sm font-semibold rounded-lg transition-colors cursor-pointer"
             >
-              Gestionar Liga y Lobby
+              <span className="truncate">Gestionar Liga y Lobby</span>
             </button>
           </div>
         </section>
@@ -571,40 +571,40 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Standings (6 cols) */}
         <section className="lg:col-span-6 bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl overflow-hidden">
-          <div className="px-5 py-4 border-b border-[var(--border-inner)] flex items-center justify-between">
-            <div>
+          <div className="px-3.5 sm:px-5 py-3.5 sm:py-4 border-b border-[var(--border-inner)] flex items-center justify-between gap-2">
+            <div className="min-w-0">
               <h2 className="font-display text-2xl font-bold text-[var(--text-primary)]">Clasificación</h2>
-              <p className="text-xs text-[var(--text-secondary)]">
+              <p className="text-xs text-[var(--text-secondary)] truncate">
                 Tu posición: {myPosition}º de {standings.length} · Temporada {league.currentSeason}
               </p>
             </div>
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-2.5 sm:gap-3 shrink-0">
               <button
                 type="button"
                 onClick={() => setShowFullTable((v) => !v)}
-                className="text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                className="text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer whitespace-nowrap"
               >
                 {showFullTable ? 'Resumen' : `Expandir (${standings.length})`}
               </button>
               <button
                 type="button"
                 onClick={() => onNavigate('league')}
-                className="text-xs font-semibold text-[var(--accent-bright)] hover:underline cursor-pointer"
+                className="text-xs font-semibold text-[var(--accent-bright)] hover:underline cursor-pointer whitespace-nowrap"
               >
                 Ir a Liga →
               </button>
             </div>
           </div>
 
-          <div className="overflow-x-auto app-scrollbar">
-            <table className="w-full text-left border-collapse text-sm">
+          <div className="overflow-hidden">
+            <table className="w-full table-fixed text-left border-collapse text-xs sm:text-sm">
               <thead>
                 <tr className="border-b border-[var(--border-inner)] text-[11px] font-semibold text-[var(--text-muted)] bg-[var(--bg-elevated)]">
-                  <th className="py-2.5 px-4 w-10">#</th>
-                  <th className="py-2.5 px-2">Club</th>
-                  <th className="py-2.5 px-2 text-right">PJ</th>
-                  <th className="py-2.5 px-2 text-right">DG</th>
-                  <th className="py-2.5 px-4 text-right">PTS</th>
+                  <th className="py-2.5 pl-3 pr-1 sm:px-4 w-7 sm:w-10">#</th>
+                  <th className="py-2.5 px-1.5 sm:px-2">Club</th>
+                  <th className="py-2.5 px-1 sm:px-2 w-8 sm:w-11 text-right">PJ</th>
+                  <th className="py-2.5 px-1 sm:px-2 w-9 sm:w-12 text-right">DG</th>
+                  <th className="py-2.5 pl-1 pr-3 sm:px-4 w-11 sm:w-14 text-right">PTS</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border-inner)]">
@@ -621,15 +621,15 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                           : 'hover:bg-[var(--bg-hover)]/60 transition-colors'
                       }
                     >
-                      <td className="py-2.5 px-4 font-mono text-xs tabular-nums text-[var(--text-secondary)]">
+                      <td className="py-2.5 pl-3 pr-1 sm:px-4 font-mono text-xs tabular-nums text-[var(--text-secondary)]">
                         {rank}
                       </td>
-                      <td className="py-2.5 px-2">
+                      <td className="py-2.5 px-1.5 sm:px-2 min-w-0">
                         <button
                           type="button"
                           onClick={() => onInspectClub?.(club.id)}
                           title={isMine ? 'Ir a tu plantilla' : 'Ver plantilla en Clubes Rivales'}
-                          className="flex items-center gap-2.5 min-w-0 text-left group cursor-pointer"
+                          className="flex items-center gap-2 sm:gap-2.5 w-full min-w-0 text-left group cursor-pointer"
                         >
                           <ClubCrest
                             primaryColor={club.primaryColor}
@@ -638,25 +638,25 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                             crest={club.crest}
                             crestShape={club.crestShape}
                             crestPattern={club.crestPattern}
-                            size={24}
+                            size={22}
                           />
-                          <div className="min-w-0">
+                          <div className="min-w-0 flex-1">
                             <div className="text-[var(--text-primary)] group-hover:text-[var(--accent-bright)] group-hover:underline underline-offset-2 transition-colors truncate">
                               {club.clubName}
                             </div>
-                            <div className="text-[11px] font-normal text-[var(--text-muted)]">
+                            <div className="text-[10px] sm:text-[11px] font-normal text-[var(--text-muted)] truncate">
                               {club.isBot ? 'Bot IA' : club.managerName}
                             </div>
                           </div>
                         </button>
                       </td>
-                      <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums text-[var(--text-secondary)]">
+                      <td className="py-2.5 px-1 sm:px-2 text-right font-mono text-xs tabular-nums text-[var(--text-secondary)]">
                         {club.standing.played}
                       </td>
-                      <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums text-[var(--text-secondary)]">
+                      <td className="py-2.5 px-1 sm:px-2 text-right font-mono text-xs tabular-nums text-[var(--text-secondary)]">
                         {gd > 0 ? `+${gd}` : gd}
                       </td>
-                      <td className="py-2.5 px-4 text-right font-mono font-bold tabular-nums text-[var(--text-primary)]">
+                      <td className="py-2.5 pl-1 pr-3 sm:px-4 text-right font-mono font-bold tabular-nums text-[var(--text-primary)]">
                         {club.standing.points}
                       </td>
                     </tr>

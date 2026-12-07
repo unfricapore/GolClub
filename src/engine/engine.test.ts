@@ -18,7 +18,10 @@ import {
 import { MatchSummaryView } from '../views/MatchSummaryView';
 import {
   applyAgeWeightedStatGain,
+  computeMatchStaminaDelta,
+  ENERGY_BALANCE,
   getAgeStatGainWeights,
+  getEnergyFatiguePenaltyPct,
   getRetirementNoticeProbability,
   getSeasonNaturalDecline,
   YOUTH_ACADEMY_CONFIG,
@@ -82,6 +85,7 @@ import {
   isValidCountryCode,
 } from './nationalities';
 import {
+  BOT_CLUB_CATALOG_SIZE,
   buildAutoLineup,
   createDemoLeagueState,
   createSeededRng,
@@ -311,10 +315,10 @@ test('League creation defaults to €2.5M budget, supports invite approval, bot 
 
   league = startLeagueSeason(league);
   assert.equal(league.status, 'active');
-  assert.equal(league.clubs.length, 10);
-  assert.equal(league.clubs.filter((c) => c.isBot).length, 8);
-  assert.equal(league.totalRounds, 18);
-  assert.equal(league.matches.length, 90);
+  assert.equal(league.clubs.length, 12);
+  assert.equal(league.clubs.filter((c) => c.isBot).length, 10);
+  assert.equal(league.totalRounds, 22);
+  assert.equal(league.matches.length, 132);
   assert.equal(league.players.filter((p) => p.ownerClubId === null).length, 20);
   for (const bot of league.clubs.filter((c) => c.isBot)) {
     assert.equal(bot.budget, 2_500_000);
@@ -2340,18 +2344,18 @@ test('Medical & disciplinary system: 16-player squads, cards/suspensions, age-sc
   assert.equal(afterDouble.yellowCardsSeason, 3, 'Double yellow must NOT add to 5-yellow cycle');
   assert.equal(afterDouble.suspensionRoundsRemaining, 1);
   assert.equal(afterDouble.suspensionReason, 'double_yellow');
-  assert.equal(afterDouble.stamina, 100 - Math.round(14 * (30 / 90)), 'Sent off at 30 min loses 1/3 stamina');
+  assert.equal(afterDouble.stamina, 100 + computeMatchStaminaDelta(30), 'Sent off at 30 min loses proportional stamina');
 
   const afterInjOut = settled.updatedPlayers.find((p) => p.id === pInjuredOut.id)!;
   const afterSubIn = settled.updatedPlayers.find((p) => p.id === pSubIn.id)!;
   assert.equal(afterInjOut.healthStatus, 'injured');
   assert.equal(afterInjOut.injuryRoundsRemaining, 3);
-  assert.equal(afterInjOut.stamina, 100 - Math.round(14 * (45 / 90)), 'Subbed off at 45 min loses half stamina');
-  assert.equal(afterSubIn.stamina, 100 - Math.round(14 * (45 / 90)), 'Subbed on at 45 min loses half stamina');
+  assert.equal(afterInjOut.stamina, 100 + computeMatchStaminaDelta(45), 'Subbed off at 45 min loses half stamina');
+  assert.equal(afterSubIn.stamina, 100 + computeMatchStaminaDelta(45), 'Subbed on at 45 min loses half stamina');
 
   const afterRestedKnock = settled.updatedPlayers.find((p) => p.id === pRestedKnock.id)!;
   assert.equal(afterRestedKnock.healthStatus, 'healthy', 'Tocado rested 0 minutes must heal automatically');
-  assert.equal(afterRestedKnock.stamina, 98, 'Rested bench player recovers +18 stamina');
+  assert.equal(afterRestedKnock.stamina, 80 + ENERGY_BALANCE.benchRecovery, 'Rested bench player recovers benchRecovery stamina');
 
   const afterPriorInj = settled.updatedPlayers.find((p) => p.id === pPriorInjured.id)!;
   assert.equal(afterPriorInj.injuryRoundsRemaining, 1, 'Pre-existing injury ticks down by -1 round');
@@ -2533,7 +2537,7 @@ test('Pre-commit edge cases: -1 tick order, 0-3 forfeit recovery & MatchSummaryV
   assert.equal(afterPreSusp.suspensionRoundsRemaining, 0, 'Pre-existing 1-round suspension ticks down to 0');
   assert.equal(afterPreSusp.suspensionReason, undefined);
   assert.equal(afterBenchKnockSub70.healthStatus, 'knock', 'Knocked bench sub entering at 70\' (20 min played) MUST NOT auto-heal');
-  assert.equal(afterBenchKnockSub70.stamina, 90 - Math.round(14 * (20 / 90)), 'Bench sub playing 20 min loses 20/90 stamina');
+  assert.equal(afterBenchKnockSub70.stamina, 90 + computeMatchStaminaDelta(20), 'Bench sub playing 20 min loses 20/90 stamina');
   assert.equal(afterBenchKnockRested.healthStatus, 'healthy', 'Knocked bench player with 0 min played heals automatically');
 
   // EDGE 2: 0-3 technical forfeit ticks down -1 on injured/suspended players AND MatchSummaryView renders cleanly
@@ -2935,4 +2939,89 @@ test('Career balance: top-half training cutoffs, age-weighted gains, retirements
   assert.ok(stayHtml.includes('AVISO DE RETIRO'));
   assert.ok(stayHtml.includes('GOLCLUB · T2'));
   assert.ok(stayHtml.includes(vetAfter.name));
+});
+
+test('Bug fixes & balance: 16/20-club AI bot fill with unique bots, exact marketValue bid, and ENERGY_BALANCE curve', () => {
+  // 1. Bot catalog has >= 28 unique clubs
+  assert.ok(BOT_CLUB_CATALOG_SIZE >= 28, `Expected >= 28 themed Bot AI clubs, got ${BOT_CLUB_CATALOG_SIZE}`);
+
+  // 2. Starting a 16-club and a 20-club league fills strictly up to maxTeams with unique Bot AI clubs
+  for (const targetSize of [16, 20] as const) {
+    const lobby = createNewLeagueLobby({
+      leagueName: `Liga ${targetSize}`,
+      maxTeams: targetSize,
+      matchesPerDay: 1,
+      matchHours: ['20:00'],
+      marketSize: 20,
+      adminId: `u_${targetSize}`,
+      managerName: 'Admin',
+      clubName: 'Real Prueba FC',
+      primaryColor: '#15803D',
+      secondaryColor: '#FFFFFF',
+    });
+    const started = startLeagueSeason(lobby);
+    assert.equal(
+      started.clubs.length,
+      targetSize,
+      `League configured for ${targetSize} clubs must fill strictly to ${targetSize}, got ${started.clubs.length}`
+    );
+    assert.equal(started.totalRounds, (targetSize - 1) * 2);
+
+    const uniqueNames = new Set(started.clubs.map((c) => c.clubName.toLowerCase()));
+    const uniqueShorts = new Set(started.clubs.map((c) => c.shortName.toUpperCase()));
+    assert.equal(uniqueNames.size, targetSize, 'All clubs in league must have unique names');
+    assert.equal(uniqueShorts.size, targetSize, 'All clubs in league must have unique 3-letter codes');
+  }
+
+  // 3. Exact marketValue blind bid (amount === player.marketValue) is accepted; strictly lower is rejected
+  const lg = createDemoLeagueState('u_exact_bid', 'Rubén', 'exact_bid_seed');
+  const myClub = lg.clubs.find((c) => !c.isBot)!;
+  const target = lg.players
+    .filter((p) => p.ownerClubId === null && p.marketValue <= myClub.budget)
+    .sort((a, b) => a.marketValue - b.marketValue)[0];
+  assert.ok(target, 'Need an affordable free agent in market');
+
+  const belowBid = placeBlindMarketBid(lg, myClub.id, target.id, target.marketValue - 1);
+  assert.equal(
+    belowBid.marketBids.some((b) => b.clubId === myClub.id && b.playerId === target.id),
+    false,
+    'Bid strictly below marketValue must be rejected'
+  );
+
+  const exactBid = placeBlindMarketBid(lg, myClub.id, target.id, target.marketValue);
+  const placed = exactBid.marketBids.find((b) => b.clubId === myClub.id && b.playerId === target.id);
+  assert.ok(placed, 'Bid strictly equal to player.marketValue must be accepted');
+  assert.equal(placed.amount, target.marketValue);
+
+  // 4. Centralized ENERGY_BALANCE: gentler ~6-7% drain per 90', +16..18% bench recovery, steep low-energy OVR penalty
+  assert.ok(
+    ENERGY_BALANCE.fullMatchDrain >= 6 && ENERGY_BALANCE.fullMatchDrain <= 7,
+    `fullMatchDrain should be 6..7%, got ${ENERGY_BALANCE.fullMatchDrain}`
+  );
+  assert.ok(
+    ENERGY_BALANCE.benchRecovery >= 16 && ENERGY_BALANCE.benchRecovery <= 18,
+    `benchRecovery should be 16..18%, got ${ENERGY_BALANCE.benchRecovery}`
+  );
+  assert.equal(computeMatchStaminaDelta(90), -ENERGY_BALANCE.fullMatchDrain);
+  assert.equal(computeMatchStaminaDelta(0), ENERGY_BALANCE.benchRecovery);
+  assert.ok(
+    Math.abs(computeMatchStaminaDelta(45)) < Math.abs(computeMatchStaminaDelta(90)),
+    '45 minutes played must drain less than 90 minutes played'
+  );
+
+  // Progressive fatigue curve on getEffectiveOvr
+  assert.equal(getEnergyFatiguePenaltyPct(100), 0);
+  assert.equal(getEnergyFatiguePenaltyPct(70), 0);
+  assert.ok(getEnergyFatiguePenaltyPct(60) >= 4 && getEnergyFatiguePenaltyPct(60) <= 8);
+  assert.ok(getEnergyFatiguePenaltyPct(40) >= 10 && getEnergyFatiguePenaltyPct(40) <= 18);
+  assert.ok(getEnergyFatiguePenaltyPct(15) >= 26 && getEnergyFatiguePenaltyPct(15) <= 30);
+
+  // A fresh 70 OVR Silver at 100% energy must beat an exhausted 92 OVR Diamond at 15% energy
+  const freshSilverEff = getEffectiveOvr({ position: 'DC', ovr: 70, stamina: 100 }, 'DC');
+  const tiredDiamondEff = getEffectiveOvr({ position: 'DC', ovr: 92, stamina: 15 }, 'DC');
+  assert.equal(freshSilverEff, 70);
+  assert.ok(
+    freshSilverEff > tiredDiamondEff,
+    `Fresh Silver (${freshSilverEff}) should outperform exhausted 15%-stamina Diamond (${tiredDiamondEff})`
+  );
 });

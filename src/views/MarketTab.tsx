@@ -371,15 +371,15 @@ export const MarketTab: React.FC<MarketTabProps> = ({
 
   const submitBlindBid = (player: Player) => {
     const existingBid = myBidByPlayer.get(player.id);
-    const defaultMin = player.marketValue + 50_000;
+    const defaultMin = player.marketValue;
     const rawStr = bidInputs[player.id];
     const parsed =
       rawStr !== undefined
         ? parseFormattedMoneyInput(rawStr)
         : existingBid?.amount ?? defaultMin;
 
-    if (!Number.isFinite(parsed) || parsed <= player.marketValue) {
-      const msg = `La puja debe superar el valor de mercado (${formatExactMoney(player.marketValue)}).`;
+    if (!Number.isFinite(parsed) || parsed < player.marketValue) {
+      const msg = `La puja mínima es ${formatExactMoney(player.marketValue)} (valor de mercado).`;
       setPlayerCardFeedback(player.id, 'err', msg);
       setFeedback(msg);
       return;
@@ -392,7 +392,7 @@ export const MarketTab: React.FC<MarketTabProps> = ({
       league.transferOffers
     );
     if (parsed > maxAllowed) {
-      const msg = `Saldo disponible insuficiente (${formatExactMoney(maxAllowed)} libres tras tus otras pujas y ofertas activas).`;
+      const msg = `Supera tu saldo disponible (${formatExactMoney(maxAllowed)}).`;
       setPlayerCardFeedback(player.id, 'err', msg);
       setFeedback(msg);
       return;
@@ -881,9 +881,10 @@ export const MarketTab: React.FC<MarketTabProps> = ({
               const isRivalListed = Boolean(ownerClub && !isOwnListed);
 
               const existingBid = myBidByPlayer.get(p.id);
-              const suggestedBid = p.marketValue + 50_000;
+              const defaultBid = p.marketValue;
+              const hasEditedBid = bidInputs[p.id] !== undefined;
               const displayedBidValue =
-                bidInputs[p.id] ?? formatMoneyInputValue(existingBid?.amount ?? suggestedBid);
+                bidInputs[p.id] ?? formatMoneyInputValue(existingBid?.amount ?? defaultBid);
               const parsedBidInput = parseFormattedMoneyInput(displayedBidValue);
               const isSameAsActiveBid = Boolean(existingBid && parsedBidInput === existingBid.amount);
               const maxAllowedBid = getClubAvailableBidBudget(
@@ -892,7 +893,18 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                 p.id,
                 league.transferOffers
               );
-              const canAffordMinBid = suggestedBid <= maxAllowedBid;
+              const bidBelowMin = !Number.isFinite(parsedBidInput) || parsedBidInput < p.marketValue;
+              const bidExceedsBudget =
+                Number.isFinite(parsedBidInput) && parsedBidInput > maxAllowedBid;
+              const canBid = !isSameAsActiveBid && !bidBelowMin && !bidExceedsBudget;
+              const liveBidErrorHint =
+                !isSameAsActiveBid && hasEditedBid
+                  ? bidBelowMin
+                    ? `Mínimo ${formatExactMoney(p.marketValue)}`
+                    : bidExceedsBudget
+                      ? `Supera tu saldo disponible (${formatExactMoney(maxAllowedBid)})`
+                      : null
+                  : null;
 
               const existingDirectOffer = pendingOutgoingByPlayer.get(p.id);
               const defaultDirectOffer = Math.max(
@@ -1182,26 +1194,32 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                         />
                         <button
                           type="button"
-                          disabled={isSameAsActiveBid}
+                          disabled={!canBid}
                           onClick={() => submitBlindBid(p)}
                           title={
                             isSameAsActiveBid
                               ? 'Cambia el importe para actualizar tu puja, o pulsa Retirar para cancelarla'
-                              : canAffordMinBid
-                                ? undefined
-                                : `Requiere al menos ${formatExactMoney(suggestedBid)} disponibles`
+                              : bidBelowMin
+                                ? `Mínimo ${formatExactMoney(p.marketValue)}`
+                                : bidExceedsBudget
+                                  ? `Supera tu saldo disponible (${formatExactMoney(maxAllowedBid)})`
+                                  : `Registrar puja de ${formatExactMoney(parsedBidInput)}`
                           }
                           className={`px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-                            isSameAsActiveBid
-                              ? 'bg-[var(--bg-elevated)] text-[var(--text-muted)] border border-[var(--border-subtle)] cursor-not-allowed'
-                              : canAffordMinBid
-                                ? 'bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white cursor-pointer'
-                                : 'bg-[var(--bg-elevated)] text-[var(--text-muted)] border border-[var(--border-subtle)] cursor-pointer'
+                            canBid
+                              ? 'bg-[#15803D] hover:bg-[#166534] dark:bg-[#3E8E52] dark:hover:bg-[#4DA864] text-white cursor-pointer'
+                              : 'bg-[var(--bg-elevated)] text-[var(--text-muted)] border border-[var(--border-subtle)] opacity-70 cursor-not-allowed'
                           }`}
                         >
                           {existingBid ? (isSameAsActiveBid ? 'Pujado' : 'Actualizar') : 'Pujar'}
                         </button>
                       </div>
+
+                      {liveBidErrorHint && !cardNotice && (
+                        <div className="text-[11px] leading-snug text-[#B45309] dark:text-[#FBBF24] font-medium">
+                          {liveBidErrorHint}
+                        </div>
+                      )}
 
                       {cardNotice && (
                         <div

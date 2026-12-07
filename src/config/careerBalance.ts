@@ -195,3 +195,87 @@ export const YOUTH_ACADEMY_CONFIG = {
  * Maximum number of persistent messages stored in each club's mailbox (bounds Firestore document size).
  */
 export const CLUB_MAILBOX_MAX_MESSAGES = 25;
+
+/**
+ * ============================================================================
+ * ENERGY / STAMINA BALANCE (Centralized & ready for future Fitness Coach staff)
+ * ============================================================================
+ */
+export const ENERGY_BALANCE = {
+  /** Base stamina drained by playing a full 90-minute match (~6-7%, proportional to minutesPlayed / 90). */
+  fullMatchDrain: 7,
+  /** Stamina recovered when resting for 0 minutes played. */
+  benchRecovery: 17,
+  /** Minimum stamina floor. */
+  minStamina: 15,
+  /** Maximum stamina cap. */
+  maxStamina: 100,
+  /** Stamina >= this value incurs 0% fatigue penalty on effective OVR. */
+  freshThreshold: 70,
+  /**
+   * Progressive effective OVR fatigue penalty bands:
+   * - 70%–100%: 0%
+   * - 50%–69%: -4% to -8% progressive
+   * - 30%–49%: -10% to -18% progressive (+ moderate injury risk)
+   * - < 30%:   -22% to -32% progressive (at 15% stamina -> ~-28% effective OVR + high injury risk)
+   */
+  fatigueBands: {
+    mild: { minStamina: 50, maxStamina: 69, minPenaltyPct: 4, maxPenaltyPct: 8 },
+    moderate: { minStamina: 30, maxStamina: 49, minPenaltyPct: 10, maxPenaltyPct: 18 },
+    severe: { minStamina: 5, maxStamina: 29, minPenaltyPct: 22, maxPenaltyPct: 32 },
+  },
+  injuryRisk: {
+    moderateThreshold: 50,
+    moderateMultiplier: 1.55,
+    highThreshold: 30,
+    highMultiplier: 2.35,
+  },
+} as const;
+
+/**
+ * Returns the progressive effective OVR penalty percentage (0..32) caused by low energy.
+ * Returns 0 when stamina is undefined or >= 70%.
+ */
+export function getEnergyFatiguePenaltyPct(stamina?: number): number {
+  if (stamina === undefined || !Number.isFinite(stamina)) return 0;
+  const s = Math.max(0, Math.min(100, stamina));
+  if (s >= ENERGY_BALANCE.freshThreshold) return 0;
+
+  const { mild, moderate, severe } = ENERGY_BALANCE.fatigueBands;
+  if (s >= mild.minStamina) {
+    const t = (mild.maxStamina - s) / (mild.maxStamina - mild.minStamina);
+    return Math.round(
+      mild.minPenaltyPct + Math.max(0, Math.min(1, t)) * (mild.maxPenaltyPct - mild.minPenaltyPct)
+    );
+  }
+  if (s >= moderate.minStamina) {
+    const t = (moderate.maxStamina - s) / (moderate.maxStamina - moderate.minStamina);
+    return Math.round(
+      moderate.minPenaltyPct +
+        Math.max(0, Math.min(1, t)) * (moderate.maxPenaltyPct - moderate.minPenaltyPct)
+    );
+  }
+  const t = (severe.maxStamina - s) / Math.max(1, severe.maxStamina - severe.minStamina);
+  return Math.round(
+    severe.minPenaltyPct +
+      Math.max(0, Math.min(1, t)) * (severe.maxPenaltyPct - severe.minPenaltyPct)
+  );
+}
+
+/**
+ * Multiplier (0.68..1.00) applied to effective OVR and on-pitch performance due to energy/fatigue.
+ */
+export function getEnergyPerformanceMultiplier(stamina?: number): number {
+  const penaltyPct = getEnergyFatiguePenaltyPct(stamina);
+  return 1 - penaltyPct / 100;
+}
+
+/**
+ * Computes proportional stamina delta after a match:
+ * - minutesPlayed > 0: drains ~fullMatchDrain * (minutesPlayed / 90)
+ * - minutesPlayed === 0: recovers +benchRecovery
+ */
+export function computeMatchStaminaDelta(minutesPlayed: number): number {
+  if (minutesPlayed <= 0) return ENERGY_BALANCE.benchRecovery;
+  return -Math.max(1, Math.round(ENERGY_BALANCE.fullMatchDrain * (minutesPlayed / 90)));
+}
