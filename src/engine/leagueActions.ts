@@ -2,6 +2,7 @@ import type {
   ArcadeRoundPhase,
   Club,
   ClubCrestConfig,
+  ClubMailMessage,
   CrestPattern,
   CrestShape,
   FeedEvent,
@@ -12,6 +13,7 @@ import type {
   Mentality,
   MinigameType,
   Player,
+  Position,
   SponsorContract,
   TicketPriceLevel,
   TransferBidSummary,
@@ -35,9 +37,11 @@ import {
   generateCpuOffer,
   getClubAvailableBidBudget,
   getEffectiveOvr,
+  getPositionLine,
   getTierFromOvr,
   getTrainingRoundKey,
   isClubCrestConfigEqual,
+  LINE_SUBPOSITIONS,
   MINIGAME_META,
   normalizeClubShortName,
   recordPlayerProgression,
@@ -55,8 +59,19 @@ import {
   generateInitialSquad,
   generateInviteCode,
   generateRoundRobinSchedule,
+  generateYouthAcademyPlayer,
   getTodayIso,
 } from './generators';
+import {
+  applyAgeWeightedStatGain,
+  CLUB_MAILBOX_MAX_MESSAGES,
+  getRetirementNoticeProbability,
+  YOUTH_ACADEMY_CONFIG,
+} from '../config/careerBalance';
+import {
+  buildRetirementNoticeMail,
+  buildYouthPromotionMail,
+} from '../config/clubMailTemplates';
 import {
   applyMatchSettlement,
   getClubStartingXISlots,
@@ -131,12 +146,16 @@ function makeTransferEntry(params: {
   };
 }
 
+/**
+ * Organic Bot training aligned with the top-half human training pace:
+ * - Each Bot has a ~50% chance per discipline (average ~2.5 disciplines) to earn +1 base
+ *   EXCLUSIVELY for players in that discipline's main positions.
+ * - Every positive gain passes through `applyAgeWeightedStatGain` so Bots follow the exact same age curve.
+ */
 function applyOrganicBotTraining(
   clubs: Club[],
   players: Player[],
-  seed: string,
-  disciplinesPerBot: number,
-  chancePerBot = 1
+  seed: string
 ): Player[] {
   const botClubIds = clubs.filter((c) => c.isBot && c.status === 'approved').map((c) => c.id);
   if (botClubIds.length === 0) return players;
@@ -146,15 +165,10 @@ function applyOrganicBotTraining(
   const botDisciplines = new Map<string, MinigameType[]>();
 
   for (const botId of botClubIds) {
-    if (chancePerBot < 1 && rng() > chancePerBot) continue;
-    const pool = [...allTypes];
-    const picked: MinigameType[] = [];
-    for (let i = 0; i < Math.min(disciplinesPerBot, pool.length); i++) {
-      const idx = Math.floor(rng() * pool.length);
-      picked.push(pool[idx]);
-      pool.splice(idx, 1);
+    const picked = allTypes.filter(() => rng() < 0.5);
+    if (picked.length > 0) {
+      botDisciplines.set(botId, picked);
     }
-    botDisciplines.set(botId, picked);
   }
 
   if (botDisciplines.size === 0) return players;
@@ -165,10 +179,244 @@ function applyOrganicBotTraining(
     if (!picked) return p;
     let updated = p;
     for (const type of picked) {
-      updated = applyTrainingDeltaToPlayer(updated, type, 1, 0);
+      const meta = MINIGAME_META[type];
+      if (!meta.mainPositions.includes(getPositionLine(updated.position))) continue;
+      const weighted = applyAgeWeightedStatGain(1, updated.age, rng);
+      if (weighted > 0) {
+        updated = applyTrainingDeltaToPlayer(updated, type, weighted, 0);
+      }
     }
     return updated;
   });
+}
+
+function appendClubMail(club: Club, messages: ClubMailMessage[]): Club {
+  if (messages.length === 0) return club;
+  const existing = Array.isArray(club.mailbox) ? club.mailbox : [];
+  return {
+    ...club,
+    mailbox: [...messages, ...existing].slice(0, CLUB_MAILBOX_MAX_MESSAGES),
+  };
+}
+
+function pickNeededYouthPosition(squad: Player[], rng: () => number): Position {
+  const gkCount = squad.filter((p) => p.position === 'POR').length;
+  if (gkCount === 0) return 'POR';
+
+  const lineCounts: { line: 'DEF' | 'MED' | 'DEL'; count: number }[] = [
+    { line: 'DEF', count: squad.filter((p) => getPositionLine(p.position) === 'DEF').length },
+    { line: 'MED', count: squad.filter((p) => getPositionLine(p.position) === 'MED').length },
+    { line: 'DEL', count: squad.filter((p) => getPositionLine(p.position) === 'DEL').length },
+  ];
+  lineCounts.sort((a, b) => a.count - b.count);
+  const targetLine = lineCounts[0].line;
+  const candidates = LINE_SUBPOSITIONS[targetLine];
+  return candidates[Math.floor(rng() * candidates.length)];
+}
+
+/**
+ * Ensures every approved club (human & Bot IA) has at least `YOUTH_ACADEMY_CONFIG.minSquadSize` (11)
+ * players by promoting deterministic 17-19 year Bronze academy graduates.
+ * For human clubs, appends a personalized Youth Academy Director letter to `club.mailbox`.
+ */
+export function ensureMinimumSquadsWithYouth(
+  clubs: Club[],
+  players: Player[],
+  leagueId: string,
+  newSeason: number,
+  round = 0
+): { clubs: Club[]; players: Player[]; promotedCount: number } {
+  const usedNames = collectUsedPlayerNames(players);
+  const rng = createSeededRng(`youth_fill_${leagueId}_s${newSeason}_r${round}`);
+  let nextPlayers = [...players];
+  let promotedCount = 0;
+  const now = Date.now();
+
+  const nextClubs = clubs.map((club) => {
+    if (club.status !== 'approved') return club;
+    const clubSquad = nextPlayers.filter((p) => p.ownerClubId === club.id);
+    if (clubSquad.length >= YOUTH_ACADEMY_CONFIG.minSquadSize) return club;
+
+    const needed = YOUTH_ACADEMY_CONFIG.minSquadSize - clubSquad.length;
+    const added: Player[] = [];
+    const mails: ClubMailMessage[] = [];
+
+    for (let i = 0; i < needed; i++) {
+      const currentCombined = [...clubSquad, ...added];
+      const pos = pickNeededYouthPosition(currentCombined, rng);
+      const youth = generateYouthAcademyPlayer(
+        club.id,
+        pos,
+        `s${newSeason}_${i + 1}_${Math.floor(rng() * 9999)}`,
+        rng,
+        usedNames
+      );
+      added.push(youth);
+      promotedCount += 1;
+
+      if (!club.isBot) {
+        const draft = buildYouthPromotionMail(youth, club, newSeason);
+        mails.push({
+          id: `mail_yth_${club.id}_s${newSeason}_${i + 1}_${youth.id.slice(-4)}`,
+          category: 'youth_promotion',
+          season: newSeason,
+          round,
+          senderName: 'Director de Cantera',
+          senderRole: `Equipo B · ${club.clubName}`,
+          senderPlayerId: youth.id,
+          subject: draft.subject,
+          body: draft.body,
+          createdAt: now + i,
+        });
+      }
+    }
+
+    nextPlayers = [...nextPlayers, ...added];
+    const fullSquad = [...clubSquad, ...added];
+    const refreshed = buildAutoLineup(fullSquad, club.tactics.formation);
+    const updatedClub: Club = {
+      ...club,
+      tactics: {
+        ...club.tactics,
+        starterIds: refreshed.starterIds,
+        benchIds: refreshed.benchIds,
+      },
+    };
+    return appendClubMail(updatedClub, mails);
+  });
+
+  return { clubs: nextClubs, players: nextPlayers, promotedCount };
+}
+
+/**
+ * Full season-change career lifecycle applied when Season `completedSeason` finishes and
+ * the league enters Season `newSeason` offseason:
+ * 1. Execute pending retirements (`retiringAfterSeason === true`).
+ * 2. Age remaining owned players (+1 year), apply steep veteran decline / prospect gain, and clear medical/disciplinary state.
+ * 3. Promote Youth Academy graduates for any club (human or Bot IA) below 11 players (+ mailbox letter for humans).
+ * 4. Evaluate new "Última temporada" announcements (`retiringAfterSeason = true`) (+ personal letter for humans).
+ */
+export function processSeasonRolloverCareerCycle(
+  clubs: Club[],
+  players: Player[],
+  leagueId: string,
+  completedSeason: number,
+  newSeason: number
+): {
+  clubs: Club[];
+  players: Player[];
+  retiredIds: Set<string>;
+  humanRetirementsSummary: string[];
+} {
+  const clubById = new Map(clubs.map((c) => [c.id, c]));
+  const retiredIds = new Set<string>();
+  const humanRetirementsSummary: string[] = [];
+
+  // 1. Execute pending retirements from the completed season
+  const survivingPlayers = players.filter((p) => {
+    if (p.ownerClubId && p.retiringAfterSeason) {
+      retiredIds.add(p.id);
+      const owner = clubById.get(p.ownerClubId);
+      if (owner && !owner.isBot) {
+        humanRetirementsSummary.push(`${p.name} (${owner.shortName}, ${p.age}a)`);
+      }
+      return false;
+    }
+    return true;
+  });
+
+  // Clean tactics of clubs that lost retiring players
+  let nextClubs = clubs.map((c) => {
+    if (c.status !== 'approved') return c;
+    const lostAny =
+      c.tactics.starterIds.some((id) => retiredIds.has(id)) ||
+      c.tactics.benchIds.some((id) => retiredIds.has(id));
+    if (!lostAny) return c;
+    const remainingSquad = survivingPlayers.filter((p) => p.ownerClubId === c.id);
+    const rebuilt = buildAutoLineup(remainingSquad, c.tactics.formation);
+    return {
+      ...c,
+      tactics: {
+        ...c.tactics,
+        starterIds: rebuilt.starterIds,
+        benchIds: rebuilt.benchIds,
+      },
+    };
+  });
+
+  // 2. Age remaining owned players (+1 year), apply career curves, and clear medical/disciplinary status
+  let agedPlayers = survivingPlayers.map((p) =>
+    p.ownerClubId
+      ? clearPlayerMedicalAndDisciplineForNewSeason(agePlayerForNewSeason(p, completedSeason))
+      : p
+  );
+
+  // 3. Refill any club (< 11 players) automatically with Youth Academy graduates
+  const youthResult = ensureMinimumSquadsWithYouth(
+    nextClubs,
+    agedPlayers,
+    leagueId,
+    newSeason,
+    0
+  );
+  nextClubs = youthResult.clubs;
+  agedPlayers = youthResult.players;
+
+  // 4. Evaluate new "Última temporada" retirement notices for the upcoming season
+  const retRng = createSeededRng(`ret_notice_${leagueId}_s${newSeason}`);
+  const approvedClubMap = new Map(
+    nextClubs.filter((c) => c.status === 'approved').map((c) => [c.id, c])
+  );
+  const newMailsByClubId = new Map<string, ClubMailMessage[]>();
+  const now = Date.now();
+
+  const finalPlayers = agedPlayers.map((p, idx) => {
+    if (!p.ownerClubId) return p;
+    const owner = approvedClubMap.get(p.ownerClubId);
+    if (!owner) return p;
+    const prob = getRetirementNoticeProbability(p.age, p.position);
+    if (prob <= 0 || retRng() >= prob) return p;
+
+    const updatedPlayer: Player = {
+      ...p,
+      retiringAfterSeason: true,
+      isForSale: false,
+      cpuOfferAmount: null,
+    };
+
+    if (!owner.isBot) {
+      const draft = buildRetirementNoticeMail(updatedPlayer, owner, newSeason);
+      const list = newMailsByClubId.get(owner.id) ?? [];
+      list.push({
+        id: `mail_ret_${owner.id}_s${newSeason}_${p.id.slice(-6)}`,
+        category: 'retirement_notice',
+        season: newSeason,
+        round: 0,
+        senderName: updatedPlayer.name,
+        senderRole: `${updatedPlayer.position} · ${updatedPlayer.age} años`,
+        senderAvatarSeed: updatedPlayer.avatarSeed,
+        senderPlayerId: updatedPlayer.id,
+        subject: draft.subject,
+        body: draft.body,
+        createdAt: now + 100 + idx,
+      });
+      newMailsByClubId.set(owner.id, list);
+    }
+
+    return updatedPlayer;
+  });
+
+  nextClubs = nextClubs.map((c) => {
+    const newMails = newMailsByClubId.get(c.id);
+    return newMails ? appendClubMail(c, newMails) : c;
+  });
+
+  return {
+    clubs: nextClubs,
+    players: finalPlayers,
+    retiredIds,
+    humanRetirementsSummary,
+  };
 }
 
 export function createNewLeagueLobby(params: {
@@ -729,16 +977,27 @@ export function startLeagueSeason(league: LeagueState): LeagueState {
     league.initialBudget ?? DEFAULT_INITIAL_BUDGET
   );
 
-  const finalClubs = [...ensuredApproved, ...botPack.clubs];
+  let finalClubs = [...ensuredApproved, ...botPack.clubs];
   const marketPlayers = generateDailyMarketPlayers(
     league.marketSize,
     `${league.id}_s${league.currentSeason}_${league.activeDate}`,
     usedNames
   );
-  const finalPlayers = [...players, ...botPack.players, ...marketPlayers].map((p) => ({
+  let finalPlayers = [...players, ...botPack.players, ...marketPlayers].map((p) => ({
     ...clearPlayerMedicalAndDisciplineForNewSeason(p),
     stamina: 100,
   }));
+
+  // Safeguard: ensure every approved club starts the season with >= 11 players via Youth Academy
+  const ensuredYouth = ensureMinimumSquadsWithYouth(
+    finalClubs,
+    finalPlayers,
+    league.id,
+    league.currentSeason,
+    1
+  );
+  finalClubs = ensuredYouth.clubs;
+  finalPlayers = ensuredYouth.players;
 
   const firstMatchMs = Date.now() + 30 * 60 * 1000;
   const matches = generateRoundRobinSchedule(
@@ -902,7 +1161,7 @@ export function recordMinigameAttempt(
  * synchronized 1:1 with round settlement:
  * - Strictly idempotent per (season, round) via `lastSettledTrainingKey`.
  * - No-op outside active seasons ('lobby' / 'offseason').
- * - Applies +3/+1, +2, +1, 0, and shared -1 penalties (single-human safeguard: score > 0 gets +3/+1).
+ * - Applies top-half (floor(n/2)) +1 base reward to main positions only, age-weighted, with zero -1 penalties (single-human safeguard: score > 0 gets +1 base).
  * - Applies organic Bot training progression once (Classic Mode).
  * - Publishes a consolidated round training summary in the League Feed and prepares next round attempts (0/3).
  */
@@ -937,17 +1196,20 @@ export function resolveRoundTraining(
   let players = [...league.players];
   const types: MinigameType[] = ['regate', 'ataque', 'defensa', 'pases', 'porteria'];
   const winnerDisciplinesByManager = new Map<string, string[]>();
-  const penalizedManagers = new Set<string>();
 
   for (const type of types) {
     const ranking = calculateDailyTrainingRanking(humanIds, league.minigameScores, roundKey, type);
     const meta = MINIGAME_META[type];
 
     for (const entry of ranking) {
-      if (entry.mainDelta !== 0 || entry.otherDelta !== 0) {
+      if (entry.mainDelta > 0) {
         players = players.map((p) => {
           if (p.ownerClubId !== entry.clubId) return p;
-          const updated = applyTrainingDeltaToPlayer(p, type, entry.mainDelta, entry.otherDelta);
+          if (!meta.mainPositions.includes(getPositionLine(p.position))) return p;
+          const ageRng = createSeededRng(`trn_age_${league.id}_${roundKey}_${type}_${p.id}`);
+          const weightedDelta = applyAgeWeightedStatGain(entry.mainDelta, p.age, ageRng);
+          if (weightedDelta <= 0) return p;
+          const updated = applyTrainingDeltaToPlayer(p, type, weightedDelta, 0);
           return recordPlayerProgression(p, updated, {
             season,
             round: round || 1,
@@ -958,45 +1220,34 @@ export function resolveRoundTraining(
       }
       const club = clubById.get(entry.clubId);
       if (!club) continue;
-      if (entry.mainDelta === 3) {
+      if (entry.mainDelta > 0) {
         const list = winnerDisciplinesByManager.get(club.managerName) ?? [];
         list.push(meta.name);
         winnerDisciplinesByManager.set(club.managerName, list);
       }
-      if (entry.mainDelta < 0) {
-        penalizedManagers.add(club.managerName);
-      }
     }
   }
 
-  // Organic Bot training progression once per settled round in Classic Mode (mid-table human equivalent)
+  // Organic Bot training progression once per settled round in Classic Mode (age-weighted, moderated pace)
   if (!arcadeMode) {
     players = applyOrganicBotTraining(
       league.clubs,
       players,
-      `${league.id}_${roundKey}`,
-      2,
-      1
+      `${league.id}_${roundKey}`
     );
   }
 
   // Build concise consolidated feed announcement for this round's training
-  const summaryParts: string[] = [];
-  if (winnerDisciplinesByManager.size > 0) {
-    const winnerText = Array.from(winnerDisciplinesByManager.entries())
-      .map(([mgr, discs]) => `${mgr} (${discs.join(', ')})`)
-      .join(', ');
-    summaryParts.push(`Ganadores (+3/+1): ${winnerText}`);
-  }
-  if (penalizedManagers.size > 0) {
-    summaryParts.push(`Penalizados (-1): ${Array.from(penalizedManagers).join(', ')}`);
-  }
   const trainingFeed: FeedEvent[] =
-    summaryParts.length > 0
+    winnerDisciplinesByManager.size > 0
       ? [
           makeFeed(
             'training',
-            `Entreno Jornada ${round} aplicado · ${summaryParts.join(' · ')}.`,
+            `Entreno Jornada ${round} aplicado · Mitad superior (+1 base): ${Array.from(
+              winnerDisciplinesByManager.entries()
+            )
+              .map(([mgr, discs]) => `${mgr} (${discs.join(', ')})`)
+              .join(', ')}.`,
             `_trn_${roundKey}`
           ),
         ]
@@ -1542,6 +1793,8 @@ export function togglePlayerForSale(
   const clubPlayers = league.players.filter((p) => p.ownerClubId === clubId);
   const target = clubPlayers.find((p) => p.id === playerId);
   if (!target) return league;
+  // Players in their final season refuse to be listed for sale (handled by ephemeral UI modal only)
+  if (target.retiringAfterSeason) return league;
 
   const nextForSale = !target.isForSale;
 
@@ -1640,6 +1893,8 @@ export function sendDirectTransferOffer(
   const toClub = league.clubs.find((c) => c.id === toClubId);
   const player = league.players.find((p) => p.id === playerId && p.ownerClubId === toClubId);
   if (!fromClub || !toClub || !player) return league;
+  // Players retiring at the end of this season cannot receive direct transfer offers
+  if (player.retiringAfterSeason) return league;
 
   const cleanAmount = Math.round(amount);
   const availableBudget = getClubAvailableBidBudget(
@@ -2151,30 +2406,56 @@ export function completeCurrentRound(league: LeagueState): LeagueState {
       ]
       : league.champions;
 
+    const nextSeasonNumber = league.currentSeason + 1;
+
+    // Season rollover career lifecycle:
+    // 1) Execute pending retirements, 2) Age + steep veteran decline + clear medical/discipline,
+    // 3) Auto-promote Youth Academy (<11) + mails, 4) Roll new 'Última temporada' notices + mails
+    const rollover = processSeasonRolloverCareerCycle(
+      clubs,
+      players,
+      league.id,
+      league.currentSeason,
+      nextSeasonNumber
+    );
+    clubs = rollover.clubs;
+    players = rollover.players;
+
+    const retirementFeed: FeedEvent[] =
+      rollover.humanRetirementsSummary.length > 0
+        ? [
+            makeFeed(
+              'league',
+              `Retiros al cierre de T${league.currentSeason}: ${rollover.humanRetirementsSummary
+                .slice(0, 5)
+                .join(', ')}${rollover.humanRetirementsSummary.length > 5 ? ` y ${rollover.humanRetirementsSummary.length - 5} más` : ''}.`,
+              `_ret_s${league.currentSeason}`
+            ),
+          ]
+        : [];
+
     const seasonEndFeed = [
       makeFeed(
         'league',
         `¡Fin de la Temporada ${league.currentSeason}! Campeón: ${champion?.clubName ?? '—'} (${champion?.standing.points ?? 0} pts). Premios repartidos y pretemporada abierta.`
       ),
+      ...retirementFeed,
       ...feedAfterTraining,
     ].slice(0, 45);
-
-    // Advance age (+1 year) and clear all injuries, knocks, suspensions & season yellows at season close
-    players = players.map((p) =>
-      p.ownerClubId
-        ? clearPlayerMedicalAndDisciplineForNewSeason(agePlayerForNewSeason(p, league.currentSeason))
-        : p
-    );
 
     const seasonClosedState: LeagueState = {
       ...afterTraining,
       status: 'offseason',
       arcadeReadyClubIds: [],
-      currentSeason: league.currentSeason + 1,
+      currentSeason: nextSeasonNumber,
       clubs,
       players,
       matches: updatedMatches,
       champions,
+      marketBids: afterTraining.marketBids.filter((b) => !rollover.retiredIds.has(b.playerId)),
+      transferOffers: afterTraining.transferOffers.filter(
+        (o) => !rollover.retiredIds.has(o.playerId)
+      ),
       feed: seasonEndFeed,
     };
     // Classic Mode: 1 round settled = 1 market close & rotation in the same atomic transaction

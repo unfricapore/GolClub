@@ -147,11 +147,12 @@ function decodeProgression(raw: CompactProgressionTuple): PlayerProgression {
   };
 }
 
-// Compact medical + disciplinary tuple (omitted completely for healthy/clean players => 0 extra bytes):
-// [healthCode (0=healthy,1=knock,2=injured), injuryRounds, yellowCards, suspRounds, suspReasonCode (0..3), injuryType?]
+// Compact medical + disciplinary + retirement tuple (omitted completely for healthy/clean non-retiring players => 0 extra bytes):
+// [healthCode (0=healthy,1=knock,2=injured), injuryRounds, yellowCards, suspRounds, suspReasonCode (0..3), injuryType?, retiringFlag?]
 type CompactMedDiscTuple =
   | [0 | 1 | 2, number, number, number, 0 | 1 | 2 | 3]
-  | [0 | 1 | 2, number, number, number, 0 | 1 | 2 | 3, string];
+  | [0 | 1 | 2, number, number, number, 0 | 1 | 2 | 3, string]
+  | [0 | 1 | 2, number, number, number, 0 | 1 | 2 | 3, string, 1];
 
 const HEALTH_CODES: PlayerHealthStatus[] = ['healthy', 'knock', 'injured'];
 const SUSP_REASONS: (SuspensionReason | undefined)[] = [
@@ -171,8 +172,9 @@ function encodeMedDisc(p: Player): CompactMedDiscTuple | null {
   const injRounds = health === 'injured' ? Math.max(1, Math.floor(p.injuryRoundsRemaining ?? 1)) : 0;
   const yellows = Math.max(0, Math.floor(p.yellowCardsSeason ?? 0));
   const suspRounds = Math.max(0, Math.floor(p.suspensionRoundsRemaining ?? 0));
+  const retiring = Boolean(p.retiringAfterSeason);
   const healthCode = (health === 'injured' ? 2 : health === 'knock' ? 1 : 0) as 0 | 1 | 2;
-  if (healthCode === 0 && injRounds === 0 && yellows === 0 && suspRounds === 0) {
+  if (healthCode === 0 && injRounds === 0 && yellows === 0 && suspRounds === 0 && !retiring) {
     return null;
   }
   const reasonIdx =
@@ -182,8 +184,12 @@ function encodeMedDisc(p: Player): CompactMedDiscTuple | null {
         ? 1
         : 0;
   const suspReasonCode = reasonIdx as 0 | 1 | 2 | 3;
-  if (healthCode !== 0 && p.injuryType) {
-    return [healthCode, injRounds, yellows, suspRounds, suspReasonCode, p.injuryType];
+  const injLabel = healthCode !== 0 && p.injuryType ? p.injuryType : '';
+  if (retiring) {
+    return [healthCode, injRounds, yellows, suspRounds, suspReasonCode, injLabel, 1];
+  }
+  if (injLabel) {
+    return [healthCode, injRounds, yellows, suspRounds, suspReasonCode, injLabel];
   }
   return [healthCode, injRounds, yellows, suspRounds, suspReasonCode];
 }
@@ -196,6 +202,7 @@ function decodeMedDisc(raw?: CompactMedDiscTuple): Pick<
   | 'yellowCardsSeason'
   | 'suspensionRoundsRemaining'
   | 'suspensionReason'
+  | 'retiringAfterSeason'
 > {
   if (!raw) {
     return {
@@ -211,6 +218,7 @@ function decodeMedDisc(raw?: CompactMedDiscTuple): Pick<
   const suspensionRoundsRemaining = Math.max(0, raw[3] ?? 0);
   const suspensionReason = suspensionRoundsRemaining > 0 ? SUSP_REASONS[raw[4]] : undefined;
   const injuryType = healthStatus !== 'healthy' && raw.length > 5 && raw[5] ? raw[5] : undefined;
+  const retiringAfterSeason = raw.length > 6 && raw[6] === 1;
   return {
     healthStatus,
     injuryRoundsRemaining,
@@ -218,6 +226,7 @@ function decodeMedDisc(raw?: CompactMedDiscTuple): Pick<
     suspensionRoundsRemaining,
     ...(injuryType ? { injuryType } : {}),
     ...(suspensionReason ? { suspensionReason } : {}),
+    ...(retiringAfterSeason ? { retiringAfterSeason: true } : {}),
   };
 }
 
@@ -570,10 +579,15 @@ function compactClubForWire(club: Club): Club {
     sparseCrest.textBanner = resolved.textBanner;
   if (resolved.emblem !== DEFAULT_CLUB_CREST_CONFIG.emblem) sparseCrest.emblem = resolved.emblem;
 
-  const { crestShape: _s, crestPattern: _p, crest: _c, ...baseClub } = club;
-  return Object.keys(sparseCrest).length > 0
-    ? { ...baseClub, crest: sparseCrest as ClubCrestConfig }
-    : baseClub;
+  const { crestShape: _s, crestPattern: _p, crest: _c, mailbox, ...baseClub } = club;
+  const compactedClub: Club =
+    Object.keys(sparseCrest).length > 0
+      ? { ...baseClub, crest: sparseCrest as ClubCrestConfig }
+      : baseClub;
+  if (Array.isArray(mailbox) && mailbox.length > 0) {
+    compactedClub.mailbox = mailbox.slice(0, 25);
+  }
+  return compactedClub;
 }
 
 export function packStateSnapshot(league: LeagueState): PackedStateSnapshotV2 {

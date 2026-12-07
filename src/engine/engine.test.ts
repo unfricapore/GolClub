@@ -3,7 +3,26 @@ import assert from 'node:assert/strict';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { ClubCrest } from '../components/ClubCrest';
+import { ClubMailboxModal } from '../components/ClubMailboxModal';
+import { RetirementStayModal } from '../components/RetirementStayModal';
+import {
+  ClosedEnvelopeSprite,
+  ClubNoticeScrollSprite,
+  EmptyMailboxSprite,
+  PostageStampSprite,
+  RetirementBootSprite,
+  UnreadEnvelopeSprite,
+  YouthClipboardSprite,
+  YouthDirectorAvatar,
+} from '../components/mailbox/MailboxSprites';
 import { MatchSummaryView } from '../views/MatchSummaryView';
+import {
+  applyAgeWeightedStatGain,
+  getAgeStatGainWeights,
+  getRetirementNoticeProbability,
+  getSeasonNaturalDecline,
+  YOUTH_ACADEMY_CONFIG,
+} from '../config/careerBalance';
 import {
   agePlayerForNewSeason,
   ALL_POSITIONS,
@@ -82,6 +101,7 @@ import {
   getArcadeRoundPhase,
   leaveLeague,
   placeBlindMarketBid,
+  processSeasonRolloverCareerCycle,
   recordMinigameAttempt,
   requestJoinLeague,
   resolveDailyMarketAndRotate,
@@ -226,33 +246,34 @@ test('Prorated sponsors and squad salaries divide cleanly by total rounds', () =
   assert.equal(perRound, Math.round(totalSal / 18));
 });
 
-test('Daily training ranking applies +3/+1, +2, +1, 0 and shared -1 penalty on 0-point ties (bots excluded)', () => {
+test('Round training ranking rewards top half (floor(n/2)) who played with +1 main pos only and zero -1 penalties (bots excluded)', () => {
   const humans = ['c1', 'c2', 'c3', 'c4', 'c5', 'c6'];
   const scores = [
-    { clubId: 'c1', date: '2026-12-02', type: 'regate' as const, bestScore: 500, attemptsUsed: 3 },
-    { clubId: 'c2', date: '2026-12-02', type: 'regate' as const, bestScore: 400, attemptsUsed: 2 },
-    { clubId: 'c3', date: '2026-12-02', type: 'regate' as const, bestScore: 300, attemptsUsed: 1 },
-    { clubId: 'c4', date: '2026-12-02', type: 'regate' as const, bestScore: 200, attemptsUsed: 1 },
+    { clubId: 'c1', date: 'T1-J1', type: 'regate' as const, bestScore: 500, attemptsUsed: 3 },
+    { clubId: 'c2', date: 'T1-J1', type: 'regate' as const, bestScore: 400, attemptsUsed: 2 },
+    { clubId: 'c3', date: 'T1-J1', type: 'regate' as const, bestScore: 300, attemptsUsed: 1 },
+    { clubId: 'c4', date: 'T1-J1', type: 'regate' as const, bestScore: 200, attemptsUsed: 1 },
   ];
 
-  const ranking = calculateDailyTrainingRanking(humans, scores, '2026-12-02', 'regate');
+  // 6 humans -> Math.floor(6 / 2) = Top 3 rewarded (+1 main, 0 other); bottom half & inactive get 0 (no -1)
+  const ranking = calculateDailyTrainingRanking(humans, scores, 'T1-J1', 'regate');
   const byId = new Map(ranking.map((r) => [r.clubId, r]));
 
-  assert.deepEqual({ m: byId.get('c1')?.mainDelta, o: byId.get('c1')?.otherDelta }, { m: 3, o: 1 });
-  assert.deepEqual({ m: byId.get('c2')?.mainDelta, o: byId.get('c2')?.otherDelta }, { m: 2, o: 0 });
+  assert.deepEqual({ m: byId.get('c1')?.mainDelta, o: byId.get('c1')?.otherDelta }, { m: 1, o: 0 });
+  assert.deepEqual({ m: byId.get('c2')?.mainDelta, o: byId.get('c2')?.otherDelta }, { m: 1, o: 0 });
   assert.deepEqual({ m: byId.get('c3')?.mainDelta, o: byId.get('c3')?.otherDelta }, { m: 1, o: 0 });
   assert.deepEqual({ m: byId.get('c4')?.mainDelta, o: byId.get('c4')?.otherDelta }, { m: 0, o: 0 });
-  assert.deepEqual({ m: byId.get('c5')?.mainDelta, o: byId.get('c5')?.otherDelta }, { m: -1, o: 0 });
-  assert.deepEqual({ m: byId.get('c6')?.mainDelta, o: byId.get('c6')?.otherDelta }, { m: -1, o: 0 });
+  assert.deepEqual({ m: byId.get('c5')?.mainDelta, o: byId.get('c5')?.otherDelta }, { m: 0, o: 0 });
+  assert.deepEqual({ m: byId.get('c6')?.mainDelta, o: byId.get('c6')?.otherDelta }, { m: 0, o: 0 });
 
-  // Verify stat update applies +3 to MED-line (MCO/MC) and +1 to DEL-line (DC) for 'regate'
+  // Verify stat update applies +1 ONLY to MED-line for 'regate' and 0 to DEL-line
   const squad = generateInitialSquad('c1', 'train_test');
   const med = squad.find((p) => getPositionLine(p.position) === 'MED')!;
   const del = squad.find((p) => getPositionLine(p.position) === 'DEL')!;
-  const boostedMed = applyTrainingDeltaToPlayer(med, 'regate', 3, 1);
-  const boostedDel = applyTrainingDeltaToPlayer(del, 'regate', 3, 1);
-  assert.equal(boostedMed.stats.dri, Math.min(99, med.stats.dri + 3));
-  assert.equal(boostedDel.stats.dri, Math.min(99, del.stats.dri + 1));
+  const boostedMed = applyTrainingDeltaToPlayer(med, 'regate', 1, 0);
+  const untouchedDel = applyTrainingDeltaToPlayer(del, 'regate', 1, 0);
+  assert.equal(boostedMed.stats.dri, Math.min(99, med.stats.dri + 1));
+  assert.equal(untouchedDel.stats.dri, del.stats.dri);
 });
 
 test('CPU offer stays strictly within +/- 5% of market value', () => {
@@ -882,7 +903,7 @@ test('Country catalog, country-matched player names, nationality inference and r
   assert.equal(getPlayerAgeStage(36).stage, 'legend');
   assert.equal(getPlayerAgeStage(Number.NaN).stage, 'prime');
 
-  // Season rollover aging: +1 year, prospect grows (+1 primary stat), late veteran declines (-1 primary stat)
+  // Season rollover aging: +1 year, prospect grows (+1 primary stat), late veteran declines steeply (36 => -2 on top 2 stats)
   const rngAge = createSeededRng('season_aging');
   const youngDc = { ...generatePlayerForTargetOvr('y1', 'c1', 'DC', 62, rngAge), age: 19 };
   const agedYoung = agePlayerForNewSeason(youngDc);
@@ -892,7 +913,7 @@ test('Country catalog, country-matched player names, nationality inference and r
   const vetDc = { ...generatePlayerForTargetOvr('v1', 'c1', 'DC', 78, rngAge), age: 35 };
   const agedVet = agePlayerForNewSeason(vetDc);
   assert.equal(agedVet.age, 36);
-  assert.equal(agedVet.stats.atk, Math.max(40, vetDc.stats.atk - 1));
+  assert.equal(agedVet.stats.atk, Math.max(40, vetDc.stats.atk - 2));
 
   // Complete a full season and verify owned players aged by +1 year
   let seasonLeague = createDemoLeagueState('u_age_s', 'Rubén', 'season_age_seed');
@@ -2048,7 +2069,7 @@ test('Round-synced 1:1 training (Classic 1 & 2/day + Arcade), idempotency, pract
       'Manual market close must be a strict no-op while league.status === active'
     );
 
-    // Single-human safeguard: play 'ataque' (>0 => +3/+1), skip 'porteria' (0 => -1)
+    // Single-human safeguard: play 'ataque' (>0 => +1 base main pos only), skip 'porteria' (0 => 0, no -1 penalty)
     const strikerBefore = lg.players.find((p) => p.ownerClubId === myClub.id && p.position === 'DC')!;
     const gkBefore = lg.players.find((p) => p.ownerClubId === myClub.id && p.position === 'POR')!;
     const strikerAtkBefore = strikerBefore.stats.atk;
@@ -2079,11 +2100,13 @@ test('Round-synced 1:1 training (Classic 1 & 2/day + Arcade), idempotency, pract
       'League feed must log round training summary'
     );
 
-    // Single-human safeguard assertions: striker gained +3 ATK, goalkeeper lost -1 GK (skipped porteria)
+    // Single-human safeguard assertions:
+    // - Played 'ataque' => striker gains >= 0 (+1 or +2 if <23; 0 possible only if veteran >=30)
+    // - Skipped 'porteria' => goalkeeper keeps EXACT same GK stat (zero -1 penalty!)
     const strikerAfter = lg.players.find((p) => p.id === strikerBefore.id)!;
     const gkAfter = lg.players.find((p) => p.id === gkBefore.id)!;
-    assert.equal(strikerAfter.stats.atk, Math.min(99, strikerAtkBefore + 3));
-    assert.equal(gkAfter.stats.gk, Math.max(1, gkStatBefore - 1));
+    assert.ok(strikerAfter.stats.atk >= strikerAtkBefore, 'Playing ataque must never reduce ATK');
+    assert.equal(gkAfter.stats.gk, gkStatBefore, 'Skipping porteria must NOT subtract -1 GK');
 
     // Next round (T1-J2) starts cleanly at 0/3 attempts
     const r2Key = getTrainingRoundKey(lg.currentSeason, lg.currentRound);
@@ -2650,4 +2673,266 @@ test('Pre-commit edge cases: -1 tick order, 0-3 forfeit recovery & MatchSummaryV
   assert.equal(unpackedV4Legacy.players[0].avatarSeed, lg.players[0].avatarSeed);
   assert.equal(unpackedV4Legacy.players[0].healthStatus, 'healthy');
   assert.equal(unpackedV4Legacy.players[0].injuryRoundsRemaining, 0);
+});
+
+test('Career balance: top-half training cutoffs, age-weighted gains, retirements, steep veteran decline, youth academy (<11), club mailbox & retiring sale refusal', () => {
+  // 1. Top-half training cutoffs: Math.floor(n/2) for 2, 3, 4, 5 humans + 1-human safeguard + mandatory played (>0)
+  // 1 human: played -> +1; did not play -> 0 (no -1)
+  const soloPlayed = calculateDailyTrainingRanking(
+    ['h1'],
+    [{ clubId: 'h1', date: 'T1-J1', type: 'ataque', bestScore: 150, attemptsUsed: 1 }],
+    'T1-J1',
+    'ataque'
+  );
+  assert.equal(soloPlayed[0].mainDelta, 1);
+  assert.equal(soloPlayed[0].otherDelta, 0);
+
+  const soloInactive = calculateDailyTrainingRanking(['h1'], [], 'T1-J1', 'ataque');
+  assert.equal(soloInactive[0].mainDelta, 0, 'Inactive solo manager must get 0, never -1');
+
+  // 3 humans -> floor(3/2) = Top 1
+  const r3 = calculateDailyTrainingRanking(
+    ['h1', 'h2', 'h3'],
+    [
+      { clubId: 'h1', date: 'T1-J1', type: 'defensa', bestScore: 300, attemptsUsed: 2 },
+      { clubId: 'h2', date: 'T1-J1', type: 'defensa', bestScore: 250, attemptsUsed: 2 },
+      { clubId: 'h3', date: 'T1-J1', type: 'defensa', bestScore: 100, attemptsUsed: 1 },
+    ],
+    'T1-J1',
+    'defensa'
+  );
+  assert.equal(r3.find((x) => x.clubId === 'h1')?.mainDelta, 1);
+  assert.equal(r3.find((x) => x.clubId === 'h2')?.mainDelta, 0);
+  assert.equal(r3.find((x) => x.clubId === 'h3')?.mainDelta, 0);
+
+  // 5 humans -> floor(5/2) = Top 2, EXCEPT if 2nd place has 0 points (inactive) -> gets 0!
+  const r5 = calculateDailyTrainingRanking(
+    ['h1', 'h2', 'h3', 'h4', 'h5'],
+    [{ clubId: 'h1', date: 'T1-J1', type: 'pases', bestScore: 220, attemptsUsed: 1 }],
+    'T1-J1',
+    'pases'
+  );
+  assert.equal(r5.find((x) => x.clubId === 'h1')?.mainDelta, 1);
+  assert.equal(r5.find((x) => x.clubId === 'h2')?.mainDelta, 0, 'Inactive club inside top-half cutoff MUST get 0');
+  assert.ok(r5.every((x) => x.mainDelta >= 0 && x.otherDelta === 0), 'No -1 penalties and no non-main bonuses');
+
+  // 2. Age-weighted stat gains (<23 can roll +2; 23-29 always +1; 30+ declining probability)
+  assert.deepEqual(getAgeStatGainWeights(20), { gainProb: 1.0, bonusExtraPointProb: 0.3 });
+  assert.deepEqual(getAgeStatGainWeights(26), { gainProb: 1.0, bonusExtraPointProb: 0 });
+  assert.equal(getAgeStatGainWeights(30).gainProb, 0.75);
+  assert.equal(getAgeStatGainWeights(33).gainProb, 0.5);
+  assert.equal(getAgeStatGainWeights(35).gainProb, 0.25);
+  assert.equal(getAgeStatGainWeights(37).gainProb, 0.1);
+
+  assert.equal(applyAgeWeightedStatGain(1, 20, () => 0.1), 2, '<23 with roll < 0.30 gets +2');
+  assert.equal(applyAgeWeightedStatGain(1, 20, () => 0.5), 1, '<23 with roll >= 0.30 gets +1');
+  assert.equal(applyAgeWeightedStatGain(1, 26, () => 0.99), 1, '23-29 always gets +1');
+  assert.equal(applyAgeWeightedStatGain(1, 36, () => 0.05), 1, '36+ with roll < 0.10 gets +1');
+  assert.equal(applyAgeWeightedStatGain(1, 36, () => 0.5), 0, '36+ with roll >= 0.10 gets 0');
+
+  // Retirement probability curves (outfield vs GK)
+  assert.equal(getRetirementNoticeProbability(30, 'DC'), 0);
+  assert.equal(getRetirementNoticeProbability(38, 'DC'), 1);
+  assert.equal(getRetirementNoticeProbability(31, 'POR'), 0);
+  assert.equal(getRetirementNoticeProbability(39, 'POR'), 0.95);
+  assert.equal(getRetirementNoticeProbability(40, 'POR'), 1);
+
+  // Steep veteran decline curves (outfield vs GK)
+  assert.equal(getSeasonNaturalDecline(33, 'DC'), -1);
+  assert.equal(getSeasonNaturalDecline(36, 'DC'), -2);
+  assert.equal(getSeasonNaturalDecline(38, 'DC'), -3);
+  assert.equal(getSeasonNaturalDecline(33, 'POR'), 0);
+  assert.equal(getSeasonNaturalDecline(34, 'POR'), -1);
+  assert.equal(getSeasonNaturalDecline(37, 'POR'), -2);
+  assert.equal(getSeasonNaturalDecline(39, 'POR'), -3);
+
+  // 3. Season rollover: retirements execute, steep veteran decline applies to top 2 stats,
+  //    Youth Academy refills both Human & Bot IA clubs (<11) prioritizing POR, and mailbox receives letters!
+  let lg = createNewLeagueLobby({
+    leagueName: 'Liga Cantera',
+    maxTeams: 10,
+    matchesPerDay: 1,
+    marketSize: 16,
+    adminId: 'u_can',
+    managerName: 'Rubén',
+    clubName: 'Real Cantera',
+    primaryColor: '#15803D',
+    secondaryColor: '#FFFFFF',
+  });
+  lg = startLeagueSeason(lg);
+  const myClub = lg.clubs.find((c) => c.userId === 'u_can')!;
+  const botClub = lg.clubs.find((c) => c.isBot)!;
+
+  // Set up:
+  // - Human club: remove all GKs + retire 7 players so squad drops to 9 (<11, 0 GKs) + 1 veteran aged 37 (becomes 38 => 100% retiringAfterSeason!)
+  // - Bot club: retire 7 players so Bot squad drops to 9 (<11) too
+  const mySquad = lg.players.filter((p) => p.ownerClubId === myClub.id);
+  const botSquad = lg.players.filter((p) => p.ownerClubId === botClub.id);
+  const myGks = new Set(mySquad.filter((p) => p.position === 'POR').map((p) => p.id));
+  const myOutfield = mySquad.filter((p) => p.position !== 'POR');
+  const myRetireNowIds = new Set([...myGks, ...myOutfield.slice(0, 5).map((p) => p.id)]); // 7 retiring now => 9 left, 0 GKs!
+  const myVetAnnounceId = myOutfield[5].id; // age 37 -> becomes 38 -> 100% announces final season + -3 steep decline on top 2 stats!
+  const botRetireNowIds = new Set(botSquad.slice(0, 7).map((p) => p.id)); // 7 retiring now => 9 left!
+
+  const vetBeforeStats = { ...myOutfield[5].stats, atk: 75, dri: 75, pas: 75, def: 75, gk: 75 };
+  const prepPlayers = lg.players.map((p) => {
+    if (myRetireNowIds.has(p.id) || botRetireNowIds.has(p.id)) {
+      return { ...p, retiringAfterSeason: true };
+    }
+    if (p.id === myVetAnnounceId) {
+      return { ...p, age: 37, stats: vetBeforeStats, retiringAfterSeason: false };
+    }
+    return p;
+  });
+
+  const rollover = processSeasonRolloverCareerCycle(lg.clubs, prepPlayers, lg.id, 1, 2);
+
+  // All 14 players marked retiringAfterSeason must be removed
+  for (const rId of [...myRetireNowIds, ...botRetireNowIds]) {
+    assert.ok(!rollover.players.some((p) => p.id === rId), 'Retiring player must be removed on season rollover');
+  }
+
+  // Human club & Bot club MUST both be topped up to exactly 11 players via Youth Academy
+  const myAfter = rollover.players.filter((p) => p.ownerClubId === myClub.id);
+  const botAfter = rollover.players.filter((p) => p.ownerClubId === botClub.id);
+  assert.equal(myAfter.length, YOUTH_ACADEMY_CONFIG.minSquadSize, 'Human club must be refilled to 11');
+  assert.equal(botAfter.length, YOUTH_ACADEMY_CONFIG.minSquadSize, 'Bot club must be refilled to 11');
+
+  // Youth players must be 17-19 years, 42-55 OVR Bronze, and MUST include a POR since human had 0 GKs
+  const myYouths = myAfter.filter((p) => p.id.startsWith('yth_'));
+  assert.equal(myYouths.length, 2);
+  assert.ok(myYouths.some((y) => y.position === 'POR'), 'Youth Academy must prioritize POR when club has 0 GKs');
+  for (const y of myYouths) {
+    assert.ok(y.age >= 17 && y.age <= 19, `Youth age ${y.age} must be 17..19`);
+    assert.ok(y.ovr >= 42 && y.ovr <= 55, `Youth OVR ${y.ovr} must be 42..55`);
+    assert.equal(y.tier, 'bronze');
+  }
+
+  // Veteran aged 37 -> 38 must suffer steep -3 decline on top 2 stats AND announce retiringAfterSeason = true
+  const vetAfter = myAfter.find((p) => p.id === myVetAnnounceId)!;
+  assert.equal(vetAfter.age, 38);
+  assert.equal(vetAfter.retiringAfterSeason, true, 'Outfield age 38 must announce final season (prob 1.00)');
+  const declinedStatsCount = (['atk', 'def', 'gk', 'pas', 'dri'] as const).filter(
+    (k) => vetAfter.stats[k] === 72
+  ).length;
+  assert.equal(declinedStatsCount, 2, 'Age 38 outfield veteran must lose -3 in top 2 relevant stats');
+
+  // Human club mailbox must contain BOTH Youth Academy letters (2) AND Retirement notice letter for vetAfter
+  const myClubAfter = rollover.clubs.find((c) => c.id === myClub.id)!;
+  const mailbox = myClubAfter.mailbox ?? [];
+  assert.equal(
+    mailbox.filter((m) => m.category === 'youth_promotion').length,
+    2,
+    'Human club must receive 1 Director de Cantera mail per promoted youth'
+  );
+  assert.ok(
+    mailbox.some((m) => m.category === 'retirement_notice' && m.senderPlayerId === myVetAnnounceId),
+    'Human club must receive personal farewell mail from veteran announcing final season'
+  );
+
+  // 4. Sale refusal: toggling for sale or sending direct transfer offer on retiringAfterSeason player MUST be a strict no-op (and NEVER add mail!)
+  const leagueAfterRollover: LeagueState = {
+    ...lg,
+    currentSeason: 2,
+    clubs: rollover.clubs,
+    players: rollover.players,
+  };
+  const mailCountBeforeSaleAttempt = myClubAfter.mailbox!.length;
+  const afterBlockedSale = togglePlayerForSale(leagueAfterRollover, myClub.id, myVetAnnounceId);
+  assert.equal(
+    afterBlockedSale.players.find((p) => p.id === myVetAnnounceId)?.isForSale,
+    false,
+    'Retiring player must NOT be listed for sale'
+  );
+  assert.equal(
+    afterBlockedSale.clubs.find((c) => c.id === myClub.id)?.mailbox?.length,
+    mailCountBeforeSaleAttempt,
+    'Refused sale attempt must NEVER persist a message to club.mailbox'
+  );
+
+  const afterBlockedOffer = sendDirectTransferOffer(
+    leagueAfterRollover,
+    botClub.id,
+    myClub.id,
+    myVetAnnounceId,
+    500_000
+  );
+  assert.equal(
+    afterBlockedOffer.transferOffers.some((o) => o.playerId === myVetAnnounceId),
+    false,
+    'Direct transfer offer on rival retiring player must be blocked'
+  );
+
+  // 5. v4 snapshot pack/unpack round-trips retiringAfterSeason and mailbox cleanly + SSR render of both modals
+  const packed = packStateSnapshot(leagueAfterRollover);
+  const unpacked = unpackStateSnapshot(packed)!;
+  assert.equal(
+    unpacked.players.find((p) => p.id === myVetAnnounceId)?.retiringAfterSeason,
+    true,
+    'v4 snapshot must preserve retiringAfterSeason losslessly'
+  );
+  assert.equal(
+    unpacked.clubs.find((c) => c.id === myClub.id)?.mailbox?.length,
+    mailCountBeforeSaleAttempt,
+    'v4 snapshot must preserve club.mailbox losslessly'
+  );
+
+  // 6. SSR verification of the 8 real extracted .webp sprites, filled/empty ClubMailboxModal & RetirementStayModal
+  const spriteExpectations: Array<[React.ReactElement, string]> = [
+    [React.createElement(ClosedEnvelopeSprite, { size: 28 }), '/mailbox/envelope-closed.webp'],
+    [React.createElement(UnreadEnvelopeSprite, { size: 28 }), '/mailbox/envelope-unread.webp'],
+    [React.createElement(EmptyMailboxSprite, { size: 92 }), '/mailbox/mailbox-empty.webp'],
+    [React.createElement(PostageStampSprite, { season: 2, round: 3, size: 74 }), '/mailbox/stamp-base.webp'],
+    [React.createElement(RetirementBootSprite, { size: 16 }), '/mailbox/icon-retirement.webp'],
+    [React.createElement(YouthClipboardSprite, { size: 16 }), '/mailbox/icon-youth.webp'],
+    [React.createElement(ClubNoticeScrollSprite, { size: 16 }), '/mailbox/icon-notice.webp'],
+    [React.createElement(YouthDirectorAvatar, { primaryColor: myClubAfter.primaryColor, size: 48 }), '/mailbox/director-avatar.webp'],
+  ];
+  for (const [el, expectedSrc] of spriteExpectations) {
+    const html = renderToStaticMarkup(el);
+    assert.ok(html.includes('<img') && html.includes(expectedSrc), `Sprite must render real asset ${expectedSrc}`);
+    assert.ok(!html.includes('NaN'), 'Pixel-art sprite markup must never produce NaN dimensions');
+  }
+
+  const mailboxHtml = renderToStaticMarkup(
+    React.createElement(ClubMailboxModal, {
+      leagueId: lg.id,
+      club: myClubAfter,
+      clubPlayers: myAfter,
+      readIds: new Set<string>(),
+      onMarkRead: () => {},
+      onClose: () => {},
+    })
+  );
+  assert.ok(mailboxHtml.includes('Correo del Club'));
+  assert.ok(mailboxHtml.includes('Marcar todo leído'));
+  assert.ok(mailboxHtml.includes('GOLCLUB · T2'));
+  assert.ok(mailboxHtml.includes(vetAfter.name));
+
+  const emptyMailboxHtml = renderToStaticMarkup(
+    React.createElement(ClubMailboxModal, {
+      leagueId: lg.id,
+      club: { ...myClubAfter, mailbox: [] },
+      clubPlayers: myAfter,
+      readIds: new Set<string>(),
+      onMarkRead: () => {},
+      onClose: () => {},
+    })
+  );
+  assert.ok(emptyMailboxHtml.includes('Buzón vacío'));
+  assert.ok(emptyMailboxHtml.includes('Últimos 0/25 correos'));
+
+  const stayHtml = renderToStaticMarkup(
+    React.createElement(RetirementStayModal, {
+      player: vetAfter,
+      club: myClubAfter,
+      season: 2,
+      round: 1,
+      onClose: () => {},
+    })
+  );
+  assert.ok(stayHtml.includes('Nota personal del vestuario'));
+  assert.ok(stayHtml.includes('AVISO DE RETIRO'));
+  assert.ok(stayHtml.includes('GOLCLUB · T2'));
+  assert.ok(stayHtml.includes(vetAfter.name));
 });

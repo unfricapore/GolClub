@@ -1,0 +1,499 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { X } from 'lucide-react';
+import type { Club, ClubMailCategory, ClubMailMessage, Player } from '../types/game';
+import { getPositionFullName } from '../engine/calculations';
+import { getTierFromOvr, PlayerAvatar } from './PlayerAvatar';
+import {
+  ClosedEnvelopeSprite,
+  ClubNoticeScrollSprite,
+  EmptyMailboxSprite,
+  PostageStampSprite,
+  RetirementBootSprite,
+  YouthClipboardSprite,
+  YouthDirectorAvatar,
+} from './mailbox/MailboxSprites';
+import { PixelLetterCard, PixelModalFrame } from './mailbox/PixelFrame';
+
+const STORAGE_PREFIX = 'golclub_mail_read_v1_';
+
+export function getClubMailStorageKey(leagueId: string, clubId: string): string {
+  return `${STORAGE_PREFIX}${leagueId}_${clubId}`;
+}
+
+export function loadReadMailIds(leagueId: string, clubId: string): Set<string> {
+  try {
+    const raw = window.localStorage.getItem(getClubMailStorageKey(leagueId, clubId));
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((x): x is string => typeof x === 'string'));
+  } catch {
+    return new Set();
+  }
+}
+
+export function saveReadMailIds(leagueId: string, clubId: string, ids: ReadonlySet<string>): void {
+  try {
+    // Keep at most the latest 80 read IDs to stay tiny in localStorage
+    const arr = Array.from(ids).slice(-80);
+    window.localStorage.setItem(getClubMailStorageKey(leagueId, clubId), JSON.stringify(arr));
+  } catch {
+    // Ignore storage quota / privacy mode errors cleanly
+  }
+}
+
+interface ClubMailboxModalProps {
+  leagueId: string;
+  club: Club;
+  clubPlayers: Player[];
+  readIds: ReadonlySet<string>;
+  onMarkRead: (ids: string[]) => void;
+  onClose: () => void;
+}
+
+type MailFilter = 'all' | 'retirement_notice' | 'youth_promotion';
+
+const EMPTY_STATE_COPY: Record<MailFilter, { title: string; description: string }> = {
+  all: {
+    title: 'Buzón vacío',
+    description:
+      'Aquí recibirás los comunicados oficiales de tu club: avisos de última temporada de tus veteranos e informes del Director de Cantera.',
+  },
+  retirement_notice: {
+    title: 'Sin avisos de retiro',
+    description:
+      'Cuando algún veterano de tu plantilla decida colgar las botas al final de la temporada, te escribirá aquí para avisarte con antelación.',
+  },
+  youth_promotion: {
+    title: 'Sin informes de cantera',
+    description:
+      'Cuando un juvenil destaque en el Equipo B y suba al primer equipo, recibirás aquí el informe del Director de Cantera.',
+  },
+};
+
+/**
+ * Strips a trailing duplicate signature line (e.g. player name or "Dirección de Cantera")
+ * from persisted mail bodies since the redesigned letter card renders a dedicated signature footer.
+ */
+function formatLetterParagraphs(msg: ClubMailMessage): string[] {
+  const normalizedSender = msg.senderName.trim().toLowerCase();
+  const rawParagraphs = msg.body
+    .split(/\n{2,}/)
+    .map((block) => block.trim())
+    .filter(Boolean);
+
+  if (rawParagraphs.length === 0) return [];
+
+  const cleaned = [...rawParagraphs];
+  const lastLines = cleaned[cleaned.length - 1]
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+  while (lastLines.length > 0) {
+    const tail = lastLines[lastLines.length - 1].toLowerCase();
+    const isDuplicateSignature =
+      tail === normalizedSender ||
+      tail.startsWith('dirección de cantera') ||
+      tail.startsWith('director de cantera');
+    if (isDuplicateSignature) {
+      lastLines.pop();
+    } else {
+      break;
+    }
+  }
+
+  if (lastLines.length === 0) {
+    cleaned.pop();
+  } else {
+    cleaned[cleaned.length - 1] = lastLines.join('\n');
+  }
+
+  return cleaned;
+}
+
+function renderListCategoryPills(category: ClubMailCategory) {
+  if (category === 'retirement_notice') {
+    return (
+      <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#FEF3C7] dark:bg-[#2B2210] border border-[#D97706] dark:border-[#7A5B1A] text-[#92400E] dark:text-[#F5C451] text-[10px] font-bold tracking-wide uppercase leading-none">
+          <RetirementBootSprite size={13} />
+          <span>RETIRO</span>
+        </span>
+        <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-[#FEF3C7]/80 dark:bg-[#2B2210]/85 border border-[#D97706]/75 dark:border-[#7A5B1A] text-[#92400E] dark:text-[#F5C451] text-[10px] font-semibold leading-none">
+          Última temp.
+        </span>
+      </div>
+    );
+  }
+  if (category === 'youth_promotion') {
+    return (
+      <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#DCFCE7] dark:bg-[#123022] border border-[#15803D]/35 dark:border-[#56D382]/40 text-[#15803D] dark:text-[#56D382] text-[10px] font-semibold leading-none">
+          <YouthClipboardSprite size={13} />
+          <span>Cantera</span>
+        </span>
+      </div>
+    );
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#F7F9F6] dark:bg-[#17281F] border border-[#CBD6CD] dark:border-[#254634] text-[#54665D] dark:text-[#8EA89A] text-[10px] font-semibold leading-none">
+        <ClubNoticeScrollSprite size={13} />
+        <span>Aviso</span>
+      </span>
+    </div>
+  );
+}
+
+function renderLetterHeaderBadge(category: ClubMailCategory) {
+  if (category === 'retirement_notice') {
+    return (
+      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#FEF3C7] dark:bg-[#2B2210] border border-[#D97706] dark:border-[#7A5B1A] text-[#92400E] dark:text-[#F5C451] text-[11px] font-bold tracking-wider uppercase leading-none">
+        <RetirementBootSprite size={15} />
+        <span>AVISO DE RETIRO</span>
+      </span>
+    );
+  }
+  if (category === 'youth_promotion') {
+    return (
+      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#DCFCE7] dark:bg-[#123022] border border-[#15803D]/40 dark:border-[#56D382]/45 text-[#15803D] dark:text-[#56D382] text-[11px] font-bold tracking-wider uppercase leading-none">
+        <YouthClipboardSprite size={15} />
+        <span>INFORME DE CANTERA</span>
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#FFFFFF] dark:bg-[#111E17] border border-[#CBD6CD] dark:border-[#254634] text-[#54665D] dark:text-[#8EA89A] text-[11px] font-bold tracking-wider uppercase leading-none">
+      <ClubNoticeScrollSprite size={15} />
+      <span>COMUNICADO DEL CLUB</span>
+    </span>
+  );
+}
+
+export const ClubMailboxModal: React.FC<ClubMailboxModalProps> = ({
+  club,
+  clubPlayers,
+  readIds,
+  onMarkRead,
+  onClose,
+}) => {
+  const messages = useMemo(
+    () => [...(club.mailbox ?? [])].sort((a, b) => b.createdAt - a.createdAt),
+    [club.mailbox]
+  );
+
+  const [filter, setFilter] = useState<MailFilter>('all');
+  const [selectedId, setSelectedId] = useState<string | null>(messages[0]?.id ?? null);
+
+  const retirementCount = useMemo(
+    () => messages.filter((m) => m.category === 'retirement_notice').length,
+    [messages]
+  );
+  const youthCount = useMemo(
+    () => messages.filter((m) => m.category === 'youth_promotion').length,
+    [messages]
+  );
+
+  const filteredMessages = useMemo(() => {
+    if (filter === 'all') return messages;
+    return messages.filter((m) => m.category === filter);
+  }, [filter, messages]);
+
+  const activeMessage: ClubMailMessage | null = useMemo(() => {
+    if (filteredMessages.length === 0) return null;
+    return filteredMessages.find((m) => m.id === selectedId) ?? filteredMessages[0];
+  }, [filteredMessages, selectedId]);
+
+  const playerById = useMemo(
+    () => new Map(clubPlayers.map((p) => [p.id, p])),
+    [clubPlayers]
+  );
+
+  const unreadIds = useMemo(
+    () => messages.filter((m) => !readIds.has(m.id)).map((m) => m.id),
+    [messages, readIds]
+  );
+
+  // Lock body scroll while modal is open
+  useEffect(() => {
+    const prevOverflow = document.body.style.overflow;
+    const prevPaddingRight = document.body.style.paddingRight;
+    const scrollbarWidth = window.innerWidth - document.documentElement.clientWidth;
+    document.body.style.overflow = 'hidden';
+    if (scrollbarWidth > 0) {
+      document.body.style.paddingRight = `${scrollbarWidth}px`;
+    }
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      document.body.style.paddingRight = prevPaddingRight;
+    };
+  }, []);
+
+  // Automatically mark the currently opened message as read (localStorage only, 0 Firestore writes)
+  useEffect(() => {
+    if (activeMessage && !readIds.has(activeMessage.id)) {
+      onMarkRead([activeMessage.id]);
+    }
+  }, [activeMessage, onMarkRead, readIds]);
+
+  const renderSenderAvatar = (msg: ClubMailMessage, size: number) => {
+    if (msg.category === 'youth_promotion') {
+      return <YouthDirectorAvatar primaryColor={club.primaryColor} size={size} />;
+    }
+    const livePlayer = msg.senderPlayerId ? playerById.get(msg.senderPlayerId) : undefined;
+    const seed = livePlayer?.avatarSeed ?? msg.senderAvatarSeed ?? msg.senderName;
+    const tier = livePlayer ? getTierFromOvr(livePlayer.ovr) : 'silver';
+    return (
+      <PlayerAvatar
+        seed={seed}
+        tier={tier}
+        primaryColor={club.primaryColor}
+        secondaryColor={club.secondaryColor}
+        size={size}
+      />
+    );
+  };
+
+  const getSenderMetaLine = (msg: ClubMailMessage): string => {
+    if (msg.category === 'youth_promotion') {
+      return `Equipo B · ${club.clubName}`;
+    }
+    const livePlayer = msg.senderPlayerId ? playerById.get(msg.senderPlayerId) : undefined;
+    if (livePlayer) {
+      return `${livePlayer.position} · ${livePlayer.age} años · ${club.clubName}`;
+    }
+    return `${msg.senderRole} · ${club.clubName}`;
+  };
+
+  const getSignatureParts = (msg: ClubMailMessage): { name: string; role: string } => {
+    if (msg.category === 'youth_promotion') {
+      return { name: 'Director de Cantera', role: 'Equipo B' };
+    }
+    const livePlayer = msg.senderPlayerId ? playerById.get(msg.senderPlayerId) : undefined;
+    if (livePlayer) {
+      return {
+        name: msg.senderName,
+        role: getPositionFullName(livePlayer.position),
+      };
+    }
+    return {
+      name: msg.senderName,
+      role: msg.senderRole || club.clubName,
+    };
+  };
+
+  const emptyCopy = EMPTY_STATE_COPY[filter];
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-[#DFE6DF]/80 dark:bg-[#0B140F]/82 backdrop-blur-[2px] flex items-center justify-center p-2.5 sm:p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Correo del Club"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <PixelModalFrame className="w-full max-w-[880px] max-h-[88vh] flex flex-col">
+        {/* Consistent Top Header Bar (Full & Empty states, Light & Dark) */}
+        <header className="shrink-0 px-4 sm:px-6 py-3.5 bg-[#F7F9F6] dark:bg-[#14231B] border-b border-[#E6EBE5] dark:border-[#1F382B] flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3.5 min-w-0">
+            <div className="w-11 h-11 rounded-lg bg-[#FFFFFF] dark:bg-[#17281F] border border-[#CBD6CD] dark:border-[#254634] flex items-center justify-center shrink-0 shadow-[inset_0_1px_0_rgba(255,255,255,0.6)] dark:shadow-[inset_0_1px_0_rgba(86,211,130,0.08)]">
+              <ClosedEnvelopeSprite size={28} />
+            </div>
+            <div className="min-w-0">
+              <h2 className="font-display text-[26px] sm:text-[28px] font-bold leading-none text-[#14201A] dark:text-[#EDF5F0] tracking-tight">
+                Correo del Club
+              </h2>
+              <p className="text-xs text-[#54665D] dark:text-[#8EA89A] truncate mt-1">
+                {club.clubName} · Notificaciones oficiales de plantilla y cantera
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Cerrar correo del club"
+            className="w-9 h-9 rounded-lg bg-[#FFFFFF] dark:bg-[#17281F] hover:bg-[#EEF7F0] dark:hover:bg-[#183024] border border-[#CBD6CD] dark:border-[#254634] text-[#54665D] dark:text-[#8EA89A] hover:text-[#14201A] dark:hover:text-[#EDF5F0] inline-flex items-center justify-center cursor-pointer transition-colors shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </header>
+
+        {/* Toolbar & Filter Tabs */}
+        <div className="shrink-0 px-4 sm:px-6 py-2.5 bg-[#F7F9F6]/60 dark:bg-[#111E17] border-b border-[#E6EBE5] dark:border-[#1F382B] flex flex-wrap items-center justify-between gap-2.5">
+          <div className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-[#FFFFFF] dark:bg-[#17281F] border border-[#E6EBE5] dark:border-[#1F382B]">
+            {(
+              [
+                ['all', `Todos (${messages.length})`],
+                ['retirement_notice', `Retiros (${retirementCount})`],
+                ['youth_promotion', `Cantera (${youthCount})`],
+              ] as const
+            ).map(([key, label]) => {
+              const active = filter === key;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setFilter(key)}
+                  className={`px-3 py-1 rounded-md text-xs font-semibold cursor-pointer transition-colors ${
+                    active
+                      ? 'bg-[#EEF7F0] dark:bg-[#183024] text-[#15803D] dark:text-[#EDF5F0] border border-[#15803D]/35 dark:border-[#56D382]/35'
+                      : 'text-[#54665D] dark:text-[#8EA89A] hover:text-[#14201A] dark:hover:text-[#EDF5F0] border border-transparent'
+                  }`}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex items-center gap-3">
+            {unreadIds.length > 0 && (
+              <button
+                type="button"
+                onClick={() => onMarkRead(unreadIds)}
+                className="px-3 py-1.5 rounded-md bg-[#F7F9F6] dark:bg-[#17281F] hover:bg-[#EEF7F0] dark:hover:bg-[#183024] border border-[#CBD6CD] dark:border-[#254634] text-xs font-semibold text-[#14201A] dark:text-[#EDF5F0] cursor-pointer transition-colors"
+              >
+                Marcar todo leído
+              </button>
+            )}
+            <span className="text-xs text-[#54665D] dark:text-[#8EA89A] tabular-nums">
+              Últimos {messages.length}/25 correos
+            </span>
+          </div>
+        </div>
+
+        {/* Body: Contextual Empty State OR Split Inbox + Reading Pane */}
+        {filteredMessages.length === 0 ? (
+          <div className="flex-1 min-h-[340px] flex flex-col items-center justify-center p-8 text-center bg-[#FFFFFF] dark:bg-[#111E17]">
+            <EmptyMailboxSprite size={92} />
+            <h3 className="font-display text-2xl sm:text-[26px] font-bold text-[#14201A] dark:text-[#EDF5F0] mt-3 leading-tight">
+              {emptyCopy.title}
+            </h3>
+            <p className="text-sm text-[#54665D] dark:text-[#8EA89A] max-w-md leading-relaxed mt-1.5">
+              {emptyCopy.description}
+            </p>
+          </div>
+        ) : (
+          <div className="flex-1 min-h-[360px] grid grid-cols-1 md:grid-cols-12 overflow-hidden bg-[#FFFFFF] dark:bg-[#111E17]">
+            {/* Left Message List */}
+            <aside className="md:col-span-5 border-b md:border-b-0 md:border-r border-[#E6EBE5] dark:border-[#1F382B] overflow-y-auto app-scrollbar max-h-[200px] md:max-h-none divide-y divide-[#E6EBE5] dark:divide-[#1F382B]">
+              {filteredMessages.map((msg) => {
+                const isSelected = activeMessage?.id === msg.id;
+                const isUnread = !readIds.has(msg.id);
+
+                return (
+                  <button
+                    key={msg.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedId(msg.id);
+                      if (isUnread) onMarkRead([msg.id]);
+                    }}
+                    className={`w-full text-left px-3.5 py-3 flex items-start gap-3 transition-colors cursor-pointer border-l-[4px] ${
+                      isSelected
+                        ? 'bg-[#EEF7F0] dark:bg-[#183024] border-l-[#15803D] dark:border-l-[#56D382]'
+                        : 'bg-transparent hover:bg-[#F7F9F6] dark:hover:bg-[#17281F]/65 border-l-transparent'
+                    }`}
+                  >
+                    {renderSenderAvatar(msg, 42)}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[13px] font-bold text-[#14201A] dark:text-[#EDF5F0] truncate">
+                          {msg.senderName}
+                        </span>
+                        <span className="font-mono text-[11px] font-medium text-[#54665D] dark:text-[#8EA89A] shrink-0">
+                          T{msg.season}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 mt-0.5">
+                        <span
+                          className={`text-xs truncate ${
+                            isUnread
+                              ? 'font-semibold text-[#14201A] dark:text-[#EDF5F0]'
+                              : 'text-[#54665D] dark:text-[#8EA89A]'
+                          }`}
+                        >
+                          {msg.subject}
+                        </span>
+                        {isUnread && (
+                          <span
+                            aria-label="Sin leer"
+                            className="w-2.5 h-2.5 rounded-full bg-[#15803D] dark:bg-[#56D382] shrink-0"
+                          />
+                        )}
+                      </div>
+
+                      {renderListCategoryPills(msg.category)}
+                    </div>
+                  </button>
+                );
+              })}
+            </aside>
+
+            {/* Right Reading Pane */}
+            {activeMessage && (() => {
+              const paragraphs = formatLetterParagraphs(activeMessage);
+              const signature = getSignatureParts(activeMessage);
+
+              return (
+                <section className="md:col-span-7 overflow-y-auto app-scrollbar p-4 sm:p-6 bg-[#FFFFFF] dark:bg-[#111E17] space-y-4">
+                  {/* Sender Header + Postage Stamp */}
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      {renderSenderAvatar(activeMessage, 54)}
+                      <div className="min-w-0">
+                        <div className="font-bold text-base text-[#14201A] dark:text-[#EDF5F0] truncate">
+                          {activeMessage.senderName}
+                        </div>
+                        <div className="text-xs text-[#54665D] dark:text-[#8EA89A] truncate mt-0.5">
+                          {getSenderMetaLine(activeMessage)}
+                        </div>
+                      </div>
+                    </div>
+                    <PostageStampSprite
+                      season={activeMessage.season}
+                      round={activeMessage.round}
+                      size={74}
+                    />
+                  </div>
+
+                  {/* Stepped Pixel-Art Letter Card */}
+                  <PixelLetterCard>
+                    <div>{renderLetterHeaderBadge(activeMessage.category)}</div>
+
+                    <h3 className="font-display text-[25px] sm:text-[28px] font-bold text-[#14201A] dark:text-[#EDF5F0] leading-tight mt-3">
+                      {activeMessage.subject}
+                    </h3>
+
+                    <div className="mt-3.5 space-y-3 text-sm leading-relaxed text-[#14201A]/90 dark:text-[#EDF5F0]/90">
+                      {paragraphs.map((paragraph, idx) => (
+                        <p key={idx} className="whitespace-pre-line">
+                          {paragraph}
+                        </p>
+                      ))}
+                    </div>
+
+                    <footer className="mt-5 pt-3 border-t border-[#E6EBE5] dark:border-[#1F382B] text-xs flex flex-wrap items-center gap-1.5">
+                      <span className="font-semibold text-[#14201A] dark:text-[#EDF5F0]">
+                        {signature.name}
+                      </span>
+                      <span className="text-[#54665D] dark:text-[#8EA89A]">·</span>
+                      <span className="text-[#54665D] dark:text-[#8EA89A]">
+                        {signature.role}
+                      </span>
+                    </footer>
+                  </PixelLetterCard>
+                </section>
+              );
+            })()}
+          </div>
+        )}
+      </PixelModalFrame>
+    </div>
+  );
+};

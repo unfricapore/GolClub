@@ -171,6 +171,24 @@ export interface Player {
   yellowCardsSeason?: number; // 0..4 (resets to 0 upon 5th yellow -> 1-round suspension)
   suspensionRoundsRemaining?: number; // 0 when available, >= 1 when suspended
   suspensionReason?: SuspensionReason;
+  /** True when the veteran has announced this is their final season before retiring. */
+  retiringAfterSeason?: boolean;
+}
+
+export type ClubMailCategory = 'retirement_notice' | 'youth_promotion' | 'system';
+
+export interface ClubMailMessage {
+  id: string;
+  category: ClubMailCategory;
+  season: number;
+  round: number;
+  senderName: string;
+  senderRole: string;
+  senderAvatarSeed?: string;
+  senderPlayerId?: string;
+  subject: string;
+  body: string;
+  createdAt: number;
 }
 
 export interface SponsorContract {
@@ -221,6 +239,7 @@ export interface Club {
   sponsors: SponsorContract[];
   tactics: TacticsConfig;
   standing: ClubStanding;
+  mailbox?: ClubMailMessage[]; // Persistent official club messages (capped at 25)
 }
 
 export interface MinigameDailyScore {

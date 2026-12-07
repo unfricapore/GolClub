@@ -31,6 +31,7 @@ import {
   COUNTRY_CATALOG,
   pickWeightedCountryCode,
 } from './nationalities';
+import { YOUTH_ACADEMY_CONFIG } from '../config/careerBalance';
 
 export function createSeededRng(seedStr: string): () => number {
   let h = 2166136261 >>> 0;
@@ -422,6 +423,48 @@ export function generateInitialSquad(
     }
     return p;
   });
+}
+
+/**
+ * Generates an automatic Youth Academy graduate (17-19 years, 42-55 OVR Bronze)
+ * to refill clubs that drop below 11 players after season retirements.
+ */
+export function generateYouthAcademyPlayer(
+  clubId: string,
+  position: Position,
+  idSuffix: string,
+  rng: () => number,
+  usedNames?: Set<string>
+): Player {
+  const targetOvr = randInt(rng, YOUTH_ACADEMY_CONFIG.minOvr, YOUTH_ACADEMY_CONFIG.maxOvr);
+  const age = randInt(rng, YOUTH_ACADEMY_CONFIG.minAge, YOUTH_ACADEMY_CONFIG.maxAge);
+  const base = generatePlayerForTargetOvr(
+    `yth_${clubId}_${idSuffix}`,
+    clubId,
+    position,
+    targetOvr,
+    rng,
+    usedNames
+  );
+  const clampedOvr = Math.max(
+    YOUTH_ACADEMY_CONFIG.minOvr,
+    Math.min(YOUTH_ACADEMY_CONFIG.maxOvr, base.ovr)
+  );
+  return {
+    ...base,
+    age,
+    ovr: clampedOvr,
+    tier: calculatePlayerTier(clampedOvr),
+    marketValue: calculateMarketValue(clampedOvr),
+    seasonSalary: calculateSeasonSalary(clampedOvr),
+    stamina: 100,
+    isForSale: false,
+    cpuOfferAmount: null,
+    healthStatus: 'healthy',
+    injuryRoundsRemaining: 0,
+    yellowCardsSeason: 0,
+    suspensionRoundsRemaining: 0,
+  };
 }
 
 function solveMinAssignment(cost: number[][], rows: number, cols: number): number[] {

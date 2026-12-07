@@ -38,6 +38,7 @@ import {
   type PositionCompatibility,
 } from './calculations';
 import { createSeededRng } from './generators';
+import { applyAgeWeightedStatGain } from '../config/careerBalance';
 
 export const REAL_MATCH_DURATION_MS = 6 * 60 * 1000; // 6 real minutes (360s) = 94 match minutes (~3.83s/match min)
 export const ARCADE_MATCH_DURATION_MS = 60 * 1000; // 1 real minute (60s) = 94 match minutes (~0.64s/match min)
@@ -1667,41 +1668,48 @@ export function applyMatchSettlement(
     if (suspReason && suspRounds > 0) nextPlayer.suspensionReason = suspReason;
     else delete nextPlayer.suspensionReason;
 
-    // 5. Arcade Mode match performance stat progression
+    // 5. Arcade Mode match performance stat progression (positive gains weighted by age curve)
     const perfChange = perfDeltaByPlayerId.get(p.id);
     if (perfChange) {
-      const ovrBefore = nextPlayer.ovr;
-      const evolvedRaw = applyMatchPerformanceDeltaToPlayer(
-        nextPlayer,
-        perfChange.statKey,
-        perfChange.delta
-      );
-      const evolved = recordPlayerProgression(nextPlayer, evolvedRaw, {
-        season: match.season,
-        round: match.round,
-        source: 'match',
-        statKey: perfChange.statKey,
-        matchRating: perfChange.rating,
-      });
-      const statKeys: (keyof PlayerStats)[] = [
-        perfChange.statKey,
-        ...getStatPriorityForPosition(nextPlayer.position).filter((k) => k !== perfChange.statKey),
-      ];
-      for (const statKey of statKeys) {
-        const appliedDelta = evolved.stats[statKey] - nextPlayer.stats[statKey];
-        if (appliedDelta !== 0) {
-          performanceChanges.push({
-            playerId: p.id,
-            clubId: p.ownerClubId,
-            playerName: p.name,
-            statKey,
-            delta: appliedDelta,
-            ovrBefore,
-            ovrAfter: evolved.ovr,
-          });
+      const perfAgeRng = createSeededRng(`perf_age_${match.id}_s${match.season}_r${match.round}_${p.id}`);
+      const effectiveDelta =
+        perfChange.delta > 0
+          ? applyAgeWeightedStatGain(perfChange.delta, nextPlayer.age, perfAgeRng)
+          : perfChange.delta;
+      if (effectiveDelta !== 0) {
+        const ovrBefore = nextPlayer.ovr;
+        const evolvedRaw = applyMatchPerformanceDeltaToPlayer(
+          nextPlayer,
+          perfChange.statKey,
+          effectiveDelta
+        );
+        const evolved = recordPlayerProgression(nextPlayer, evolvedRaw, {
+          season: match.season,
+          round: match.round,
+          source: 'match',
+          statKey: perfChange.statKey,
+          matchRating: perfChange.rating,
+        });
+        const statKeys: (keyof PlayerStats)[] = [
+          perfChange.statKey,
+          ...getStatPriorityForPosition(nextPlayer.position).filter((k) => k !== perfChange.statKey),
+        ];
+        for (const statKey of statKeys) {
+          const appliedDelta = evolved.stats[statKey] - nextPlayer.stats[statKey];
+          if (appliedDelta !== 0) {
+            performanceChanges.push({
+              playerId: p.id,
+              clubId: p.ownerClubId,
+              playerName: p.name,
+              statKey,
+              delta: appliedDelta,
+              ovrBefore,
+              ovrAfter: evolved.ovr,
+            });
+          }
         }
+        nextPlayer = evolved;
       }
-      nextPlayer = evolved;
     }
 
     return nextPlayer;

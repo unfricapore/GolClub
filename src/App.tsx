@@ -26,6 +26,7 @@ import type {
   MatchRecord,
   Mentality,
   MinigameType,
+  Player,
   TabId,
   TicketPriceLevel,
   UserProfile,
@@ -99,6 +100,16 @@ import { MinigameCanvasModal } from './minigames/MinigameCanvasModal';
 import { ClubCrest } from './components/ClubCrest';
 import { BrandLogo } from './components/BrandLogo';
 import { StadiumBackground } from './components/StadiumBackground';
+import {
+  ClosedEnvelopeSprite,
+  UnreadEnvelopeSprite,
+} from './components/mailbox/MailboxSprites';
+import {
+  ClubMailboxModal,
+  loadReadMailIds,
+  saveReadMailIds,
+} from './components/ClubMailboxModal';
+import { RetirementStayModal } from './components/RetirementStayModal';
 import { sfx } from './components/AudioFx';
 
 const TABS: { id: TabId; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
@@ -146,6 +157,9 @@ export default function App() {
 
   const [showLeagueModal, setShowLeagueModal] = useState(false);
   const [leagueModalInitialMode, setLeagueModalInitialMode] = useState<LeagueModalMode>('manage');
+  const [showMailboxModal, setShowMailboxModal] = useState(false);
+  const [readMailIds, setReadMailIds] = useState<Set<string>>(() => new Set());
+  const [retirementStayPlayer, setRetirementStayPlayer] = useState<Player | null>(null);
   const [activeMinigame, setActiveMinigame] = useState<MinigameType | null>(null);
   const [activeMatchId, setActiveMatchId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(Date.now());
@@ -371,6 +385,41 @@ export default function App() {
       null
     );
   }, [activeLeague, user]);
+
+  // Sync local read-state of Club Mailbox from localStorage (0 Firestore writes)
+  useEffect(() => {
+    if (!activeLeague?.id || !myClub?.id) {
+      setReadMailIds(new Set());
+      return;
+    }
+    setReadMailIds(loadReadMailIds(activeLeague.id, myClub.id));
+  }, [activeLeague?.id, myClub?.id]);
+
+  const handleMarkMailRead = useCallback(
+    (ids: string[]) => {
+      if (!activeLeague?.id || !myClub?.id || ids.length === 0) return;
+      setReadMailIds((prev) => {
+        let changed = false;
+        const next = new Set(prev);
+        for (const id of ids) {
+          if (!next.has(id)) {
+            next.add(id);
+            changed = true;
+          }
+        }
+        if (!changed) return prev;
+        saveReadMailIds(activeLeague.id, myClub.id, next);
+        return next;
+      });
+    },
+    [activeLeague?.id, myClub?.id]
+  );
+
+  const unreadMailCount = useMemo(() => {
+    const mail = myClub?.mailbox ?? [];
+    if (mail.length === 0) return 0;
+    return mail.filter((m) => !readMailIds.has(m.id)).length;
+  }, [myClub?.mailbox, readMailIds]);
 
   /**
    * Authoritative league state mutator:
@@ -1325,6 +1374,42 @@ export default function App() {
                 <strong className="font-mono text-[var(--text-primary)]">{myRank || '-'}º</strong>
               </div>
             </div>
+
+            {/* Pixel Art 32-bit Club Mailbox Button (localStorage read state, 0 Firestore writes) */}
+            <button
+              type="button"
+              onClick={() => setShowMailboxModal(true)}
+              data-testid="club-mailbox-btn"
+              title={
+                unreadMailCount > 0
+                  ? `Correo del Club (${unreadMailCount} sin leer)`
+                  : 'Correo del Club'
+              }
+              aria-label={
+                unreadMailCount > 0
+                  ? `Abrir Correo del Club (${unreadMailCount} sin leer)`
+                  : 'Abrir Correo del Club'
+              }
+              className={`relative ml-1.5 inline-flex items-center justify-center w-10 h-10 rounded-lg border transition-all cursor-pointer shrink-0 ${
+                unreadMailCount > 0
+                  ? 'bg-[#EEF7F0] dark:bg-[#183024] border-[#15803D] dark:border-[#56D382] hover:brightness-95 dark:hover:brightness-110 shadow-[0_1px_4px_rgba(21,128,61,0.16)] dark:shadow-[0_1px_6px_rgba(86,211,130,0.18)]'
+                  : 'bg-[#F7F9F6] dark:bg-[#17281F] border-[#CBD6CD] dark:border-[#1F382B] hover:bg-[#EEF7F0] dark:hover:bg-[#183024] hover:border-[#15803D]/60 dark:hover:border-[#56D382]/60'
+              }`}
+            >
+              {unreadMailCount > 0 ? (
+                <UnreadEnvelopeSprite size={28} />
+              ) : (
+                <ClosedEnvelopeSprite size={28} />
+              )}
+              {unreadMailCount > 0 && (
+                <span
+                  data-testid="club-mailbox-badge"
+                  className="absolute -top-1.5 -right-1.5 min-w-[20px] h-[20px] px-1 inline-flex items-center justify-center rounded-[4px] border-2 border-[#14201A] bg-[#15803D] dark:bg-[#56D382] text-[#FFFFFF] dark:text-[#0B140F] font-mono text-[11px] font-extrabold leading-none tabular-nums shadow-[1px_1px_0px_#14201A]"
+                >
+                  {unreadMailCount > 9 ? '9+' : unreadMailCount}
+                </span>
+              )}
+            </button>
           </div>
 
           <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs font-mono tabular-nums">
@@ -1546,12 +1631,19 @@ export default function App() {
                 }
               )
             }
-            onToggleForSale={(playerId: string) =>
+            onToggleForSale={(playerId: string) => {
+              const target = activeLeague.players.find(
+                (p) => p.id === playerId && p.ownerClubId === myClub.id
+              );
+              if (target?.retiringAfterSeason) {
+                setRetirementStayPlayer(target);
+                return;
+              }
               void mutateActiveLeague((lg) => togglePlayerForSale(lg, myClub.id, playerId), {
                 conflictMode: 'merge_retry',
                 actionName: 'toggle_for_sale',
-              })
-            }
+              });
+            }}
           />
         )}
 
@@ -1591,12 +1683,19 @@ export default function App() {
                 actionName: 'resolve_market',
               })
             }
-            onToggleForSale={(playerId) =>
+            onToggleForSale={(playerId) => {
+              const target = activeLeague.players.find(
+                (p) => p.id === playerId && p.ownerClubId === myClub.id
+              );
+              if (target?.retiringAfterSeason) {
+                setRetirementStayPlayer(target);
+                return;
+              }
               void mutateActiveLeague((lg) => togglePlayerForSale(lg, myClub.id, playerId), {
                 conflictMode: 'merge_retry',
                 actionName: 'toggle_for_sale',
-              })
-            }
+              });
+            }}
             onRespondCpuOffer={(playerId, accept) =>
               void mutateActiveLeague((lg) => respondCpuOffer(lg, myClub.id, playerId, accept), {
                 conflictMode: 'merge_retry',
@@ -1804,6 +1903,28 @@ export default function App() {
             })
           }
           onClose={() => setActiveMatchId(null)}
+        />
+      )}
+      {/* Club Mailbox Modal (Pixel Art 32-bit, localStorage read state) */}
+      {showMailboxModal && (
+        <ClubMailboxModal
+          leagueId={activeLeague.id}
+          club={myClub}
+          clubPlayers={activeLeague.players.filter((p) => p.ownerClubId === myClub.id)}
+          readIds={readMailIds}
+          onMarkRead={handleMarkMailRead}
+          onClose={() => setShowMailboxModal(false)}
+        />
+      )}
+
+      {/* Ephemeral Retirement Stay Refusal Modal (NEVER persists to Firestore or Mailbox) */}
+      {retirementStayPlayer && (
+        <RetirementStayModal
+          player={retirementStayPlayer}
+          club={myClub}
+          season={activeLeague.currentSeason}
+          round={activeLeague.currentRound}
+          onClose={() => setRetirementStayPlayer(null)}
         />
       )}
     </div>

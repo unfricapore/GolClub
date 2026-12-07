@@ -511,8 +511,8 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
               </div>
               <p className="text-xs text-[var(--text-secondary)] mt-1">
                 {isActiveSeason
-                  ? 'Compite contra los mánagers humanos en esta jornada. Quien no entrene empata a 0 y pierde -1.'
-                  : 'Modo práctica: prueba los 5 minijuegos sin penalizaciones antes de que arranque la temporada.'}
+                  ? 'La mitad superior del ranking (jugando al menos 1 intento) gana +1 en esa demarcación · Sin restas · Ponderado por edad.'
+                  : 'Modo práctica: prueba los 5 minijuegos antes de que arranque la temporada.'}
               </p>
 
               <div className="mt-4 grid grid-cols-3 sm:grid-cols-5 gap-2">

@@ -48,11 +48,11 @@ export const TrainingTab: React.FC<TrainingTabProps> = ({
   );
 
   const selectedMeta = MINIGAME_META[selectedDiscipline];
+  const rewardSlots =
+    humanClubs.length === 1 ? 1 : Math.floor(humanClubs.length / 2);
 
   const formatDeltaText = (main: number) => {
-    if (main === 3) return `+3 ${selectedMeta.mainPositions.join('/')} · +1 resto`;
-    if (main > 0) return `+${main} ${selectedMeta.mainPositions.join('/')}`;
-    if (main < 0) return `${main} ${selectedMeta.mainPositions.join('/')}`;
+    if (main > 0) return `+${main} base ${selectedMeta.mainPositions.join('/')} (según edad)`;
     return '0 cambios';
   };
 
@@ -198,7 +198,7 @@ export const TrainingTab: React.FC<TrainingTabProps> = ({
                 : `Ranking Competitivo: ${selectedMeta.name} (${selectedMeta.statLabel})`}
             </h3>
             <p className="text-xs text-[var(--text-secondary)]">
-              Solo mánagers humanos (Bots IA excluidos) · 1º: +3/+1 · 2º: +2 · 3º: +1 · 4º+: 0 · Último / empates a 0: -1
+              La mitad superior del ranking (Top {rewardSlots} de {humanClubs.length}, jugando al menos 1 intento) gana +1 base en {selectedMeta.mainPositions.join('/')} · Sin restas · Ponderado por edad (jóvenes &lt;23 pueden ganar +2)
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-1 p-1 bg-[var(--bg-pill)] border border-[var(--border-inner)] rounded-lg max-w-full">

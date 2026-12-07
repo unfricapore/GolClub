@@ -1410,9 +1410,11 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                             type="button"
                             onClick={() => {
                               onToggleForSale(p.id);
-                              setFeedback(
-                                `${p.name} puesto en venta. Ya aparece en el Mercado Diario para otros mánagers y recibirá oferta en el próximo cierre.`
-                              );
+                              if (!p.retiringAfterSeason) {
+                                setFeedback(
+                                  `${p.name} puesto en venta. Ya aparece en el Mercado Diario para otros mánagers y recibirá oferta en el próximo cierre.`
+                                );
+                              }
                             }}
                             className="px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-[#14201A] hover:bg-[#15803D] dark:bg-[#1F3A2B] dark:hover:bg-[#3E8E52] dark:border dark:border-[#4DA864]/70 text-white cursor-pointer"
                           >
@@ -1591,46 +1593,52 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-2">
-                        <label htmlFor={`offer-${p.id}`} className="sr-only">
-                          Oferta por {p.name}
-                        </label>
-                        <CurrencyInput
-                          id={`offer-${p.id}`}
-                          value={displayedOffer}
-                          onChange={(val) => setOfferInputs((prev) => ({ ...prev, [p.id]: val }))}
-                          ariaLabel={`Oferta por ${p.name}`}
-                          wrapperClassName="w-36"
-                          className="w-full pr-2.5 py-1.5 text-xs font-mono tabular-nums bg-white/90 dark:bg-[#17281F] border border-[var(--border-subtle)] rounded-lg text-[var(--text-primary)]"
-                        />
-                        <button
-                          type="button"
-                          disabled={unchangedOffer}
-                          onClick={() => submitRivalOffer(p)}
-                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap transition-colors ${
-                            unchangedOffer
-                              ? 'bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-muted)] cursor-not-allowed'
-                              : 'bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white cursor-pointer'
-                          }`}
-                        >
-                          <Send className="w-3.5 h-3.5" />
-                          {activePendingOffer ? 'Actualizar' : 'Ofertar'}
-                        </button>
-                        {activePendingOffer && (
+                      {p.retiringAfterSeason ? (
+                        <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#FEF3C7] dark:bg-[#92400E]/25 border border-[#F5C84B] dark:border-[#D97706]/55 text-[#92400E] dark:text-[#FDE68A] text-xs font-semibold whitespace-nowrap">
+                          ⏳ Se retira al final de temporada
+                        </span>
+                      ) : (
+                        <div className="flex items-center gap-2">
+                          <label htmlFor={`offer-${p.id}`} className="sr-only">
+                            Oferta por {p.name}
+                          </label>
+                          <CurrencyInput
+                            id={`offer-${p.id}`}
+                            value={displayedOffer}
+                            onChange={(val) => setOfferInputs((prev) => ({ ...prev, [p.id]: val }))}
+                            ariaLabel={`Oferta por ${p.name}`}
+                            wrapperClassName="w-36"
+                            className="w-full pr-2.5 py-1.5 text-xs font-mono tabular-nums bg-white/90 dark:bg-[#17281F] border border-[var(--border-subtle)] rounded-lg text-[var(--text-primary)]"
+                          />
                           <button
                             type="button"
-                            onClick={() =>
-                              handleWithdrawDirectOffer(activePendingOffer.id, p.id, p.name)
-                            }
-                            title="Retirar oferta"
-                            aria-label={`Retirar oferta por ${p.name}`}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#EF4444]/40 bg-[var(--bg-card)] hover:bg-[#FEE2E2] dark:hover:bg-[#7F1D1D]/35 text-[var(--danger-text)] text-xs font-semibold cursor-pointer transition-colors"
+                            disabled={unchangedOffer}
+                            onClick={() => submitRivalOffer(p)}
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap transition-colors ${
+                              unchangedOffer
+                                ? 'bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-muted)] cursor-not-allowed'
+                                : 'bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white cursor-pointer'
+                            }`}
                           >
-                            <X className="w-3.5 h-3.5" />
-                            <span className="hidden sm:inline">Quitar</span>
+                            <Send className="w-3.5 h-3.5" />
+                            {activePendingOffer ? 'Actualizar' : 'Ofertar'}
                           </button>
-                        )}
-                      </div>
+                          {activePendingOffer && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleWithdrawDirectOffer(activePendingOffer.id, p.id, p.name)
+                              }
+                              title="Retirar oferta"
+                              aria-label={`Retirar oferta por ${p.name}`}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#EF4444]/40 bg-[var(--bg-card)] hover:bg-[#FEE2E2] dark:hover:bg-[#7F1D1D]/35 text-[var(--danger-text)] text-xs font-semibold cursor-pointer transition-colors"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                              <span className="hidden sm:inline">Quitar</span>
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </div>
                   );
                 })}

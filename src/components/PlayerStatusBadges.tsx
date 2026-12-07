@@ -17,6 +17,7 @@ interface PlayerStatusBadgesProps {
     | 'yellowCardsSeason'
     | 'suspensionRoundsRemaining'
     | 'suspensionReason'
+    | 'retiringAfterSeason'
   >;
   compact?: boolean;
   className?: string;
@@ -43,8 +44,9 @@ export const PlayerStatusBadges: React.FC<PlayerStatusBadgesProps> = ({
   const showKnock = health === 'knock';
   const showSuspended = suspRounds > 0;
   const showCaution = yellows === 4 && !showSuspended;
+  const showRetiring = Boolean(player.retiringAfterSeason);
 
-  if (!showInjured && !showKnock && !showSuspended && !showCaution) {
+  if (!showInjured && !showKnock && !showSuspended && !showCaution && !showRetiring) {
     return null;
   }
 
@@ -91,6 +93,16 @@ export const PlayerStatusBadges: React.FC<PlayerStatusBadgesProps> = ({
         >
           <span aria-hidden="true">🟨</span>
           <span>{compact ? '4/5' : 'Apercibido (4/5)'}</span>
+        </span>
+      )}
+
+      {showRetiring && (
+        <span
+          title="Última temporada: este futbolista ha anunciado que colgará las botas al finalizar la temporada actual y no puede ser transferido."
+          className={`inline-flex items-center gap-1 rounded-full font-semibold whitespace-nowrap cursor-help bg-[#FEF3C7] dark:bg-[#92400E]/30 border border-[#F5C84B] dark:border-[#D97706]/55 text-[#92400E] dark:text-[#FDE68A] ${sizeClass}`}
+        >
+          <span aria-hidden="true">⏳</span>
+          <span>{compact ? 'Retiro' : 'Última temp.'}</span>
         </span>
       )}
     </span>

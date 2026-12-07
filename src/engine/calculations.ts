@@ -29,6 +29,11 @@ import {
   isClubCrestConfigEqual,
   sanitizeClubCrestConfig,
 } from './crestCatalog';
+import {
+  CLUB_MAILBOX_MAX_MESSAGES,
+  getSeasonNaturalDecline,
+  SEASON_AGE_PROGRESSION,
+} from '../config/careerBalance';
 
 export {
   buildBalancedRandomCrest,
@@ -949,43 +954,64 @@ export function applyMatchPerformanceDeltaToPlayer(
 }
 
 /**
- * Advances a player by +1 year at season end with natural career progression:
- * - Prospects (new age <= 21): +1 natural development in primary stat (spilling over by position weight if at 99)
- * - Prime (22..33): steady physical peak
- * - Late career (new age >= 35, or >= 36 for GKs): -1 gradual decline in primary stat (floor 40)
+ * Advances a player by +1 year at season end with career curves from `careerBalance.ts`:
+ * - Prospects (new age <= 21): +1 natural development in primary stat (spilling over by position weight if at 99).
+ * - Veterans (steep decline curve): -1 / -2 / -3 in their 2 most relevant position attributes (floor 40).
  */
 export function agePlayerForNewSeason(player: Player, season = 1): Player {
   const nextAge = clampPlayerAge((player.age || 24) + 1);
-  const primaryKey = getPrimaryStatKeyForPosition(player.position);
-  const declineThreshold = player.position === 'POR' ? 36 : 35;
+  const priorityStats = getStatPriorityForPosition(player.position);
+  const primaryKey = priorityStats[0];
 
-  let statDelta = 0;
-  if (nextAge <= 21) {
-    statDelta = 1;
-  } else if (nextAge >= declineThreshold) {
-    statDelta = -1;
-  }
-
-  if (statDelta === 0) {
-    return {
+  if (nextAge <= SEASON_AGE_PROGRESSION.prospectMaxAge) {
+    const { updatedStats, appliedChanges } = applyStatDeltaWithSpillover(
+      player.stats,
+      player.position,
+      primaryKey,
+      SEASON_AGE_PROGRESSION.prospectStatGain,
+      SEASON_AGE_PROGRESSION.declineFloor
+    );
+    if (appliedChanges.length === 0) {
+      return { ...player, age: nextAge };
+    }
+    const ovr = calculatePlayerOvr(player.position, updatedStats);
+    const agedPlayer: Player = {
       ...player,
       age: nextAge,
+      stats: updatedStats,
+      ovr,
+      tier: calculatePlayerTier(ovr),
+      marketValue: calculateMarketValue(ovr),
+      seasonSalary: calculateSeasonSalary(ovr),
     };
+    return recordPlayerProgression(player, agedPlayer, {
+      season,
+      round: 0,
+      source: 'age',
+      statKey: primaryKey,
+    });
   }
 
-  const { updatedStats, appliedChanges } = applyStatDeltaWithSpillover(
-    player.stats,
-    player.position,
-    primaryKey,
-    statDelta,
-    40
-  );
+  const declineDelta = getSeasonNaturalDecline(nextAge, player.position);
+  if (declineDelta === 0) {
+    return { ...player, age: nextAge };
+  }
 
-  if (appliedChanges.length === 0) {
-    return {
-      ...player,
-      age: nextAge,
-    };
+  // Apply steep veteran decline to the 2 most relevant attributes for this position (floor 40)
+  const targetStats = priorityStats.slice(0, SEASON_AGE_PROGRESSION.declineTopStatCount);
+  const updatedStats: PlayerStats = { ...player.stats };
+  let anyChanged = false;
+  for (const key of targetStats) {
+    const prev = updatedStats[key];
+    const nextVal = Math.max(SEASON_AGE_PROGRESSION.declineFloor, prev + declineDelta);
+    if (nextVal !== prev) {
+      updatedStats[key] = nextVal;
+      anyChanged = true;
+    }
+  }
+
+  if (!anyChanged) {
+    return { ...player, age: nextAge };
   }
 
   const ovr = calculatePlayerOvr(player.position, updatedStats);
@@ -1219,12 +1245,11 @@ function compareTrainingCycleKeys(a: string, b: string): number {
 }
 
 /**
- * Computes the exact round minigame ranking & stat deltas among human clubs ONLY:
- * - 1st: +3 main pos, +1 rest of squad (single-human safeguard: score > 0 gets +3/+1 without last-place penalty)
- * - 2nd: +2 main pos, 0 rest
- * - 3rd: +1 main pos, 0 rest
- * - 4th+: 0
- * - Last place & 0-point ties: -1 to main pos for ALL clubs tied at the bottom (including non-players at 0).
+ * Computes the round minigame ranking & base stat rewards among human clubs ONLY:
+ * - Top half (`Math.floor(totalHumans / 2)`, safeguard `1` when `totalHumans === 1`) earns `+1` base
+ *   EXCLUSIVELY for players in the discipline's main positions (`otherDelta` is always `0`).
+ * - Must have actively played (`score > 0` and `attemptsUsed > 0`) to claim a reward slot.
+ * - Everyone else earns `0` (NEVER subtracts `-1`).
  */
 export function calculateDailyTrainingRanking(
   humanClubIds: string[],
@@ -1252,37 +1277,18 @@ export function calculateDailyTrainingRanking(
     }))
     .sort((a, b) => b.score - a.score || a.clubId.localeCompare(b.clubId));
 
-  const minScore = sorted[sorted.length - 1].score;
-  const maxScore = sorted[0].score;
+  const rewardSlots =
+    humanClubIds.length === 1 ? 1 : Math.floor(humanClubIds.length / 2);
 
-  // Competition ranking (1, 1, 3...) for positive scores
+  // Competition ranking (1, 1, 3...) — top half with score > 0 gets +1 main, 0 other; zero penalties
   const entries: DailyTrainingRankingEntry[] = [];
   for (let i = 0; i < sorted.length; i++) {
     const item = sorted[i];
     const prev = i > 0 ? sorted[i - 1] : null;
     const rank = prev && prev.score === item.score ? entries[i - 1].rank : i + 1;
 
-    let mainDelta = 0;
-    let otherDelta = 0;
-
-    // Rule: 0 points ALWAYS receives -1 penalty (including ties at 0)
-    if (item.score === 0) {
-      mainDelta = -1;
-      otherDelta = 0;
-    } else if (sorted.length > 1 && item.score === minScore && minScore < maxScore) {
-      // Strictly lowest positive score in a multi-human league (and all tied at that lowest score)
-      mainDelta = -1;
-      otherDelta = 0;
-    } else if (rank === 1) {
-      mainDelta = 3;
-      otherDelta = 1;
-    } else if (rank === 2) {
-      mainDelta = 2;
-      otherDelta = 0;
-    } else if (rank === 3) {
-      mainDelta = 1;
-      otherDelta = 0;
-    }
+    const playedAndScored = item.score > 0 && item.attemptsUsed > 0;
+    const mainDelta = playedAndScored && rank <= rewardSlots ? 1 : 0;
 
     entries.push({
       clubId: item.clubId,
@@ -1290,7 +1296,7 @@ export function calculateDailyTrainingRanking(
       attemptsUsed: item.attemptsUsed,
       rank,
       mainDelta,
-      otherDelta,
+      otherDelta: 0,
     });
   }
 
@@ -1699,8 +1705,17 @@ const compactedTransferHistory = (league.transferHistory ?? []).slice(0, 60).map
   return cleaned;
 });
 
+const compactedClubs = (league.clubs ?? []).map((c) => {
+  if (!c.mailbox || c.mailbox.length <= CLUB_MAILBOX_MAX_MESSAGES) return c;
+  return {
+    ...c,
+    mailbox: c.mailbox.slice(0, CLUB_MAILBOX_MAX_MESSAGES),
+  };
+});
+
 return {
   ...league,
+  clubs: compactedClubs,
   players: compactedPlayers,
   matches: compactedMatches,
   feed: (league.feed ?? []).slice(0, 35),
@@ -1835,11 +1850,14 @@ export function migrateLeagueState(league: LeagueState): LeagueState {
   let clubsChanged = false;
   const migratedClubs = (league.clubs ?? []).map((c) => {
     const sanitized = sanitizeClubCrestConfig(c.crest, c.crestShape, c.crestPattern);
+    const hasValidMailbox =
+      Array.isArray(c.mailbox) && c.mailbox.length <= CLUB_MAILBOX_MAX_MESSAGES;
     const alreadySynced =
       Boolean(c.crest) &&
       isClubCrestConfigEqual(c.crest!, sanitized) &&
       c.crestShape === sanitized.shape &&
-      c.crestPattern === sanitized.pattern;
+      c.crestPattern === sanitized.pattern &&
+      hasValidMailbox;
     if (alreadySynced) return c;
     clubsChanged = true;
     return {
@@ -1847,6 +1865,7 @@ export function migrateLeagueState(league: LeagueState): LeagueState {
       crest: sanitized,
       crestShape: sanitized.shape,
       crestPattern: sanitized.pattern,
+      mailbox: Array.isArray(c.mailbox) ? c.mailbox.slice(0, CLUB_MAILBOX_MAX_MESSAGES) : [],
     };
   });
 
