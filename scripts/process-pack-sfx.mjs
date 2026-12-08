@@ -87,6 +87,24 @@ const FILE_PROFILES = {
     fadeInMs: 6,
     fadeOutMs: 60,
   },
+  // Bronze reveal: instant 0ms hit; trim long trailing silence cleanly
+  'reveal-bronze.mp3': {
+    startDb: -44,
+    endDb: -44,
+    preRollMs: 0,
+    postRollMs: 45,
+    fadeInMs: 0,
+    fadeOutMs: 65,
+  },
+  // Silver reveal: trim tiny ~40ms dead start and trailing silence after ~3.25s
+  'reveal-silver.mp3': {
+    startDb: -42,
+    endDb: -44,
+    preRollMs: 8,
+    postRollMs: 55,
+    fadeInMs: 6,
+    fadeOutMs: 75,
+  },
   // Gold fanfare: already attacks strongly at 0ms; trim only trailing silence
   'reveal-gold.mp3': {
     startDb: -45,

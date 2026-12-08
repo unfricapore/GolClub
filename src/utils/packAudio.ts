@@ -630,9 +630,10 @@ export function playPackReveal(tier: PlayerTier): void {
   if (isAudioMuted()) return;
   const sessionId = activeSessionId;
 
-  // Give the reveal fanfare clean acoustic space by softly fading out any charge/upgrade/walkout tail
+  // Give the reveal fanfare clean acoustic space by softly fading out any charge/upgrade/tear/walkout tail
   fadeOutClipKey('charge', WALKOUT_CROSSFADE_SEC);
   fadeOutClipKey('diamondUpgrade', WALKOUT_CROSSFADE_SEC);
+  fadeOutClipKey('tear', MP3_STOP_FADEOUT_SEC);
   fadeOutClipKey('walkoutHit', MP3_STOP_FADEOUT_SEC);
 
   const clipKeyByTier: Record<PlayerTier, PackSfxKey> = {
