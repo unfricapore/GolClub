@@ -33,6 +33,7 @@ import { CountryFlag } from '../components/CountryFlag';
 import { CustomSelect } from '../components/CustomSelect';
 import { PlayerProgressionBadge } from '../components/PlayerProgressionBadge';
 import { PlayerStatusBadges } from '../components/PlayerStatusBadges';
+import { StarterSubstituteModal } from '../components/StarterSubstituteModal';
 import {
   getOvrBadgeClass,
   getStatBadgeClass,
@@ -162,6 +163,7 @@ export const SquadTab: React.FC<SquadTabProps> = ({
   onToggleForSale,
 }) => {
   const [selectedPlayerId, setSelectedPlayerId] = useState<string | null>(null);
+  const [substituteModalSlotIdx, setSubstituteModalSlotIdx] = useState<number | null>(null);
   const [activeDrag, setActiveDrag] = useState<ActiveDrag | null>(null);
   const [overPlayerId, setOverPlayerId] = useState<string | null>(null);
   const [posFilter, setPosFilter] = useState<'ALL' | PositionLine>('ALL');
@@ -239,6 +241,7 @@ export const SquadTab: React.FC<SquadTabProps> = ({
         starterIds: [...myClub.tactics.starterIds],
       });
       setSelectedPlayerId(null);
+      setSubstituteModalSlotIdx(null);
     }
   }, [hasUnsavedChanges, myClub.id, myClub.tactics, rosterIdsKey, serverTacticsKey]);
 
@@ -389,6 +392,7 @@ export const SquadTab: React.FC<SquadTabProps> = ({
         activeDragRef.current = started;
         setActiveDrag(started);
         setSelectedPlayerId(null);
+        setSubstituteModalSlotIdx(null);
         const targetId = findDropTargetPlayerId(e.clientX, e.clientY, started.playerId);
         overPlayerIdRef.current = targetId;
         setOverPlayerId(targetId);
@@ -514,6 +518,7 @@ export const SquadTab: React.FC<SquadTabProps> = ({
         activeDragRef.current = started;
         setActiveDrag(started);
         setSelectedPlayerId(null);
+        setSubstituteModalSlotIdx(null);
         if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
           try {
             navigator.vibrate(14);
@@ -533,6 +538,7 @@ export const SquadTab: React.FC<SquadTabProps> = ({
       starterIds: auto.starterIds,
     }));
     setSelectedPlayerId(null);
+    setSubstituteModalSlotIdx(null);
     setJustSaved(false);
   };
 
@@ -543,6 +549,7 @@ export const SquadTab: React.FC<SquadTabProps> = ({
       starterIds: auto.starterIds,
     }));
     setSelectedPlayerId(null);
+    setSubstituteModalSlotIdx(null);
     setJustSaved(false);
   };
 
@@ -553,6 +560,7 @@ export const SquadTab: React.FC<SquadTabProps> = ({
       starterIds: [...myClub.tactics.starterIds],
     });
     setSelectedPlayerId(null);
+    setSubstituteModalSlotIdx(null);
     setJustSaved(false);
   };
 
@@ -575,8 +583,21 @@ export const SquadTab: React.FC<SquadTabProps> = ({
     }
   };
 
+  const handleStarterClick = (slotIdx: number, playerId: string) => {
+    if (Date.now() < suppressClickUntilRef.current) return;
+    if (selectedPlayerId && selectedPlayerId !== playerId) {
+      swapPlayersById(selectedPlayerId, playerId);
+      setSelectedPlayerId(null);
+      setSubstituteModalSlotIdx(null);
+      return;
+    }
+    setSelectedPlayerId(null);
+    setSubstituteModalSlotIdx(slotIdx);
+  };
+
   const handleSelectForSwap = (playerId: string) => {
     if (Date.now() < suppressClickUntilRef.current) return;
+    setSubstituteModalSlotIdx(null);
     if (!selectedPlayerId) {
       setSelectedPlayerId(playerId);
       return;
@@ -707,7 +728,7 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                     ⚠ {outOfPosCount} fuera de pos.
                   </span>
                 )}
-                <span>· Arrastra o haz clic en dos futbolistas para intercambiar posiciones</span>
+                <span>· Haz clic en un titular para elegir suplente o arrastra para intercambiar posiciones</span>
               </p>
             </div>
 
@@ -822,7 +843,7 @@ export const SquadTab: React.FC<SquadTabProps> = ({
             {slots.map((slot, idx) => {
               const player = starters[idx];
               if (!player) return null;
-              const isSelected = selectedPlayerId === player.id;
+              const isSelected = selectedPlayerId === player.id || substituteModalSlotIdx === idx;
               const isDragging = activeDrag?.playerId === player.id;
               const isDropHighlight = overPlayerId === player.id && !isDragging;
               const compat = getPositionCompatibility(player.position, slot.position);
@@ -884,7 +905,7 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                   onContextMenu={(e) => {
                     if (activeDragRef.current || pendingDragRef.current) e.preventDefault();
                   }}
-                  onClick={() => handleSelectForSwap(player.id)}
+                  onClick={() => handleStarterClick(idx, player.id)}
                   title={
                     tooltip ??
                     `${player.name} (${countryName}, ${player.age} años) · ${slot.position} (${slotFullName}) · Energía ${player.stamina}%`
@@ -1398,6 +1419,26 @@ export const SquadTab: React.FC<SquadTabProps> = ({
           </table>
         </div>
       </section>
+
+      {/* Starter Substitute Picker Modal */}
+      {substituteModalSlotIdx !== null &&
+        slots[substituteModalSlotIdx] &&
+        starters[substituteModalSlotIdx] && (
+          <StarterSubstituteModal
+            starter={starters[substituteModalSlotIdx]}
+            slotPosition={slots[substituteModalSlotIdx].position}
+            bench={bench}
+            club={myClub}
+            onSelectSubstitute={(substituteId) => {
+              const starter = starters[substituteModalSlotIdx];
+              if (starter) {
+                swapPlayersById(starter.id, substituteId);
+              }
+              setSubstituteModalSlotIdx(null);
+            }}
+            onClose={() => setSubstituteModalSlotIdx(null)}
+          />
+        )}
 
       {/* Compact "Rangos" Guide Modal / Popover */}
       {showTierGuide && (

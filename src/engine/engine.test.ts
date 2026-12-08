@@ -6,6 +6,10 @@ import { ClubCrest } from '../components/ClubCrest';
 import { ClubMailboxModal } from '../components/ClubMailboxModal';
 import { RetirementStayModal } from '../components/RetirementStayModal';
 import { FranchiseStayModal } from '../components/FranchiseStayModal';
+import {
+  getOrderedBenchSubstitutesForSlot,
+  StarterSubstituteModal,
+} from '../components/StarterSubstituteModal';
 import { ClosedPackVisual, RevealedPlayerCard } from '../components/packs/PackVisual';
 import { PackOpeningModal } from '../components/packs/PackOpeningModal';
 import { PACK_SFX_SAMPLE_URLS } from '../utils/packAudio';
@@ -3323,4 +3327,116 @@ test('Player Packs & Franchise Star: odds/bounds, T1 delivery (humans + Bots), a
   );
   assert.ok(franchiseModalHtml.includes('Comunicado de la Presidencia'));
   assert.ok(franchiseModalHtml.includes(pulledStar.name));
+});
+
+test('StarterSubstituteModal groups and orders bench substitutes by OVR for the starter slot position', () => {
+  const makeTestPlayer = (overrides: Partial<Player> & { id: string; name: string; position: Position; ovr: number }): Player => ({
+    ownerClubId: 'club-1',
+    nationality: 'ES',
+    age: 25,
+    avatarSeed: overrides.id,
+    stats: { atk: 60, def: 60, gk: 20, pas: 60, dri: 60 },
+    tier: calculatePlayerTier(overrides.ovr),
+    marketValue: 1_000_000,
+    seasonSalary: 180_000,
+    stamina: 100,
+    isForSale: false,
+    cpuOfferAmount: null,
+    ...overrides,
+  });
+
+  const starterDfc = makeTestPlayer({ id: 'st-dfc', name: 'Carlos Starter', position: 'DFC', ovr: 72 });
+  const subDfcLow = makeTestPlayer({ id: 'sub-dfc-low', name: 'Luis Bajo', position: 'DFC', ovr: 65 });
+  const subDfcHigh = makeTestPlayer({ id: 'sub-dfc-high', name: 'Diego Alto', position: 'DFC', ovr: 78 });
+  const subDfcMid = makeTestPlayer({ id: 'sub-dfc-mid', name: 'Marco Medio', position: 'DFC', ovr: 72 });
+  const subDfcInjured = makeTestPlayer({
+    id: 'sub-dfc-inj',
+    name: 'Raúl Lesionado',
+    position: 'DFC',
+    ovr: 85,
+    healthStatus: 'injured',
+    injuryRoundsRemaining: 2,
+    injuryType: 'Esguince',
+  });
+  const subLi = makeTestPlayer({ id: 'sub-li', name: 'Jordi Lateral', position: 'LI', ovr: 74 });
+  const subLd = makeTestPlayer({ id: 'sub-ld', name: 'Óscar Carrilero', position: 'LD', ovr: 68 });
+  const subMc = makeTestPlayer({ id: 'sub-mc', name: 'Pedro Medio', position: 'MC', ovr: 76 });
+  const subPor = makeTestPlayer({ id: 'sub-por', name: 'Iker Portero', position: 'POR', ovr: 80 });
+
+  const bench = [subDfcLow, subPor, subDfcInjured, subLd, subDfcHigh, subMc, subDfcMid, subLi];
+  const grouped = getOrderedBenchSubstitutesForSlot(bench, 'DFC', getEffectiveOvr(starterDfc, 'DFC'));
+
+  // Exact position (DFC): available sorted by OVR desc, injured after available
+  assert.deepEqual(
+    grouped.exactPosition.map((item) => item.player.id),
+    ['sub-dfc-high', 'sub-dfc-mid', 'sub-dfc-low', 'sub-dfc-inj']
+  );
+  assert.equal(grouped.exactPosition[0].ovrDiff, 6);
+  assert.equal(grouped.exactPosition[1].ovrDiff, 0);
+  assert.equal(grouped.exactPosition[2].ovrDiff, -7);
+  assert.equal(grouped.exactPosition[3].isAvailable, false);
+
+  // Same line (DEF: LI, LD): sorted by effective OVR in DFC (-5%) desc
+  assert.deepEqual(
+    grouped.sameLine.map((item) => item.player.id),
+    ['sub-li', 'sub-ld']
+  );
+  assert.equal(grouped.sameLine[0].compat.penaltyPct, 5);
+  assert.equal(grouped.sameLine[0].effectiveOvr, Math.round(74 * 0.95));
+
+  // Other positions (MC -10% => 68, POR -50% => 40): sorted by effective OVR desc
+  assert.deepEqual(
+    grouped.otherPositions.map((item) => item.player.id),
+    ['sub-mc', 'sub-por']
+  );
+  assert.ok(grouped.otherPositions[0].effectiveOvr > grouped.otherPositions[1].effectiveOvr);
+
+  // SSR render verifies order and sections
+  const modalHtml = renderToStaticMarkup(
+    React.createElement(StarterSubstituteModal, {
+      starter: starterDfc,
+      slotPosition: 'DFC',
+      bench,
+      club: { primaryColor: '#15803D', secondaryColor: '#FFFFFF' },
+      onSelectSubstitute: () => {},
+      onClose: () => {},
+    })
+  );
+  assert.ok(modalHtml.includes('Suplentes para DFC'));
+  assert.ok(modalHtml.includes('Misma posición · DFC (4)'));
+  assert.ok(modalHtml.includes('Misma línea · Defensa (2)'));
+  assert.ok(modalHtml.includes('Otros suplentes (2)'));
+  assert.ok(
+    modalHtml.indexOf('Diego Alto') < modalHtml.indexOf('Marco Medio') &&
+      modalHtml.indexOf('Marco Medio') < modalHtml.indexOf('Luis Bajo') &&
+      modalHtml.indexOf('Luis Bajo') < modalHtml.indexOf('Raúl Lesionado'),
+    'Exact-position substitutes must render in descending OVR order with available players first'
+  );
+
+  // When bench has no exact or same-line subs, other positions auto-expand
+  const onlyOtherHtml = renderToStaticMarkup(
+    React.createElement(StarterSubstituteModal, {
+      starter: starterDfc,
+      slotPosition: 'DFC',
+      bench: [subMc, subPor],
+      club: { primaryColor: '#15803D', secondaryColor: '#FFFFFF' },
+      onSelectSubstitute: () => {},
+      onClose: () => {},
+    })
+  );
+  assert.ok(onlyOtherHtml.includes('No tienes suplentes naturales de'));
+  assert.ok(onlyOtherHtml.includes('Pedro Medio') && onlyOtherHtml.includes('Iker Portero'));
+
+  // Empty bench renders clean empty state
+  const emptyBenchHtml = renderToStaticMarkup(
+    React.createElement(StarterSubstituteModal, {
+      starter: starterDfc,
+      slotPosition: 'DFC',
+      bench: [],
+      club: { primaryColor: '#15803D', secondaryColor: '#FFFFFF' },
+      onSelectSubstitute: () => {},
+      onClose: () => {},
+    })
+  );
+  assert.ok(emptyBenchHtml.includes('Sin suplentes en el banquillo'));
 });
