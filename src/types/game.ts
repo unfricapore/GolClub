@@ -173,9 +173,39 @@ export interface Player {
   suspensionReason?: SuspensionReason;
   /** True when the veteran has announced this is their final season before retiring. */
   retiringAfterSeason?: boolean;
+  /** True when this player is the club's untradeable Franchise Star ("Jugador Insignia"). */
+  isFranchisePlayer?: boolean;
 }
 
+export type PackType = 'basic' | 'elite' | 'legendary' | 'franchise';
+
+export type PackSource = 'franchise_start' | 'season_champion' | 'season_podium';
+
+export interface PendingPack {
+  id: string;
+  type: PackType;
+  source: PackSource;
+  season: number;
+  label: string;
+  createdAt: number;
+}
+
+/**
+ * Extensible pack reward union (currently single-player packs, ready for multi-card or stat boosters).
+ */
+export type PackRewardItem = {
+  kind: 'player';
+  player: Player;
+};
+
 export type ClubMailCategory = 'retirement_notice' | 'youth_promotion' | 'system';
+
+export interface ClubMailClaimedPackSummary {
+  playerName: string;
+  ovr: number;
+  position: Position;
+  tier: PlayerTier;
+}
 
 export interface ClubMailMessage {
   id: string;
@@ -189,6 +219,10 @@ export interface ClubMailMessage {
   subject: string;
   body: string;
   createdAt: number;
+  /** Optional linked pack reward delivered inside this official mail. */
+  packId?: string;
+  packType?: PackType;
+  claimedSummary?: ClubMailClaimedPackSummary;
 }
 
 export interface SponsorContract {
@@ -240,6 +274,7 @@ export interface Club {
   tactics: TacticsConfig;
   standing: ClubStanding;
   mailbox?: ClubMailMessage[]; // Persistent official club messages (capped at 25)
+  pendingPacks?: PendingPack[]; // Unopened player packs awaiting atomic claim
 }
 
 export interface MinigameDailyScore {
@@ -468,6 +503,8 @@ export interface LeagueState {
   matchHours: string[];    // e.g. ["20:00"] or ["13:00", "20:00"]
   marketSize: number;      // 10..50
   initialBudget?: number;  // Default €2.500.000
+  /** When true, launching Season 1 grants every club an untradeable Franchise Star (82-86 OVR, 19-22y). */
+  franchisePlayerEnabled?: boolean;
   stateVersion: number;    // Monotonic optimistic concurrency version (starts at 1)
   currentSeason: number;
   totalRounds: number;

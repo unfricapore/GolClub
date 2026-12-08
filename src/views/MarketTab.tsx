@@ -8,6 +8,7 @@ import {
   RefreshCw,
   RotateCcw,
   Send,
+  Sparkles,
   Tag,
   Wallet,
   X,
@@ -15,6 +16,7 @@ import {
 import type {
   Club,
   LeagueState,
+  PackType,
   Player,
   PlayerTier,
   Position,
@@ -49,6 +51,8 @@ import { CustomSelect } from '../components/CustomSelect';
 import { PlayerProgressionBadge } from '../components/PlayerProgressionBadge';
 import { PlayerStatusBadges } from '../components/PlayerStatusBadges';
 import { PriceRangeSlider } from '../components/PriceRangeSlider';
+import { ClosedPackVisual } from '../components/packs/PackVisual';
+import { PACK_DEFINITIONS, PUBLIC_PACK_TYPES } from '../config/packBalance';
 
 interface MarketTabProps {
   league: LeagueState;
@@ -65,10 +69,13 @@ interface MarketTabProps {
   onSendDirectOffer: (toClubId: string, playerId: string, amount: number) => void;
   onCancelDirectOffer: (offerId: string) => void;
   onRespondDirectOffer: (offerId: string, accept: boolean) => void;
+  onOpenPack?: (packId: string) => void;
+  // TODO: Quitar prop temporal de pruebas de sobres en Modo Demo
+  onDemoOpenPack?: (packType: PackType, forceDiamond?: boolean) => void;
   onInspectClub: (clubId: string) => void;
 }
 
-type MarketSubTab = 'daily' | 'sales' | 'rivals' | 'history';
+type MarketSubTab = 'daily' | 'sales' | 'rivals' | 'packs' | 'history';
 type MarketSourceFilter = 'all' | 'free' | 'listed';
 
 function getTransferKindMeta(kind: TransferKind): { label: string; badgeClass: string } {
@@ -109,8 +116,11 @@ export const MarketTab: React.FC<MarketTabProps> = ({
   onSendDirectOffer,
   onCancelDirectOffer,
   onRespondDirectOffer,
+  onOpenPack,
+  onDemoOpenPack,
   onInspectClub,
 }) => {
+  const pendingPacks = myClub.pendingPacks ?? [];
   const isArcade = league.gameMode === 'arcade';
   const isPreseason = league.status !== 'active';
   // Admin retains manual "Cerrar Pujas y Rotar" ONLY during lobby / offseason (strictly hidden during active season)
@@ -586,6 +596,24 @@ export const MarketTab: React.FC<MarketTabProps> = ({
             <span className="hidden sm:inline">Clubes Rivales</span>
             <span className="sm:hidden">Rivales</span>
             {incomingOffers.length > 0 ? ` (${incomingOffers.length})` : ''}
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubTab('packs')}
+            data-testid="market-subtab-packs"
+            className={`inline-flex items-center justify-center gap-1 px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs font-semibold rounded-md transition-colors cursor-pointer text-center leading-tight ${
+              subTab === 'packs'
+                ? 'bg-[var(--bg-card)] dark:bg-[#1E3529] text-[var(--text-primary)] shadow-xs'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            <Sparkles className="w-3.5 h-3.5 text-[#CA8A04] dark:text-[#FACC15] shrink-0" />
+            <span>Sobres</span>
+            {pendingPacks.length > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full bg-[#15803D] dark:bg-[#56D382] text-white dark:text-[#0B140F] font-mono text-[10px] font-extrabold leading-none tabular-nums">
+                {pendingPacks.length}
+              </span>
+            )}
           </button>
           <button
             type="button"
@@ -1428,7 +1456,7 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                             type="button"
                             onClick={() => {
                               onToggleForSale(p.id);
-                              if (!p.retiringAfterSeason) {
+                              if (!p.retiringAfterSeason && !p.isFranchisePlayer) {
                                 setFeedback(
                                   `${p.name} puesto en venta. Ya aparece en el Mercado Diario para otros mánagers y recibirá oferta en el próximo cierre.`
                                 );
@@ -1611,7 +1639,11 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                         </div>
                       </div>
 
-                      {p.retiringAfterSeason ? (
+                      {p.isFranchisePlayer ? (
+                        <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#FEF3C7] dark:bg-[#2B2210] border border-[#D97706] dark:border-[#7A5B1A] text-[#92400E] dark:text-[#F5C451] text-xs font-bold whitespace-nowrap">
+                          ★ Insignia · Intransferible
+                        </span>
+                      ) : p.retiringAfterSeason ? (
                         <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#FEF3C7] dark:bg-[#92400E]/25 border border-[#F5C84B] dark:border-[#D97706]/55 text-[#92400E] dark:text-[#FDE68A] text-xs font-semibold whitespace-nowrap">
                           ⏳ Se retira al final de temporada
                         </span>
@@ -2222,6 +2254,223 @@ export const MarketTab: React.FC<MarketTabProps> = ({
             </div>
           )}
         </section>
+      )}
+
+      {/* SUBTAB 5: REWARD PACKS ("Sobres") — Pending Packs + Dynamic Drop Odds Table */}
+      {subTab === 'packs' && (
+        <div className="space-y-6">
+          {/* TODO: Quitar panel temporal de pruebas de sobres en Modo Demo cuando termine la QA */}
+          {isDemo && onDemoOpenPack && (
+            <section className="bg-[var(--bg-card)] border border-dashed border-[#D97706]/60 dark:border-[#F59E0B]/50 rounded-xl p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#B45309] dark:text-[#FCD34D]">
+                    <Sparkles className="w-3.5 h-3.5" />
+                    Solo Liga Demo · Pruebas temporales
+                  </div>
+                  <h3 className="font-display text-xl font-bold text-[var(--text-primary)] leading-tight mt-0.5">
+                    Laboratorio de Apertura de Sobres
+                  </h3>
+                </div>
+                <span className="text-[11px] text-[var(--text-muted)]">
+                  Abre al instante cualquier sobre (solo local, sin tocar Firestore)
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+                <button
+                  type="button"
+                  disabled={Boolean(busyAction)}
+                  onClick={() => onDemoOpenPack('franchise')}
+                  className="flex flex-col items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-[#FEF3C7]/70 hover:bg-[#FEF3C7] dark:bg-[#78350F]/35 dark:hover:bg-[#78350F]/55 border border-[#F59E0B]/55 text-[#92400E] dark:text-[#FDE68A] transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  <ClosedPackVisual packType="franchise" height={54} floating={false} sheen={false} />
+                  <span className="text-xs font-bold leading-tight text-center">★ Insignia</span>
+                  <span className="text-[10px] opacity-80 leading-none">Oro 82–86</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={Boolean(busyAction)}
+                  onClick={() => onDemoOpenPack('basic')}
+                  className="flex flex-col items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-[#DCFCE7]/60 hover:bg-[#DCFCE7] dark:bg-[#14532D]/35 dark:hover:bg-[#14532D]/55 border border-[#22C55E]/45 text-[#166534] dark:text-[#BBF7D0] transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  <ClosedPackVisual packType="basic" height={54} floating={false} sheen={false} />
+                  <span className="text-xs font-bold leading-tight text-center">Básico (1★)</span>
+                  <span className="text-[10px] opacity-80 leading-none">Bronce · Plata · Oro</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={Boolean(busyAction)}
+                  onClick={() => onDemoOpenPack('elite')}
+                  className="flex flex-col items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-[#FEF9C3]/70 hover:bg-[#FEF9C3] dark:bg-[#713F12]/35 dark:hover:bg-[#713F12]/55 border border-[#EAB308]/55 text-[#854D0E] dark:text-[#FEF08A] transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  <ClosedPackVisual packType="elite" height={54} floating={false} sheen={false} />
+                  <span className="text-xs font-bold leading-tight text-center">Élite (2★)</span>
+                  <span className="text-[10px] opacity-80 leading-none">Plata · Oro · Diam.</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={Boolean(busyAction)}
+                  onClick={() => onDemoOpenPack('legendary')}
+                  className="flex flex-col items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-[#E0F2FE]/75 hover:bg-[#E0F2FE] dark:bg-[#0C4A6E]/40 dark:hover:bg-[#0C4A6E]/65 border border-[#38BDF8]/55 text-[#0369A1] dark:text-[#BAE6FD] transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  <ClosedPackVisual packType="legendary" height={54} floating={false} sheen={false} />
+                  <span className="text-xs font-bold leading-tight text-center">Legendario (3★)</span>
+                  <span className="text-[10px] opacity-80 leading-none">Oro · Diamante</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={Boolean(busyAction)}
+                  onClick={() => onDemoOpenPack('legendary', true)}
+                  className="col-span-2 sm:col-span-1 flex flex-col items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-gradient-to-b from-[#0EA5E9]/20 to-[#06B6D4]/25 hover:from-[#0EA5E9]/30 hover:to-[#06B6D4]/35 border border-[#22D3EE]/70 text-[#0E7490] dark:text-[#A5F3FC] transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  <ClosedPackVisual packType="legendary" height={54} floating={false} sheen />
+                  <span className="text-xs font-bold leading-tight text-center">💎 Walkout</span>
+                  <span className="text-[10px] opacity-85 leading-none">Diamante 91+ fijo</span>
+                </button>
+              </div>
+            </section>
+          )}
+
+          {/* Pending Reward Packs */}
+          <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-4 sm:p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="font-display text-2xl font-bold text-[var(--text-primary)]">
+                  Tus Sobres Pendientes ({pendingPacks.length})
+                </h3>
+                <p className="text-xs text-[var(--text-secondary)] mt-0.5">
+                  Abre tus recompensas oficiales para incorporar nuevos futbolistas directamente a tu plantilla.
+                </p>
+              </div>
+            </div>
+
+            {pendingPacks.length === 0 ? (
+              <div className="rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-inner)] px-5 py-8 text-center space-y-2">
+                <div className="inline-flex items-center justify-center gap-3 opacity-85">
+                  <ClosedPackVisual packType="elite" height={86} floating={false} sheen={false} />
+                  <ClosedPackVisual packType="legendary" height={96} floating={false} sheen={false} />
+                </div>
+                <p className="font-display text-xl font-bold text-[var(--text-primary)] pt-1">
+                  No tienes sobres pendientes ahora mismo
+                </p>
+                <p className="text-xs text-[var(--text-secondary)] max-w-lg mx-auto leading-relaxed">
+                  <strong>Campeón de liga:</strong> Sobre Legendario · <strong>2º y 3º puesto:</strong> Sobre Élite ·{' '}
+                  <strong>Inicio de liga con opción activa:</strong> Sobre Insignia.
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                {pendingPacks.map((pk) => {
+                  const def = PACK_DEFINITIONS[pk.type];
+                  const isOpening = busyAction === 'open_pack';
+                  return (
+                    <article
+                      key={pk.id}
+                      className="rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-strong)] p-4 flex flex-col items-center text-center justify-between gap-3.5 hover:border-[var(--accent-primary)] transition-colors"
+                    >
+                      <div className="pt-2 pb-1">
+                        <ClosedPackVisual packType={pk.type} height={156} floating sheen />
+                      </div>
+                      <div className="space-y-1">
+                        <h4 className="font-display text-2xl font-bold text-[var(--text-primary)] leading-none">
+                          {def.name}
+                        </h4>
+                        <div className="inline-block px-2 py-0.5 rounded-full bg-[var(--bg-highlight)] border border-[var(--accent-primary)]/35 text-[11px] font-semibold text-[var(--accent-bright)]">
+                          {pk.label}
+                        </div>
+                        <p className="text-xs text-[var(--text-secondary)] leading-snug pt-0.5">
+                          {def.description}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={Boolean(busyAction) || !onOpenPack}
+                        onClick={() => onOpenPack?.(pk.id)}
+                        data-testid={`open-pack-btn-${pk.id}`}
+                        className={`w-full inline-flex items-center justify-center gap-1.5 py-2.5 px-4 rounded-lg text-sm font-bold transition-colors ${
+                          busyAction || !onOpenPack
+                            ? 'bg-[#15803D]/55 text-white/80 cursor-not-allowed'
+                            : 'bg-[#15803D] hover:bg-[#166534] dark:bg-[#3E8E52] dark:hover:bg-[#4DA864] text-white cursor-pointer shadow-sm'
+                        }`}
+                      >
+                        <Sparkles className="w-4 h-4" />
+                        {isOpening ? 'Abriendo sobre...' : 'Abrir Sobre'}
+                      </button>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          {/* Compact Pack Odds Reference Table (dynamically driven by packBalance.ts) */}
+          <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-4 sm:p-5 space-y-3.5">
+            <div>
+              <h3 className="font-display text-xl font-bold text-[var(--text-primary)]">
+                Probabilidades por Tipo de Sobre
+              </h3>
+              <p className="text-xs text-[var(--text-secondary)]">
+                Cada sobre contiene 1 futbolista (18–30 años). Los sobres se obtienen exclusivamente como recompensas de temporada o proyecto de liga.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+              {PUBLIC_PACK_TYPES.map((pt) => {
+                const def = PACK_DEFINITIONS[pt];
+                return (
+                  <div
+                    key={pt}
+                    className="rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-inner)] p-3.5 flex flex-col gap-3"
+                  >
+                    <div className="flex items-center gap-3">
+                      <ClosedPackVisual packType={pt} height={74} floating={false} sheen={false} />
+                      <div className="min-w-0">
+                        <div className="font-display text-lg font-bold text-[var(--text-primary)] leading-tight">
+                          {def.name}
+                        </div>
+                        <div className="text-[11px] font-mono text-[#B45309] dark:text-[#FACC15]">
+                          {'★'.repeat(def.stars)}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5 text-xs font-mono tabular-nums">
+                      {def.drops.map((d) => {
+                        const tierTheme = TIER_STYLES[d.tier];
+                        const isZero = d.probabilityPct <= 0;
+                        return (
+                          <div
+                            key={d.tier}
+                            className={`flex items-center justify-between gap-2 px-2 py-1 rounded bg-[var(--bg-card)] border border-[var(--border-inner)] ${
+                              isZero ? 'opacity-45' : ''
+                            }`}
+                          >
+                            <span className={`font-sans font-semibold ${tierTheme.badgeText}`}>
+                              {getTierLabel(d.tier)}
+                              {!isZero && (
+                                <span className="ml-1 font-mono text-[10px] text-[var(--text-muted)]">
+                                  ({d.minOvr}–{d.maxOvr})
+                                </span>
+                              )}
+                            </span>
+                            <span className="font-bold text-[var(--text-primary)]">
+                              {d.probabilityPct}%
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        </div>
       )}
     </div>
   );

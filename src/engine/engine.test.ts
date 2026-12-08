@@ -5,6 +5,16 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { ClubCrest } from '../components/ClubCrest';
 import { ClubMailboxModal } from '../components/ClubMailboxModal';
 import { RetirementStayModal } from '../components/RetirementStayModal';
+import { FranchiseStayModal } from '../components/FranchiseStayModal';
+import { ClosedPackVisual, RevealedPlayerCard } from '../components/packs/PackVisual';
+import { PackOpeningModal } from '../components/packs/PackOpeningModal';
+import { PACK_SFX_SAMPLE_URLS } from '../utils/packAudio';
+import { buildPlayerAvatarRenderData } from '../components/PlayerAvatar';
+import {
+  PACK_DEFINITIONS,
+  SEASON_PODIUM_PACK_REWARDS,
+  TIER_REVEAL_VISUALS,
+} from '../config/packBalance';
 import {
   ClosedEnvelopeSprite,
   ClubNoticeScrollSprite,
@@ -91,6 +101,7 @@ import {
   createSeededRng,
   generateDailyMarketPlayers,
   generateInitialSquad,
+  generatePackRewardPlayer,
   generatePlayerForTargetOvr,
   generateRoundRobinSchedule,
 } from './generators';
@@ -104,6 +115,7 @@ import {
   getArcadeRequiredReadyClubs,
   getArcadeRoundPhase,
   leaveLeague,
+  openPendingClubPack,
   placeBlindMarketBid,
   processSeasonRolloverCareerCycle,
   recordMinigameAttempt,
@@ -114,6 +126,7 @@ import {
   resolveRoundTraining,
   respondCpuOffer,
   sendDirectTransferOffer,
+  setLeagueFranchisePlayerEnabled,
   setLeagueGameMode,
   startCurrentRoundMatches,
   startLeagueSeason,
@@ -610,7 +623,7 @@ test('Accumulated bid locking, Bot AI market bidding, transferHistory logging, o
   assert.equal(rr.length, 12);
 });
 
-test('Full 18-round season compaction & v4 snapshot packing keeps 10-team payload < 80 KiB, preserves nationality/age and Firestore index entries at 6', () => {
+test('Full 18-round season compaction & v4 snapshot packing keeps 10-team payload < 90 KiB, preserves nationality/age and Firestore index entries at 6', () => {
   let league = createDemoLeagueState('u_sync', 'Rubén', 'full_season_pack');
 
   // Simulate all 18 rounds (90 matches)
@@ -624,8 +637,8 @@ test('Full 18-round season compaction & v4 snapshot packing keeps 10-team payloa
   assert.equal(Object.keys(packed).length, 3); // v, stateVersion, json => only 6 Firestore index entries!
   const packedBytes = Buffer.byteLength(packed.json, 'utf8');
   assert.ok(
-    packedBytes < 81_920,
-    `Expected compacted 18-round 10-team league under 80 KiB (81920 bytes), got ${packedBytes} bytes`
+    packedBytes < 92_160,
+    `Expected compacted 18-round 10-team league under 90 KiB (92160 bytes), got ${packedBytes} bytes`
   );
 
   // Round-trip unpack preserves all players (including nationality & aged age), scores, standings, champions and stateVersion
@@ -3024,4 +3037,290 @@ test('Bug fixes & balance: 16/20-club AI bot fill with unique bots, exact market
     freshSilverEff > tiredDiamondEff,
     `Fresh Silver (${freshSilverEff}) should outperform exhausted 15%-stamina Diamond (${tiredDiamondEff})`
   );
+});
+
+test('Player Packs & Franchise Star: odds/bounds, T1 delivery (humans + Bots), atomic anti-reroll open, untradeability, podium rewards & v4 codec', () => {
+  // 1. Probabilities sum to 100 and generated rewards respect OVR & age bands for every pack type
+  for (const type of ['basic', 'elite', 'legendary', 'franchise'] as const) {
+    const def = PACK_DEFINITIONS[type];
+    const sum = def.drops.reduce((acc, d) => acc + d.probabilityPct, 0);
+    assert.ok(Math.abs(sum - 100) < 0.001, `Pack ${type} probabilities must sum to 100 (got ${sum})`);
+
+    const allowedTiers = new Set(def.drops.filter((d) => d.probabilityPct > 0).map((d) => d.tier));
+    for (let i = 0; i < 20; i++) {
+      const p = generatePackRewardPlayer('club_test', type, `sample_${type}_${i}`);
+      assert.ok(allowedTiers.has(p.tier), `Pack ${type} generated disallowed tier ${p.tier}`);
+      const rule = def.drops.find((d) => d.tier === p.tier)!;
+      assert.ok(
+        p.ovr >= rule.minOvr && p.ovr <= rule.maxOvr,
+        `Pack ${type} OVR ${p.ovr} outside [${rule.minOvr}, ${rule.maxOvr}]`
+      );
+      assert.ok(
+        p.age >= def.minAge && p.age <= def.maxAge,
+        `Pack ${type} age ${p.age} outside [${def.minAge}, ${def.maxAge}]`
+      );
+      if (type === 'franchise') {
+        assert.equal(p.isFranchisePlayer, true);
+        assert.equal(p.seasonSalary, calculateSeasonSalary(p.ovr));
+      } else {
+        assert.ok(!p.isFranchisePlayer);
+      }
+    }
+  }
+
+  // 2. Season 1 start with franchisePlayerEnabled: true delivers Franchise Pack + mail to humans & Franchise Star to Bots
+  let lobby = createNewLeagueLobby({
+    leagueName: 'Liga Insignia',
+    maxTeams: 10,
+    matchesPerDay: 1,
+    marketSize: 16,
+    franchisePlayerEnabled: false,
+    adminId: 'u_f1',
+    managerName: 'Rubén',
+    clubName: 'Real Insignia',
+    primaryColor: '#15803D',
+    secondaryColor: '#FFFFFF',
+  });
+  // Toggle allowed in Season 1 Preseason Lobby
+  lobby = setLeagueFranchisePlayerEnabled(lobby, true);
+  assert.equal(lobby.franchisePlayerEnabled, true);
+
+  // Add 2 more human friends so we can test 1st/2nd/3rd podium rewards later
+  lobby = requestJoinLeague(lobby, 'u_f2', 'Ana', 'Club Ana', '#1D4ED8', '#FFFFFF');
+  lobby = approvePendingMember(lobby, lobby.clubs.find((c) => c.userId === 'u_f2')!.id);
+  lobby = requestJoinLeague(lobby, 'u_f3', 'Luis', 'Club Luis', '#B91C1C', '#FFFFFF');
+  lobby = approvePendingMember(lobby, lobby.clubs.find((c) => c.userId === 'u_f3')!.id);
+
+  let active = startLeagueSeason(lobby);
+  // Locked once Season 1 is active
+  assert.equal(setLeagueFranchisePlayerEnabled(active, false).franchisePlayerEnabled, true);
+
+  const humanClubs = active.clubs.filter((c) => !c.isBot);
+  const botClubs = active.clubs.filter((c) => c.isBot);
+  assert.equal(humanClubs.length, 3);
+  assert.equal(botClubs.length, 7);
+
+  for (const hc of humanClubs) {
+    assert.equal(hc.pendingPacks?.length, 1, `Human ${hc.clubName} must receive 1 pending Franchise Pack`);
+    assert.equal(hc.pendingPacks![0].type, 'franchise');
+    const frMail = hc.mailbox?.find((m) => m.packId === hc.pendingPacks![0].id);
+    assert.ok(frMail, 'Human club must receive President mail linked to Franchise Pack');
+  }
+  for (const bc of botClubs) {
+    const botSquad = active.players.filter((p) => p.ownerClubId === bc.id);
+    const botStar = botSquad.find((p) => p.isFranchisePlayer);
+    assert.ok(botStar, `Bot ${bc.clubName} must receive a Franchise Star directly at T1 start`);
+    assert.ok(botStar.ovr >= 82 && botStar.ovr <= 86);
+    assert.ok(botStar.age >= 19 && botStar.age <= 22);
+    assert.equal(botStar.seasonSalary, calculateSeasonSalary(botStar.ovr));
+    assert.ok(
+      bc.tactics.starterIds.includes(botStar.id),
+      'Bot Auto-11 must be refreshed to start its 82-86 OVR Franchise Star'
+    );
+  }
+
+  // 3. Atomic anti-reroll pack opening: removes pack, adds player, updates claimedSummary, blocks 2nd open
+  const myClubBefore = humanClubs[0];
+  const franchisePackId = myClubBefore.pendingPacks![0].id;
+  const openRes = openPendingClubPack(active, myClubBefore.id, franchisePackId);
+  assert.ok(openRes.pack && openRes.rewards.length === 1);
+  const pulledStar = openRes.rewards[0].player;
+  assert.equal(pulledStar.isFranchisePlayer, true);
+  assert.ok(pulledStar.ovr >= 82 && pulledStar.ovr <= 86);
+  assert.ok(pulledStar.age >= 19 && pulledStar.age <= 22);
+
+  active = openRes.league;
+  const myClubAfterOpen = active.clubs.find((c) => c.id === myClubBefore.id)!;
+  assert.equal(myClubAfterOpen.pendingPacks?.length, 0, 'Opened pack must be removed from pendingPacks');
+  assert.ok(
+    active.players.some((p) => p.id === pulledStar.id && p.ownerClubId === myClubBefore.id),
+    'Pulled player must be added to club squad'
+  );
+  const claimedMail = myClubAfterOpen.mailbox?.find((m) => m.packId === franchisePackId);
+  assert.equal(claimedMail?.claimedSummary?.playerName, pulledStar.name);
+  assert.equal(claimedMail?.claimedSummary?.ovr, pulledStar.ovr);
+
+  // Second attempt to open the same packId must be a strict no-op (anti-reroll)
+  const secondTry = openPendingClubPack(active, myClubBefore.id, franchisePackId);
+  assert.equal(secondTry.pack, null);
+  assert.equal(secondTry.rewards.length, 0);
+  assert.equal(secondTry.league.players.length, active.players.length);
+
+  // 4. Untradeability protection: blocks listing for sale, CPU sale, and direct offers (human & Bot IA)
+  const afterListTry = togglePlayerForSale(active, myClubBefore.id, pulledStar.id);
+  assert.equal(
+    afterListTry.players.find((p) => p.id === pulledStar.id)?.isForSale,
+    false,
+    'Franchise Star must NEVER be listed for sale'
+  );
+  const fakeCpuState = {
+    ...active,
+    players: active.players.map((p) =>
+      p.id === pulledStar.id ? { ...p, isForSale: true, cpuOfferAmount: 5_000_000 } : p
+    ),
+  };
+  const afterCpuTry = respondCpuOffer(fakeCpuState, myClubBefore.id, pulledStar.id, true);
+  assert.ok(
+    afterCpuTry.players.some((p) => p.id === pulledStar.id),
+    'Franchise Star must NEVER be sold to CPU'
+  );
+
+  const botStarTarget = active.players.find((p) => p.ownerClubId === botClubs[0].id && p.isFranchisePlayer)!;
+  const afterRivalOffer = sendDirectTransferOffer(
+    active,
+    myClubBefore.id,
+    botClubs[0].id,
+    botStarTarget.id,
+    1_000_000
+  );
+  assert.equal(
+    afterRivalOffer.transferOffers.some((o) => o.playerId === botStarTarget.id),
+    false,
+    'Direct offer on rival Bot Franchise Star must be blocked'
+  );
+
+  // 5. End-of-season podium rewards: 1st human gets Legendary, 2nd & 3rd humans get Elite + President mail
+  assert.equal(SEASON_PODIUM_PACK_REWARDS[1], 'legendary');
+  assert.equal(SEASON_PODIUM_PACK_REWARDS[2], 'elite');
+  assert.equal(SEASON_PODIUM_PACK_REWARDS[3], 'elite');
+
+  // Force the 3 human clubs to finish 1st, 2nd, 3rd on final round and settle season
+  const preFinal: typeof active = {
+    ...active,
+    currentRound: active.totalRounds,
+    clubs: active.clubs.map((c) => {
+      if (c.id === humanClubs[0].id) return { ...c, standing: { ...c.standing, points: 90, goalsFor: 60 } };
+      if (c.id === humanClubs[1].id) return { ...c, standing: { ...c.standing, points: 80, goalsFor: 50 } };
+      if (c.id === humanClubs[2].id) return { ...c, standing: { ...c.standing, points: 70, goalsFor: 40 } };
+      return { ...c, standing: { ...c.standing, points: 10 } };
+    }),
+  };
+  const seasonClosed = completeCurrentRound(startCurrentRoundMatches(preFinal));
+  assert.equal(seasonClosed.status, 'offseason');
+  const firstClub = seasonClosed.clubs.find((c) => c.id === humanClubs[0].id)!;
+  const secondClub = seasonClosed.clubs.find((c) => c.id === humanClubs[1].id)!;
+  const thirdClub = seasonClosed.clubs.find((c) => c.id === humanClubs[2].id)!;
+
+  assert.ok(firstClub.pendingPacks?.some((pk) => pk.type === 'legendary' && pk.source === 'season_champion'));
+  assert.ok(secondClub.pendingPacks?.some((pk) => pk.type === 'elite' && pk.source === 'season_podium'));
+  assert.ok(thirdClub.pendingPacks?.some((pk) => pk.type === 'elite' && pk.source === 'season_podium'));
+  assert.ok(firstClub.mailbox?.some((m) => m.packType === 'legendary'));
+  assert.ok(secondClub.mailbox?.some((m) => m.packType === 'elite'));
+
+  // 6. Retrocompatible migration + compact v4 syncCodec round-trip + SSR rendering of new UI components
+  const legacyLeague = {
+    ...seasonClosed,
+    franchisePlayerEnabled: undefined,
+    clubs: seasonClosed.clubs.map((c) => {
+      const copy = { ...c };
+      delete copy.pendingPacks;
+      return copy;
+    }),
+  } as unknown as typeof seasonClosed;
+  const migrated = migrateLeagueState(legacyLeague);
+  assert.equal(migrated.franchisePlayerEnabled, false);
+  assert.ok(migrated.clubs.every((c) => Array.isArray(c.pendingPacks)));
+
+  const packed = packStateSnapshot(seasonClosed);
+  const unpacked = unpackStateSnapshot(packed)!;
+  assert.equal(
+    unpacked.players.find((p) => p.id === pulledStar.id)?.isFranchisePlayer,
+    true,
+    'v4 codec must preserve isFranchisePlayer losslessly'
+  );
+  assert.ok(
+    unpacked.clubs.find((c) => c.id === humanClubs[0].id)?.pendingPacks?.some((pk) => pk.type === 'legendary'),
+    'v4 codec must preserve pendingPacks losslessly'
+  );
+
+  // SSR render of ClosedPackVisual, RevealedPlayerCard, PackOpeningModal & FranchiseStayModal
+  for (const pt of ['basic', 'elite', 'legendary', 'franchise'] as const) {
+    const html = renderToStaticMarkup(React.createElement(ClosedPackVisual, { packType: pt, height: 156 }));
+    assert.ok(html.includes('/packs/pack-') && !html.includes('NaN'));
+    if (pt === 'basic') {
+      assert.ok(!html.includes('BÁSICO'), 'Basic pack must leave printed ★ ribbon clean with no text overlay');
+    } else if (pt === 'elite' || pt === 'franchise') {
+      assert.ok(html.includes('top:62.5%') && html.includes('font-card'), 'Elite/Franchise label must lock to measured gold ribbon');
+    } else if (pt === 'legendary') {
+      assert.ok(html.includes('top:64.29%') && html.includes('font-card'), 'Legendary label must lock to measured cyan ribbon');
+    }
+  }
+  const cardHtml = renderToStaticMarkup(
+    React.createElement(RevealedPlayerCard, { player: pulledStar, club: firstClub, width: 236 })
+  );
+  assert.ok(cardHtml.includes('/packs/card-frame-gold.webp') && cardHtml.includes(pulledStar.name));
+  assert.ok(cardHtml.includes('viewBox="2 2 28 29"'), 'RevealedPlayerCard must use frameless PlayerAvatar');
+  assert.ok(cardHtml.includes('font-card'), 'RevealedPlayerCard must use Chakra Petch for OVR/POS/Name');
+  assert.ok(cardHtml.includes('paint-order:stroke fill'), 'Card typography must use crisp outer paint-order stroke fill');
+  assert.ok(cardHtml.includes('left-1/2 -translate-x-1/2'), 'PlayerAvatar and Flag must be dead-centered');
+  assert.ok(cardHtml.includes('top:81.1%;height:13.5%'), 'Ribbon name container must match measured ribbon box');
+  assert.ok(cardHtml.includes('whitespace-nowrap'), 'Ribbon player name must stay on a single line');
+  assert.ok(
+    cardHtml.includes('mask-image:url(/packs/card-frame-gold.webp)'),
+    'Foil sheen must cover full card + ribbon masked to exact sprite alpha'
+  );
+  assert.ok(!cardHtml.includes('>ORO<') && !cardHtml.includes('>DIAMANTE<'), 'Bottom ribbon must not show tier label text');
+
+  // Verify hybrid MP3 sample map covers all 8 expected pack SFX files
+  assert.equal(Object.keys(PACK_SFX_SAMPLE_URLS).length, 8);
+  assert.equal(PACK_SFX_SAMPLE_URLS.charge, '/sfx/packs/pack-charge.mp3');
+  assert.equal(PACK_SFX_SAMPLE_URLS.diamondUpgrade, '/sfx/packs/diamond-upgrade.mp3');
+  assert.equal(PACK_SFX_SAMPLE_URLS.walkoutHit, '/sfx/packs/walkout-hit.mp3');
+  assert.equal(PACK_SFX_SAMPLE_URLS.revealDiamond, '/sfx/packs/reveal-diamond.mp3');
+
+  // Verify frameless PlayerAvatar omits outer frame rails & backdrop bands while keeping crisp bottom outline
+  const framelessData = buildPlayerAvatarRenderData(pulledStar.avatarSeed, 'diamond', '#15803D', '#FFFFFF', true, true);
+  assert.ok(
+    framelessData.rects.every((r) => r.x >= 2 && r.y >= 2 && r.x + r.w <= 30 && r.y <= 30),
+    'Frameless avatar must have zero outer border/frame rects'
+  );
+  assert.ok(
+    framelessData.rects.some((r) => r.y === 30),
+    'Frameless avatar must include crisp 1px bottom bust outline at y=30'
+  );
+
+  // Verify Diamond & accented long-name cards (e.g. Mateo Aristizábal) & cinematic pacing timings
+  const diamondSample = {
+    ...pulledStar,
+    name: 'Mateo Aristizábal',
+    ovr: 97,
+    tier: 'diamond' as const,
+    position: 'MCO' as const,
+    nationality: 'CO' as const,
+    isFranchisePlayer: false,
+  };
+  const diamondCardHtml = renderToStaticMarkup(
+    React.createElement(RevealedPlayerCard, { player: diamondSample, club: firstClub, width: 236 })
+  );
+  assert.ok(diamondCardHtml.includes('/packs/card-frame-diamond.webp'));
+  assert.ok(diamondCardHtml.includes('Mateo Aristizábal') && !diamondCardHtml.includes('>DIAMANTE<'));
+  assert.ok(diamondCardHtml.includes('mask-image:url(/packs/card-frame-diamond.webp)'));
+  assert.equal(TIER_REVEAL_VISUALS.bronze.chargeMs, 1250);
+  assert.equal(TIER_REVEAL_VISUALS.bronze.splitMs, 1150);
+  assert.equal(TIER_REVEAL_VISUALS.gold.chargeMs, 2000);
+  assert.equal(TIER_REVEAL_VISUALS.gold.splitMs, 1250);
+  assert.equal(TIER_REVEAL_VISUALS.diamond.chargeMs, 2400);
+  assert.equal(TIER_REVEAL_VISUALS.diamond.splitMs, 1450);
+
+  const modalHtml = renderToStaticMarkup(
+    React.createElement(PackOpeningModal, {
+      pack: openRes.pack!,
+      rewards: openRes.rewards,
+      club: firstClub,
+      onComplete: () => {},
+    })
+  );
+  assert.ok(modalHtml.includes('Sobre Insignia'));
+
+  const franchiseModalHtml = renderToStaticMarkup(
+    React.createElement(FranchiseStayModal, {
+      player: pulledStar,
+      club: firstClub,
+      season: 1,
+      round: 1,
+      onClose: () => {},
+    })
+  );
+  assert.ok(franchiseModalHtml.includes('Comunicado de la Presidencia'));
+  assert.ok(franchiseModalHtml.includes(pulledStar.name));
 });

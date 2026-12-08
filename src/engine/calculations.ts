@@ -1899,12 +1899,14 @@ export function migrateLeagueState(league: LeagueState): LeagueState {
     const sanitized = sanitizeClubCrestConfig(c.crest, c.crestShape, c.crestPattern);
     const hasValidMailbox =
       Array.isArray(c.mailbox) && c.mailbox.length <= CLUB_MAILBOX_MAX_MESSAGES;
+    const hasValidPacks = Array.isArray(c.pendingPacks);
     const alreadySynced =
       Boolean(c.crest) &&
       isClubCrestConfigEqual(c.crest!, sanitized) &&
       c.crestShape === sanitized.shape &&
       c.crestPattern === sanitized.pattern &&
-      hasValidMailbox;
+      hasValidMailbox &&
+      hasValidPacks;
     if (alreadySynced) return c;
     clubsChanged = true;
     return {
@@ -1913,12 +1915,14 @@ export function migrateLeagueState(league: LeagueState): LeagueState {
       crestShape: sanitized.shape,
       crestPattern: sanitized.pattern,
       mailbox: Array.isArray(c.mailbox) ? c.mailbox.slice(0, CLUB_MAILBOX_MAX_MESSAGES) : [],
+      pendingPacks: Array.isArray(c.pendingPacks) ? c.pendingPacks : [],
     };
   });
 
   const hasHistory = Array.isArray(league.transferHistory);
   const hasOffers = Array.isArray(league.transferOffers);
   const hasInitialBudget = typeof league.initialBudget === 'number' && league.initialBudget > 0;
+  const hasFranchiseFlag = typeof league.franchisePlayerEnabled === 'boolean';
   const hasStateVersion =
     typeof league.stateVersion === 'number' &&
     Number.isFinite(league.stateVersion) &&
@@ -1980,6 +1984,7 @@ export function migrateLeagueState(league: LeagueState): LeagueState {
     hasHistory &&
     hasOffers &&
     hasInitialBudget &&
+    hasFranchiseFlag &&
     hasStateVersion &&
     hasGameMode &&
     hasReadyIds
@@ -1992,6 +1997,7 @@ export function migrateLeagueState(league: LeagueState): LeagueState {
     gameMode: league.gameMode === 'arcade' ? 'arcade' : 'classic',
     arcadeReadyClubIds: hasReadyIds ? league.arcadeReadyClubIds : [],
     initialBudget: hasInitialBudget ? league.initialBudget : DEFAULT_INITIAL_BUDGET,
+    franchisePlayerEnabled: hasFranchiseFlag ? league.franchisePlayerEnabled : false,
     stateVersion: hasStateVersion ? Math.floor(league.stateVersion) : 1,
     clubs: clubsChanged ? migratedClubs : league.clubs,
     players: changed ? migratedPlayers : league.players,

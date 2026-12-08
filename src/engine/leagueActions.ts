@@ -12,6 +12,9 @@ import type {
   MarketBid,
   Mentality,
   MinigameType,
+  PackRewardItem,
+  PackType,
+  PendingPack,
   Player,
   Position,
   SponsorContract,
@@ -58,6 +61,8 @@ import {
   generateDailyMarketPlayers,
   generateInitialSquad,
   generateInviteCode,
+  generatePackRewardPlayer,
+  generatePackRewards,
   generateRoundRobinSchedule,
   generateYouthAcademyPlayer,
   getTodayIso,
@@ -69,7 +74,14 @@ import {
   YOUTH_ACADEMY_CONFIG,
 } from '../config/careerBalance';
 import {
+  PACK_DEFINITIONS,
+  PACK_FEED_MIN_GOLD_OVR,
+  SEASON_PODIUM_PACK_REWARDS,
+} from '../config/packBalance';
+import {
+  buildFranchisePackMail,
   buildRetirementNoticeMail,
+  buildSeasonPodiumPackMail,
   buildYouthPromotionMail,
 } from '../config/clubMailTemplates';
 import {
@@ -427,6 +439,7 @@ export function createNewLeagueLobby(params: {
   matchHours?: string[];
   marketSize: number;
   initialBudget?: number;
+  franchisePlayerEnabled?: boolean;
   adminId: string;
   managerName: string;
   clubName: string;
@@ -444,6 +457,7 @@ export function createNewLeagueLobby(params: {
     params.initialBudget && params.initialBudget > 0
       ? Math.round(params.initialBudget)
       : DEFAULT_INITIAL_BUDGET;
+  const franchisePlayerEnabled = params.franchisePlayerEnabled ?? true;
   const leagueId = `lg_${Date.now().toString(36)}_${Math.floor(Math.random() * 9999)}`;
   const inviteCode = generateInviteCode(leagueId);
   const clubId = `club_${params.adminId}_${Date.now().toString(36)}`;
@@ -477,6 +491,8 @@ export function createNewLeagueLobby(params: {
       benchIds: lineup.benchIds,
     },
     standing: { played: 0, wins: 0, draws: 0, losses: 0, goalsFor: 0, goalsAgainst: 0, points: 0 },
+    mailbox: [],
+    pendingPacks: [],
   };
 
   return {
@@ -497,6 +513,7 @@ export function createNewLeagueLobby(params: {
           : ['20:00'],
     marketSize,
     initialBudget,
+    franchisePlayerEnabled,
     stateVersion: 1,
     currentSeason: 1,
     totalRounds: 0,
@@ -1002,6 +1019,81 @@ export function startLeagueSeason(league: LeagueState): LeagueState {
   finalClubs = ensuredYouth.clubs;
   finalPlayers = ensuredYouth.players;
 
+  // Franchise Star ("Jugador Insignia") kickoff on Season 1 when enabled
+  const franchiseFeedNotes: FeedEvent[] = [];
+  if (league.currentSeason === 1 && league.franchisePlayerEnabled) {
+    const now = Date.now();
+    const addedBotFranchise: Player[] = [];
+    finalClubs = finalClubs.map((club, idx) => {
+      const clubSquad = finalPlayers.filter((p) => p.ownerClubId === club.id);
+      const alreadyHasFranchise = clubSquad.some((p) => p.isFranchisePlayer);
+      if (alreadyHasFranchise) return club;
+
+      if (club.isBot) {
+        const star = generatePackRewardPlayer(
+          club.id,
+          'franchise',
+          `${league.id}_s1_bot_${idx + 1}`,
+          usedNames
+        );
+        addedBotFranchise.push(star);
+        const refreshed = buildAutoLineup([...clubSquad, star], club.tactics.formation);
+        return {
+          ...club,
+          tactics: {
+            ...club.tactics,
+            starterIds: refreshed.starterIds,
+            benchIds: refreshed.benchIds,
+          },
+        };
+      }
+
+      const existingPacks = club.pendingPacks ?? [];
+      if (existingPacks.some((pk) => pk.source === 'franchise_start')) return club;
+
+      const packId = `pk_fr_${club.id}_s1`;
+      const pendingPack: PendingPack = {
+        id: packId,
+        type: 'franchise',
+        source: 'franchise_start',
+        season: 1,
+        label: 'Inicio de proyecto · Jugador Insignia',
+        createdAt: now + idx,
+      };
+      const draft = buildFranchisePackMail(club, 1);
+      const mail: ClubMailMessage = {
+        id: `mail_fr_${club.id}_s1`,
+        category: 'system',
+        season: 1,
+        round: 1,
+        senderName: 'Presidente del Club',
+        senderRole: `Presidencia · ${club.clubName}`,
+        subject: draft.subject,
+        body: draft.body,
+        createdAt: now + idx,
+        packId,
+        packType: 'franchise',
+      };
+      return appendClubMail(
+        {
+          ...club,
+          pendingPacks: [pendingPack, ...existingPacks],
+        },
+        [mail]
+      );
+    });
+    if (addedBotFranchise.length > 0) {
+      finalPlayers = [...finalPlayers, ...addedBotFranchise];
+    }
+    franchiseFeedNotes.push(
+      makeFeed(
+        'league',
+        '★ Opción Jugador Insignia activa: cada club recibe 1 Sobre Insignia con una joven estrella intransferible. ¡Ábrelo en el Buzón o en Mercado → Sobres!',
+        '_franchise'
+      )
+    );
+  }
+
   const firstMatchMs = Date.now() + 30 * 60 * 1000;
   const matches = generateRoundRobinSchedule(
     finalClubs.map((c) => c.id),
@@ -1027,12 +1119,116 @@ export function startLeagueSeason(league: LeagueState): LeagueState {
     marketBids: [],
     transferOffers: [],
     feed: [
+      ...franchiseFeedNotes,
       makeFeed(
         'league',
         `¡Temporada ${league.currentSeason} en marcha! ${finalClubs.length} clubes (${botsNeeded} Bots IA añadidos) · ${totalRounds} jornadas.`
       ),
       ...league.feed,
     ].slice(0, 40),
+  };
+}
+
+/**
+ * Toggles the "Jugador Insignia" league rule — strictly editable ONLY in Season 1 Preseason Lobby.
+ */
+export function setLeagueFranchisePlayerEnabled(
+  league: LeagueState,
+  enabled: boolean
+): LeagueState {
+  if (league.status !== 'lobby' || league.currentSeason !== 1) return league;
+  if (Boolean(league.franchisePlayerEnabled) === enabled) return league;
+  return {
+    ...league,
+    franchisePlayerEnabled: enabled,
+  };
+}
+
+/**
+ * Atomically opens a pending pack for `clubId`:
+ * - Anti-reroll: validates `packId` still exists in `club.pendingPacks`, removes it immediately,
+ *   deterministically generates the reward player(s), appends to squad & bench, marks any linked
+ *   mailbox letter as claimed (`claimedSummary`), and posts a League Feed highlight for Gold >= 80,
+ *   Diamond, or Franchise pulls.
+ */
+export function openPendingClubPack(
+  league: LeagueState,
+  clubId: string,
+  packId: string
+): { league: LeagueState; pack: PendingPack | null; rewards: PackRewardItem[] } {
+  const club = league.clubs.find((c) => c.id === clubId);
+  if (!club) return { league, pack: null, rewards: [] };
+  const pendingPacks = club.pendingPacks ?? [];
+  const targetPack = pendingPacks.find((pk) => pk.id === packId);
+  if (!targetPack) return { league, pack: null, rewards: [] };
+
+  const usedNames = collectUsedPlayerNames(league.players);
+  const rewards = generatePackRewards(
+    club.id,
+    targetPack.type,
+    `${league.id}_${club.id}_${targetPack.id}`,
+    usedNames
+  );
+  const addedPlayers = rewards.map((r) => r.player);
+  const leadPlayer = addedPlayers[0];
+  if (!leadPlayer) return { league, pack: null, rewards: [] };
+
+  const updatedClubs = league.clubs.map((c) => {
+    if (c.id !== club.id) return c;
+    const remainingPacks = (c.pendingPacks ?? []).filter((pk) => pk.id !== packId);
+    const updatedMailbox = (c.mailbox ?? []).map((mail) =>
+      mail.packId === packId
+        ? {
+            ...mail,
+            claimedSummary: {
+              playerName: leadPlayer.name,
+              ovr: leadPlayer.ovr,
+              position: leadPlayer.position,
+              tier: leadPlayer.tier,
+            },
+          }
+        : mail
+    );
+    return {
+      ...c,
+      pendingPacks: remainingPacks,
+      mailbox: updatedMailbox,
+      tactics: {
+        ...c.tactics,
+        benchIds: [...c.tactics.benchIds, ...addedPlayers.map((p) => p.id)],
+      },
+    };
+  });
+
+  const shouldAnnounce =
+    leadPlayer.tier === 'diamond' ||
+    Boolean(leadPlayer.isFranchisePlayer) ||
+    (leadPlayer.tier === 'gold' && leadPlayer.ovr >= PACK_FEED_MIN_GOLD_OVR);
+
+  const packName = PACK_DEFINITIONS[targetPack.type].name;
+  const feedAddon: FeedEvent[] = shouldAnnounce
+    ? [
+        makeFeed(
+          'transfer',
+          leadPlayer.isFranchisePlayer
+            ? `★ ${club.clubName} presentó a su Jugador Insignia: ${leadPlayer.name} (${leadPlayer.position} · ${leadPlayer.ovr} OVR · ${leadPlayer.age} años).`
+            : leadPlayer.tier === 'diamond'
+              ? `💎 ¡BOMBAZO DE SOBRE! ${club.clubName} sacó a ${leadPlayer.name} (${leadPlayer.position} · ${leadPlayer.ovr} OVR Diamante) en un ${packName}.`
+              : `✨ ${club.clubName} fichó desde ${packName} a ${leadPlayer.name} (${leadPlayer.position} · ${leadPlayer.ovr} OVR Oro).`,
+          `_pack_${packId}`
+        ),
+      ]
+    : [];
+
+  return {
+    league: {
+      ...league,
+      clubs: updatedClubs,
+      players: [...league.players, ...addedPlayers],
+      feed: [...feedAddon, ...league.feed].slice(0, 45),
+    },
+    pack: targetPack,
+    rewards,
   };
 }
 
@@ -1797,8 +1993,8 @@ export function togglePlayerForSale(
   const clubPlayers = league.players.filter((p) => p.ownerClubId === clubId);
   const target = clubPlayers.find((p) => p.id === playerId);
   if (!target) return league;
-  // Players in their final season refuse to be listed for sale (handled by ephemeral UI modal only)
-  if (target.retiringAfterSeason) return league;
+  // Players in their final season or Franchise Stars cannot be listed for sale (handled by ephemeral UI modals)
+  if (target.retiringAfterSeason || target.isFranchisePlayer) return league;
 
   const nextForSale = !target.isForSale;
 
@@ -1831,8 +2027,8 @@ export function respondCpuOffer(
     };
   }
 
-  // Must maintain minimum 11 players in squad
-  if (clubPlayers.length <= 11) return league;
+  // Must maintain minimum 11 players in squad; Franchise / retiring players can never be sold to CPU
+  if (clubPlayers.length <= 11 || player.isFranchisePlayer || player.retiringAfterSeason) return league;
 
   const salePrice = player.cpuOfferAmount;
   const remainingPlayers = clubPlayers.filter((p) => p.id !== playerId);
@@ -1897,8 +2093,8 @@ export function sendDirectTransferOffer(
   const toClub = league.clubs.find((c) => c.id === toClubId);
   const player = league.players.find((p) => p.id === playerId && p.ownerClubId === toClubId);
   if (!fromClub || !toClub || !player) return league;
-  // Players retiring at the end of this season cannot receive direct transfer offers
-  if (player.retiringAfterSeason) return league;
+  // Players retiring at season end or Franchise Stars cannot receive direct transfer offers
+  if (player.retiringAfterSeason || player.isFranchisePlayer) return league;
 
   const cleanAmount = Math.round(amount);
   const availableBudget = getClubAvailableBidBudget(
@@ -1988,7 +2184,15 @@ export function respondDirectTransferOffer(
   const toClub = league.clubs.find((c) => c.id === offer.toClubId);
   const player = league.players.find((p) => p.id === offer.playerId && p.ownerClubId === offer.toClubId);
   const sellerSquad = league.players.filter((p) => p.ownerClubId === offer.toClubId);
-  if (!fromClub || !toClub || !player || fromClub.budget < offer.amount || sellerSquad.length <= 11) {
+  if (
+    !fromClub ||
+    !toClub ||
+    !player ||
+    player.isFranchisePlayer ||
+    player.retiringAfterSeason ||
+    fromClub.budget < offer.amount ||
+    sellerSquad.length <= 11
+  ) {
     return {
       ...league,
       transferOffers: league.transferOffers.map((o) =>
@@ -2424,6 +2628,55 @@ export function completeCurrentRound(league: LeagueState): LeagueState {
     );
     clubs = rollover.clubs;
     players = rollover.players;
+
+    // Award end-of-season podium packs (1st Legendary, 2nd & 3rd Elite) to human clubs + President mail
+    const rankByClubId = new Map<string, number>();
+    standings.forEach((c, idx) => rankByClubId.set(c.id, idx + 1));
+    const podiumNow = Date.now();
+    clubs = clubs.map((club) => {
+      if (club.isBot) return club;
+      const finalRank = rankByClubId.get(club.id);
+      if (finalRank !== 1 && finalRank !== 2 && finalRank !== 3) return club;
+      const rewardPackType: PackType | undefined = SEASON_PODIUM_PACK_REWARDS[finalRank];
+      if (!rewardPackType) return club;
+
+      const packId = `pk_s${league.currentSeason}_r${finalRank}_${club.id}`;
+      const existingPacks = club.pendingPacks ?? [];
+      if (existingPacks.some((pk) => pk.id === packId)) return club;
+
+      const pendingPack: PendingPack = {
+        id: packId,
+        type: rewardPackType,
+        source: finalRank === 1 ? 'season_champion' : 'season_podium',
+        season: league.currentSeason,
+        label:
+          finalRank === 1
+            ? `Campeón Temporada ${league.currentSeason}`
+            : `${finalRank}º puesto Temporada ${league.currentSeason}`,
+        createdAt: podiumNow + finalRank,
+      };
+      const draft = buildSeasonPodiumPackMail(club, league.currentSeason, finalRank);
+      const mail: ClubMailMessage = {
+        id: `mail_pod_s${league.currentSeason}_r${finalRank}_${club.id}`,
+        category: 'system',
+        season: nextSeasonNumber,
+        round: 0,
+        senderName: 'Presidente del Club',
+        senderRole: `Presidencia · ${club.clubName}`,
+        subject: draft.subject,
+        body: draft.body,
+        createdAt: podiumNow + 10 + finalRank,
+        packId,
+        packType: rewardPackType,
+      };
+      return appendClubMail(
+        {
+          ...club,
+          pendingPacks: [pendingPack, ...existingPacks],
+        },
+        [mail]
+      );
+    });
 
     const retirementFeed: FeedEvent[] =
       rollover.humanRetirementsSummary.length > 0

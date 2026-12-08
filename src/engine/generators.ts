@@ -32,6 +32,8 @@ import {
   pickWeightedCountryCode,
 } from './nationalities';
 import { YOUTH_ACADEMY_CONFIG } from '../config/careerBalance';
+import { PACK_DEFINITIONS, rollPackTarget } from '../config/packBalance';
+import type { PackRewardItem, PackType } from '../types/game';
 
 export function createSeededRng(seedStr: string): () => number {
   let h = 2166136261 >>> 0;
@@ -565,6 +567,90 @@ export function generateYouthAcademyPlayer(
     yellowCardsSeason: 0,
     suspensionRoundsRemaining: 0,
   };
+}
+
+/**
+ * Generates a single player reward from a Pack (`basic`, `elite`, `legendary`, or `franchise`),
+ * strictly honoring the tier OVR bounds and age range defined in `packBalance.ts`.
+ */
+export function generatePackRewardPlayer(
+  clubId: string,
+  packType: PackType,
+  seed: string,
+  usedNames?: Set<string>
+): Player {
+  const rng = createSeededRng(`pack_${packType}_${clubId}_${seed}`);
+  const rolled = rollPackTarget(packType, rng);
+  const def = PACK_DEFINITIONS[packType];
+  const dropRule = def.drops.find((d) => d.tier === rolled.tier) ?? def.drops[0];
+  const position = ALL_POSITIONS[Math.floor(rng() * ALL_POSITIONS.length)];
+  const base = generatePlayerForTargetOvr(
+    `pkp_${clubId}_${seed}`,
+    clubId,
+    position,
+    rolled.targetOvr,
+    rng,
+    usedNames
+  );
+
+  // Nudge stats gently if natural weighted OVR landed slightly outside the drop band
+  const stats: PlayerStats = { ...base.stats };
+  let ovr = calculatePlayerOvr(position, stats);
+  const adjustOrder: (keyof PlayerStats)[] =
+    position === 'POR'
+      ? ['gk', 'def', 'pas', 'dri', 'atk']
+      : position === 'DFC' || position === 'LI' || position === 'LD'
+        ? ['def', 'pas', 'dri', 'atk']
+        : position === 'MCD' || position === 'MC' || position === 'MCO' || position === 'MI' || position === 'MD'
+          ? ['pas', 'dri', 'def', 'atk']
+          : ['atk', 'dri', 'pas', 'def'];
+
+  for (let guard = 0; guard < 40 && (ovr < dropRule.minOvr || ovr > dropRule.maxOvr); guard++) {
+    const dir = ovr < dropRule.minOvr ? 1 : -1;
+    const key = adjustOrder[guard % adjustOrder.length];
+    stats[key] = clampStat(stats[key] + dir);
+    ovr = calculatePlayerOvr(position, stats);
+  }
+
+  const age = randInt(rng, rolled.minAge, rolled.maxAge);
+  const marketValue = calculateMarketValue(ovr);
+  const seasonSalary = calculateSeasonSalary(ovr);
+
+  return {
+    id: `pkp_${clubId}_${seed}`,
+    ownerClubId: clubId,
+    name: base.name,
+    nationality: base.nationality,
+    age,
+    position,
+    avatarSeed: base.avatarSeed,
+    stats,
+    ovr,
+    tier: calculatePlayerTier(ovr),
+    marketValue,
+    seasonSalary,
+    stamina: 100,
+    isForSale: false,
+    cpuOfferAmount: null,
+    healthStatus: 'healthy',
+    injuryRoundsRemaining: 0,
+    yellowCardsSeason: 0,
+    suspensionRoundsRemaining: 0,
+    ...(rolled.isFranchise ? { isFranchisePlayer: true } : {}),
+  };
+}
+
+/**
+ * Extensible pack reward generator returning `PackRewardItem[]` (currently 1 player per pack).
+ */
+export function generatePackRewards(
+  clubId: string,
+  packType: PackType,
+  seed: string,
+  usedNames?: Set<string>
+): PackRewardItem[] {
+  const player = generatePackRewardPlayer(clubId, packType, seed, usedNames);
+  return [{ kind: 'player', player }];
 }
 
 function solveMinAssignment(cost: number[][], rows: number, cols: number): number[] {

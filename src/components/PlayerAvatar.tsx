@@ -13,6 +13,8 @@ interface PlayerAvatarProps {
   size?: number;
   className?: string;
   darkFrame?: boolean;
+  /** Renders only the player bust + 1px pixel outline on a transparent canvas (no square box/border/sparkles). */
+  frameless?: boolean;
 }
 
 function hashSeed(str: string): number {
@@ -532,7 +534,8 @@ export function buildPlayerAvatarRenderData(
   tier: PlayerTier,
   primaryColor = '#15803D',
   secondaryColor = '#F8FAFC',
-  isDark = false
+  isDark = false,
+  frameless = false
 ): { rects: RleRect[]; grid: (string | null)[][] } {
   const safeSeed = seed || 'default';
   const h = hashSeed(safeSeed);
@@ -647,6 +650,54 @@ export function buildPlayerAvatarRenderData(
         }
       }
     }
+  }
+
+  // Frameless mode: return ONLY the character bust + 1px auto-outline (including a crisp bottom edge at y=30)
+  if (frameless) {
+    const bustBuf = createBuffer();
+    const bustRects: RleRect[] = [];
+    for (let y = INNER_MIN; y <= INNER_MAX; y++) {
+      let x = INNER_MIN;
+      while (x <= INNER_MAX) {
+        const fill = outlinedBuf[y][x];
+        if (!fill) {
+          x++;
+          continue;
+        }
+        bustBuf[y][x] = fill;
+        let w = 1;
+        while (x + w <= INNER_MAX && outlinedBuf[y][x + w] === fill) {
+          bustBuf[y][x + w] = fill;
+          w++;
+        }
+        bustRects.push({ x, y, w, h: 1, fill });
+        x += w;
+      }
+    }
+    // Crisp 1px dark outline right beneath the bottom row of the jersey (y=30)
+    const bottomY = INNER_MAX + 1;
+    let bx = INNER_MIN;
+    while (bx <= INNER_MAX) {
+      const above = charBuf[INNER_MAX][bx];
+      if (!above) {
+        bx++;
+        continue;
+      }
+      const fill = makeOutlineColor(above);
+      bustBuf[bottomY][bx] = fill;
+      let w = 1;
+      while (
+        bx + w <= INNER_MAX &&
+        charBuf[INNER_MAX][bx + w] &&
+        makeOutlineColor(charBuf[INNER_MAX][bx + w]!) === fill
+      ) {
+        bustBuf[bottomY][bx + w] = fill;
+        w++;
+      }
+      bustRects.push({ x: bx, y: bottomY, w, h: 1, fill });
+      bx += w;
+    }
+    return { rects: bustRects, grid: bustBuf };
   }
 
   // 3. Final composite buffer: 32-bit beveled rounded tier frame + soft interior backdrop + character
@@ -795,20 +846,29 @@ export const PlayerAvatar: React.FC<PlayerAvatarProps> = ({
   size = 48,
   className = '',
   darkFrame,
+  frameless = false,
 }) => {
   const { isDark } = useTheme();
   const useDarkBackdrop = darkFrame ?? isDark;
 
   const rects = useMemo(
-    () => buildPlayerAvatarRenderData(seed, tier, primaryColor, secondaryColor, useDarkBackdrop).rects,
-    [seed, tier, primaryColor, secondaryColor, useDarkBackdrop]
+    () =>
+      buildPlayerAvatarRenderData(
+        seed,
+        tier,
+        primaryColor,
+        secondaryColor,
+        useDarkBackdrop,
+        frameless
+      ).rects,
+    [seed, tier, primaryColor, secondaryColor, useDarkBackdrop, frameless]
   );
 
   return (
     <svg
       width={size}
       height={size}
-      viewBox="0 0 32 32"
+      viewBox={frameless ? '2 2 28 29' : '0 0 32 32'}
       className={`pixel-crisp shrink-0 ${className}`}
       shapeRendering="crispEdges"
       aria-hidden="true"

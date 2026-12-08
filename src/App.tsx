@@ -26,6 +26,9 @@ import type {
   MatchRecord,
   Mentality,
   MinigameType,
+  PackRewardItem,
+  PackType,
+  PendingPack,
   Player,
   TabId,
   TicketPriceLevel,
@@ -39,7 +42,7 @@ import {
   getTrainingRoundKey,
   sortStandings,
 } from './engine/calculations';
-import { createDemoLeagueState } from './engine/generators';
+import { createDemoLeagueState, generatePackRewardPlayer } from './engine/generators';
 import {
   advanceArcadePhase,
   approvePendingMember,
@@ -51,6 +54,7 @@ import {
   getArcadeRoundPhase,
   isArcadeLeague,
   leaveLeague,
+  openPendingClubPack,
   placeBlindMarketBid,
   recordMinigameAttempt,
   rejectOrRemoveMember,
@@ -60,6 +64,7 @@ import {
   respondDirectTransferOffer,
   sendDirectTransferOffer,
   setClubTicketPrice,
+  setLeagueFranchisePlayerEnabled,
   setLeagueGameMode,
   signClubSponsor,
   startCurrentRoundMatches,
@@ -110,6 +115,9 @@ import {
   saveReadMailIds,
 } from './components/ClubMailboxModal';
 import { RetirementStayModal } from './components/RetirementStayModal';
+import { FranchiseStayModal } from './components/FranchiseStayModal';
+import { PackOpeningModal } from './components/packs/PackOpeningModal';
+import { warmupPackAudio } from './utils/packAudio';
 import { sfx } from './components/AudioFx';
 
 const TABS: { id: TabId; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
@@ -160,6 +168,11 @@ export default function App() {
   const [showMailboxModal, setShowMailboxModal] = useState(false);
   const [readMailIds, setReadMailIds] = useState<Set<string>>(() => new Set());
   const [retirementStayPlayer, setRetirementStayPlayer] = useState<Player | null>(null);
+  const [franchiseStayPlayer, setFranchiseStayPlayer] = useState<Player | null>(null);
+  const [activePackOpening, setActivePackOpening] = useState<{
+    pack: PendingPack;
+    rewards: PackRewardItem[];
+  } | null>(null);
   const [activeMinigame, setActiveMinigame] = useState<MinigameType | null>(null);
   const [activeMatchId, setActiveMatchId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(Date.now());
@@ -553,6 +566,7 @@ export default function App() {
     matchHours: string[];
     marketSize: number;
     initialBudget: number;
+    franchisePlayerEnabled: boolean;
     clubName: string;
     shortName: string;
     primaryColor: string;
@@ -591,6 +605,139 @@ export default function App() {
       setBusyAction(null);
     }
   };
+
+  const handleChangeFranchisePlayerEnabled = useCallback(
+    (enabled: boolean) => {
+      const lg = activeLeagueRef.current;
+      if (!lg || lg.status !== 'lobby' || lg.currentSeason !== 1) return;
+      void mutateActiveLeague((cur) => setLeagueFranchisePlayerEnabled(cur, enabled), {
+        conflictMode: 'strict_conflict',
+        requireAdmin: true,
+        actionKey: 'toggle_franchise_option',
+        actionName: 'toggle_franchise_option',
+      });
+    },
+    [mutateActiveLeague]
+  );
+
+  const handleOpenPendingPack = useCallback(
+    (packId: string) => {
+      const lg = activeLeagueRef.current;
+      const uid = user?.uid;
+      if (!lg || !uid) return;
+      const myClubObj = lg.clubs.find((c) => c.userId === uid && !c.isBot);
+      if (!myClubObj) return;
+      warmupPackAudio();
+
+      void (async () => {
+        let openedResult: { pack: PendingPack; rewards: PackRewardItem[] } | null = null;
+        const ok = await mutateActiveLeague(
+          (cur) => {
+            const res = openPendingClubPack(cur, myClubObj.id, packId);
+            if (res.pack && res.rewards.length > 0) {
+              openedResult = { pack: res.pack, rewards: res.rewards };
+            } else {
+              openedResult = null;
+            }
+            return res.league;
+          },
+          {
+            conflictMode: 'merge_retry',
+            allowMemberInPreseason: true,
+            actionKey: 'open_pack',
+            actionName: 'open_pack',
+          }
+        );
+        if (ok && openedResult) {
+          setShowMailboxModal(false);
+          setActivePackOpening(openedResult);
+        }
+      })();
+    },
+    [mutateActiveLeague, user?.uid]
+  );
+
+  // TODO: Quitar handler temporal de pruebas de sobres en Modo Demo cuando termine la QA
+  const handleDemoOpenPack = useCallback(
+    (packType: PackType, forceDiamond = false) => {
+      if (!user?.isDemo) return;
+      const lg = activeLeagueRef.current;
+      const uid = user.uid;
+      if (!lg || !uid) return;
+      const myClubObj = lg.clubs.find((c) => c.userId === uid && !c.isBot);
+      if (!myClubObj) return;
+      warmupPackAudio();
+
+      const stamp = Date.now();
+      let packId = `demo_pk_${packType}_${stamp}_${Math.floor(Math.random() * 9999)}`;
+      if (forceDiamond) {
+        for (let attempt = 0; attempt < 80; attempt++) {
+          const candidateId = `demo_pk_dia_${stamp}_${attempt}`;
+          const preview = generatePackRewardPlayer(
+            myClubObj.id,
+            packType,
+            `${lg.id}_${myClubObj.id}_${candidateId}`
+          );
+          if (preview.tier === 'diamond') {
+            packId = candidateId;
+            break;
+          }
+        }
+      }
+
+      const demoPack: PendingPack = {
+        id: packId,
+        type: packType,
+        source:
+          packType === 'franchise'
+            ? 'franchise_start'
+            : packType === 'legendary'
+            ? 'season_champion'
+            : 'season_podium',
+        season: lg.currentSeason,
+        label: forceDiamond
+          ? 'Prueba Demo · Walkout Diamante'
+          : packType === 'franchise'
+          ? 'Prueba Demo · Jugador Insignia'
+          : 'Prueba Demo · Apertura de Sobre',
+        createdAt: stamp,
+      };
+
+      void (async () => {
+        let openedResult: { pack: PendingPack; rewards: PackRewardItem[] } | null = null;
+        const ok = await mutateActiveLeague(
+          (cur) => {
+            const withDemoPack: LeagueState = {
+              ...cur,
+              clubs: cur.clubs.map((c) =>
+                c.id === myClubObj.id
+                  ? { ...c, pendingPacks: [demoPack, ...(c.pendingPacks ?? [])] }
+                  : c
+              ),
+            };
+            const res = openPendingClubPack(withDemoPack, myClubObj.id, demoPack.id);
+            if (res.pack && res.rewards.length > 0) {
+              openedResult = { pack: res.pack, rewards: res.rewards };
+            } else {
+              openedResult = null;
+            }
+            return res.league;
+          },
+          {
+            conflictMode: 'merge_retry',
+            allowMemberInPreseason: true,
+            actionKey: 'open_pack',
+            actionName: 'demo_open_pack',
+          }
+        );
+        if (ok && openedResult) {
+          setShowMailboxModal(false);
+          setActivePackOpening(openedResult);
+        }
+      })();
+    },
+    [mutateActiveLeague, user?.isDemo, user?.uid]
+  );
 
   const handleResetDemoLeague = () => {
     if (!user || !user.isDemo) return;
@@ -1635,6 +1782,10 @@ export default function App() {
               const target = activeLeague.players.find(
                 (p) => p.id === playerId && p.ownerClubId === myClub.id
               );
+              if (target?.isFranchisePlayer) {
+                setFranchiseStayPlayer(target);
+                return;
+              }
               if (target?.retiringAfterSeason) {
                 setRetirementStayPlayer(target);
                 return;
@@ -1687,6 +1838,10 @@ export default function App() {
               const target = activeLeague.players.find(
                 (p) => p.id === playerId && p.ownerClubId === myClub.id
               );
+              if (target?.isFranchisePlayer) {
+                setFranchiseStayPlayer(target);
+                return;
+              }
               if (target?.retiringAfterSeason) {
                 setRetirementStayPlayer(target);
                 return;
@@ -1720,6 +1875,8 @@ export default function App() {
                 actionName: 'respond_direct_offer',
               })
             }
+            onOpenPack={handleOpenPendingPack}
+            onDemoOpenPack={user.isDemo ? handleDemoOpenPack : undefined}
             onInspectClub={handleInspectClub}
           />
         )}
@@ -1794,6 +1951,7 @@ export default function App() {
           }}
           onCreateLeague={(params) => void handleCreateLeague(params)}
           onChangeGameMode={handleChangeGameMode}
+          onChangeFranchisePlayerEnabled={handleChangeFranchisePlayerEnabled}
           onJoinByCode={handleJoinByCode}
           onUpdateClubIdentity={handleUpdateClubIdentity}
           onTransferAdmin={handleTransferAdmin}
@@ -1912,7 +2070,9 @@ export default function App() {
           club={myClub}
           clubPlayers={activeLeague.players.filter((p) => p.ownerClubId === myClub.id)}
           readIds={readMailIds}
+          busyAction={busyAction}
           onMarkRead={handleMarkMailRead}
+          onOpenPack={handleOpenPendingPack}
           onClose={() => setShowMailboxModal(false)}
         />
       )}
@@ -1925,6 +2085,27 @@ export default function App() {
           season={activeLeague.currentSeason}
           round={activeLeague.currentRound}
           onClose={() => setRetirementStayPlayer(null)}
+        />
+      )}
+
+      {/* Ephemeral Franchise Player Presidential Veto Modal (NEVER persists to Firestore or Mailbox) */}
+      {franchiseStayPlayer && (
+        <FranchiseStayModal
+          player={franchiseStayPlayer}
+          club={myClub}
+          season={activeLeague.currentSeason}
+          round={activeLeague.currentRound}
+          onClose={() => setFranchiseStayPlayer(null)}
+        />
+      )}
+
+      {/* Theatrical 60 FPS Pack Opening Modal (0 Firestore writes on close — reward already committed atomically) */}
+      {activePackOpening && (
+        <PackOpeningModal
+          pack={activePackOpening.pack}
+          rewards={activePackOpening.rewards}
+          club={myClub}
+          onComplete={() => setActivePackOpening(null)}
         />
       )}
     </div>

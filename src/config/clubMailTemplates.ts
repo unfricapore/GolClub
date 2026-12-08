@@ -136,3 +136,106 @@ export function buildRetirementStayMessage(player: Player, club: Club): MailDraf
   const fn = pickTemplate(templates, `stay_${club.id}_${player.id}`);
   return fn(player, club);
 }
+
+/**
+ * 5 varied letters from the Club President delivering the Franchise Star pack at Season 1 start.
+ */
+export function buildFranchisePackMail(club: Club, season: number): MailDraft {
+  const templates: ((c: Club) => MailDraft)[] = [
+    (c) => ({
+      subject: `¡Bienvenido a ${c.clubName}! Tu Sobre Insignia te espera`,
+      body: `Hola ${c.managerName},\n\nLa directiva y toda la afición estamos ilusionados con este nuevo proyecto en la Temporada ${season}. Como piedra angular del equipo, hemos cerrado el fichaje de una joven estrella Oro (82–86 OVR) que será el Jugador Insignia de ${c.clubName}.\n\nAbre el Sobre Insignia aquí debajo para conocer a tu nueva figura y construir el once a su alrededor.\n\nPresidencia · ${c.clubName}`,
+    }),
+    (c) => ({
+      subject: `Fichaje estrella de la directiva: Sobre Insignia desbloqueado`,
+      body: `Estimado Míster ${c.managerName},\n\nArranca la Temporada ${season} y queremos que ${c.clubName} compita con ambición desde la Jornada 1. La junta ha preparado un Sobre Insignia exclusivo con un talento joven de élite (19–22 años, 82–86 OVR) que será intransferible y referente del vestuario.\n\nPulsa el botón para descubrir quién liderará tu proyecto sobre el césped.\n\nPresidente del Club`,
+    }),
+    (c) => ({
+      subject: `Proyecto Temporada ${season}: descubre a tu Jugador Insignia`,
+      body: `Buenas, ${c.managerName},\n\nEn el despacho tenemos todo listo para el debut de ${c.clubName}. Para ilusionar a la grada desde el primer partido, el club te entrega un Sobre Insignia con una joya Oro garantizada de 82 a 86 de media.\n\nCuídalo y dale galones: la afición ya sueña con su camiseta.\n\nPresidencia del Club`,
+    }),
+    (c) => ({
+      subject: `Regalo de bienvenida: tu estrella Insignia de ${c.clubName}`,
+      body: `Míster ${c.managerName},\n\nBienvenido oficialmente al banquillo de ${c.clubName}. Antes de que ruede el balón en la Temporada ${season}, queremos entregarte el Sobre Insignia del club: una promesa consagrada (19–22 años) con nivel Oro alto para marcar diferencias desde hoy.\n\nAbre el sobre cuando quieras para incorporarlo al primer equipo.\n\nPresidente · ${c.clubName}`,
+    }),
+    (c) => ({
+      subject: `La piedra angular de ${c.clubName} ya está en el sobre`,
+      body: `Hola Míster,\n\nLa Temporada ${season} marca el inicio de una nueva era para ${c.clubName}. Hemos reservado para ti un Sobre Insignia con un futbolista diferencial (82–86 OVR) que llevará el peso deportivo del club como jugador intransferible.\n\nÁbrelo ahora y preséntalo ante el vestuario.\n\nPresidencia del Club`,
+    }),
+  ];
+
+  const fn = pickTemplate(templates, `franchise_mail_${club.id}_s${season}`);
+  return fn(club);
+}
+
+/**
+ * Official letters from the Club President awarding end-of-season podium packs (1st Legendary, 2nd/3rd Elite).
+ */
+export function buildSeasonPodiumPackMail(
+  club: Club,
+  completedSeason: number,
+  rank: 1 | 2 | 3
+): MailDraft {
+  if (rank === 1) {
+    const templates: ((c: Club) => MailDraft)[] = [
+      (c) => ({
+        subject: `¡CAMPEONES de la T${completedSeason}! Sobre Legendario desbloqueado`,
+        body: `¡Enhorabuena, ${c.managerName}!\n\nHas llevado a ${c.clubName} a lo más alto proclamándote campeón de la Temporada ${completedSeason}. La ciudad está de fiesta y la directiva quiere premiar esta gesta histórica con 1 Sobre Legendario (Oro 80+ o Diamante).\n\nAbre tu recompensa aquí debajo para reforzar todavía más al campeón.\n\nPresidente del Club`,
+      }),
+      (c) => ({
+        subject: `Premio al Campeón T${completedSeason}: tu Sobre Legendario`,
+        body: `Míster ${c.managerName},\n\nQué temporada tan inolvidable nos has regalado en ${c.clubName}. Como reconocimiento al título de liga de la Temporada ${completedSeason}, el club pone a tu disposición un Sobre Legendario con una gran estrella garantizada.\n\n¡A defender el trono en la próxima campaña!\n\nPresidencia · ${c.clubName}`,
+      }),
+    ];
+    return pickTemplate(templates, `champ_pack_${club.id}_s${completedSeason}`)(club);
+  }
+
+  const placeLabel = rank === 2 ? 'subcampeonato (2º puesto)' : 'podio (3º puesto)';
+  const templates: ((c: Club) => MailDraft)[] = [
+    (c) => ({
+      subject: `¡Podio en la T${completedSeason}! Sobre Élite de recompensa`,
+      body: `Gran trabajo, ${c.managerName},\n\nCerrar la Temporada ${completedSeason} en el ${placeLabel} confirma que ${c.clubName} compite al máximo nivel. Para premiar el esfuerzo y dar el salto definitivo el próximo curso, la directiva te entrega 1 Sobre Élite.\n\nÁbrelo aquí debajo para sumar un nuevo refuerzo a la plantilla.\n\nPresidente del Club`,
+    }),
+    (c) => ({
+      subject: `Recompensa de Podio T${completedSeason}: Sobre Élite disponible`,
+      body: `Hola Míster ${c.managerName},\n\nLa grada está muy orgullosa del ${placeLabel} conseguido por ${c.clubName} en la Temporada ${completedSeason}. Como premio al podio liguero, ya tienes disponible 1 Sobre Élite en tu despacho.\n\n¡Vamos a por el título la temporada que viene!\n\nPresidencia · ${c.clubName}`,
+    }),
+  ];
+  return pickTemplate(templates, `podium_pack_${club.id}_s${completedSeason}_r${rank}`)(club);
+}
+
+/**
+ * 6 varied EPHEMERAL refusal messages from the Club President when the manager clicks
+ * "Poner en Venta" on their untradeable Franchise Star (NEVER persisted to mailbox or Firestore).
+ */
+export function buildFranchiseStayMessage(player: Player, club: Club): MailDraft {
+  const templates: ((p: Player, c: Club) => MailDraft)[] = [
+    (p, c) => ({
+      subject: `${p.name} es intocable para la directiva`,
+      body: `Míster ${c.managerName}, ni se te ocurra poner en el mercado a ${p.name}. Es el Jugador Insignia de ${c.clubName}: la mitad del estadio lleva su camiseta y la afición se nos echaría encima si saliera del club.`,
+    }),
+    (p, c) => ({
+      subject: 'Operación vetada por la Presidencia',
+      body: `Lo siento, ${c.managerName}, pero la junta directiva ha bloqueado cualquier salida de ${p.name}. Es la piedra angular de nuestro proyecto deportivo y no está en venta bajo ningún concepto.`,
+    }),
+    (p, c) => ({
+      subject: 'La grada no perdonaría su traspaso',
+      body: `${c.managerName}, sé que siempre buscas optimizar la plantilla, pero ${p.name} es el símbolo de ${c.clubName}. Como Jugador Insignia es intransferible: construye el equipo a su alrededor.`,
+    }),
+    (p, c) => ({
+      subject: 'Nuestro emblema no se toca, Míster',
+      body: `Desde el palco te lo decimos con total claridad: ${p.name} no sale al mercado. Es la gran referencia de ${c.clubName} y cuenta con el blindaje total de la directiva y de la afición.`,
+    }),
+    (p, c) => ({
+      subject: 'Cláusula de intransferibilidad activa',
+      body: `Hola Míster, el contrato de Jugador Insignia de ${p.name} prohíbe expresamente ponerlo en venta o escuchar ofertas rivales. Queremos verlo triunfar defendiendo el escudo de ${c.clubName}.`,
+    }),
+    (p, c) => ({
+      subject: 'Veto presidencial: estrella intransferible',
+      body: `Míster ${c.managerName}, si colgamos el cartel de "En Venta" a ${p.name} tendremos una manifestación en las puertas del estadio esta misma tarde. Busca caja con otros jugadores: nuestro Insignia se queda en casa.`,
+    }),
+  ];
+
+  const fn = pickTemplate(templates, `franchise_stay_${club.id}_${player.id}`);
+  return fn(player, club);
+}

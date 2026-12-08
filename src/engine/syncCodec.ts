@@ -152,7 +152,8 @@ function decodeProgression(raw: CompactProgressionTuple): PlayerProgression {
 type CompactMedDiscTuple =
   | [0 | 1 | 2, number, number, number, 0 | 1 | 2 | 3]
   | [0 | 1 | 2, number, number, number, 0 | 1 | 2 | 3, string]
-  | [0 | 1 | 2, number, number, number, 0 | 1 | 2 | 3, string, 1];
+  | [0 | 1 | 2, number, number, number, 0 | 1 | 2 | 3, string, 1]
+  | [0 | 1 | 2, number, number, number, 0 | 1 | 2 | 3, string, 0 | 1, 1];
 
 const HEALTH_CODES: PlayerHealthStatus[] = ['healthy', 'knock', 'injured'];
 const SUSP_REASONS: (SuspensionReason | undefined)[] = [
@@ -172,9 +173,17 @@ function encodeMedDisc(p: Player): CompactMedDiscTuple | null {
   const injRounds = health === 'injured' ? Math.max(1, Math.floor(p.injuryRoundsRemaining ?? 1)) : 0;
   const yellows = Math.max(0, Math.floor(p.yellowCardsSeason ?? 0));
   const suspRounds = Math.max(0, Math.floor(p.suspensionRoundsRemaining ?? 0));
-  const retiring = Boolean(p.retiringAfterSeason);
+  const retiring: 0 | 1 = p.retiringAfterSeason ? 1 : 0;
+  const franchise = Boolean(p.isFranchisePlayer);
   const healthCode = (health === 'injured' ? 2 : health === 'knock' ? 1 : 0) as 0 | 1 | 2;
-  if (healthCode === 0 && injRounds === 0 && yellows === 0 && suspRounds === 0 && !retiring) {
+  if (
+    healthCode === 0 &&
+    injRounds === 0 &&
+    yellows === 0 &&
+    suspRounds === 0 &&
+    retiring === 0 &&
+    !franchise
+  ) {
     return null;
   }
   const reasonIdx =
@@ -185,7 +194,10 @@ function encodeMedDisc(p: Player): CompactMedDiscTuple | null {
         : 0;
   const suspReasonCode = reasonIdx as 0 | 1 | 2 | 3;
   const injLabel = healthCode !== 0 && p.injuryType ? p.injuryType : '';
-  if (retiring) {
+  if (franchise) {
+    return [healthCode, injRounds, yellows, suspRounds, suspReasonCode, injLabel, retiring, 1];
+  }
+  if (retiring === 1) {
     return [healthCode, injRounds, yellows, suspRounds, suspReasonCode, injLabel, 1];
   }
   if (injLabel) {
@@ -203,6 +215,7 @@ function decodeMedDisc(raw?: CompactMedDiscTuple): Pick<
   | 'suspensionRoundsRemaining'
   | 'suspensionReason'
   | 'retiringAfterSeason'
+  | 'isFranchisePlayer'
 > {
   if (!raw) {
     return {
@@ -219,6 +232,7 @@ function decodeMedDisc(raw?: CompactMedDiscTuple): Pick<
   const suspensionReason = suspensionRoundsRemaining > 0 ? SUSP_REASONS[raw[4]] : undefined;
   const injuryType = healthStatus !== 'healthy' && raw.length > 5 && raw[5] ? raw[5] : undefined;
   const retiringAfterSeason = raw.length > 6 && raw[6] === 1;
+  const isFranchisePlayer = raw.length > 7 && raw[7] === 1;
   return {
     healthStatus,
     injuryRoundsRemaining,
@@ -227,6 +241,7 @@ function decodeMedDisc(raw?: CompactMedDiscTuple): Pick<
     ...(injuryType ? { injuryType } : {}),
     ...(suspensionReason ? { suspensionReason } : {}),
     ...(retiringAfterSeason ? { retiringAfterSeason: true } : {}),
+    ...(isFranchisePlayer ? { isFranchisePlayer: true } : {}),
   };
 }
 

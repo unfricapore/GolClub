@@ -54,6 +54,7 @@ interface LeagueModalProps {
     matchHours: string[];
     marketSize: number;
     initialBudget: number;
+    franchisePlayerEnabled: boolean;
     clubName: string;
     shortName: string;
     primaryColor: string;
@@ -61,6 +62,7 @@ interface LeagueModalProps {
     crest: ClubCrestConfig;
   }) => void;
   onChangeGameMode?: (mode: LeagueGameMode) => void;
+  onChangeFranchisePlayerEnabled?: (enabled: boolean) => void;
   onJoinByCode: (
     code: string,
     clubName: string,
@@ -146,6 +148,7 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
   onSelectLeague,
   onCreateLeague,
   onChangeGameMode,
+  onChangeFranchisePlayerEnabled,
   onJoinByCode,
   onUpdateClubIdentity,
   onTransferAdmin,
@@ -189,6 +192,7 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
   const [matchHour2, setMatchHour2] = useState('13:00');
   const [marketSize, setMarketSize] = useState(20);
   const [initialBudget, setInitialBudget] = useState<number>(DEFAULT_INITIAL_BUDGET);
+  const [franchisePlayerEnabled, setFranchisePlayerEnabled] = useState<boolean>(true);
   const [createClubDraft, setCreateClubDraft] = useState<ClubIdentityDraft>(DEFAULT_CREATE_DRAFT);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -324,6 +328,7 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
       matchHours: gameMode === 'arcade' ? ['20:00'] : matchHours,
       marketSize,
       initialBudget,
+      franchisePlayerEnabled,
       clubName: createClubDraft.clubName.trim(),
       shortName,
       primaryColor: createClubDraft.primaryColor,
@@ -662,6 +667,42 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                         </div>
                       );
                     })()}
+                  {isAdmin && onChangeFranchisePlayerEnabled && activeLeague.currentSeason === 1 && (() => {
+                    const canToggleFranchise = activeLeague.status === 'lobby';
+                    const enabled = Boolean(activeLeague.franchisePlayerEnabled);
+                    return (
+                      <div className="mt-2 flex flex-wrap items-center gap-2">
+                        <span className="text-[11px] font-semibold text-[var(--text-secondary)]">
+                          Jugador Insignia:
+                        </span>
+                        <button
+                          type="button"
+                          disabled={!canToggleFranchise}
+                          onClick={() => onChangeFranchisePlayerEnabled(!enabled)}
+                          title={
+                            canToggleFranchise
+                              ? 'Al arrancar la T1, cada club recibe 1 Sobre Insignia con una joven estrella intransferible.'
+                              : 'Solo editable en pretemporada antes de iniciar la Temporada 1.'
+                          }
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-semibold transition-colors ${
+                            !canToggleFranchise ? 'opacity-65 cursor-not-allowed' : 'cursor-pointer'
+                          } ${
+                            enabled
+                              ? 'bg-[#FEF3C7] dark:bg-[#2B2210] border-[#D97706] dark:border-[#7A5B1A] text-[#92400E] dark:text-[#F5C451]'
+                              : 'bg-[var(--bg-card)] border-[var(--border-subtle)] text-[var(--text-secondary)]'
+                          }`}
+                        >
+                          <span>★</span>
+                          <span>{enabled ? 'Activo (T1)' : 'Desactivado'}</span>
+                        </button>
+                        {!canToggleFranchise && (
+                          <span className="text-[10px] text-[var(--text-muted)]">
+                            Solo editable antes de iniciar T1
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <button
@@ -1103,6 +1144,36 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                     );
                   })}
                 </div>
+              </div>
+
+              {/* Franchise Star ("Jugador Insignia") League Toggle */}
+              <div className="p-3.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-inner)] flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-[var(--text-primary)]">
+                    <span className="text-[#CA8A04] dark:text-[#FACC15]">★</span>
+                    <span>Jugador Insignia (Inicio Temporada 1)</span>
+                  </div>
+                  <p className="text-[11px] text-[var(--text-secondary)] mt-0.5 leading-snug">
+                    Al arrancar la T1, cada club recibe 1 Sobre Insignia con una joven estrella intransferible.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={franchisePlayerEnabled}
+                  onClick={() => setFranchisePlayerEnabled((v) => !v)}
+                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors cursor-pointer mt-0.5 ${
+                    franchisePlayerEnabled
+                      ? 'bg-[var(--accent-primary)] border-[var(--accent-primary)]'
+                      : 'bg-[var(--bg-card)] border-[var(--border-strong)]'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+                      franchisePlayerEnabled ? 'translate-x-5' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
               </div>
 
               {/* Match Hours Configuration (Classic Mode only) */}

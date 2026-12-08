@@ -18,6 +18,7 @@ interface PlayerStatusBadgesProps {
     | 'suspensionRoundsRemaining'
     | 'suspensionReason'
     | 'retiringAfterSeason'
+    | 'isFranchisePlayer'
   >;
   compact?: boolean;
   className?: string;
@@ -45,8 +46,9 @@ export const PlayerStatusBadges: React.FC<PlayerStatusBadgesProps> = ({
   const showSuspended = suspRounds > 0;
   const showCaution = yellows === 4 && !showSuspended;
   const showRetiring = Boolean(player.retiringAfterSeason);
+  const showFranchise = Boolean(player.isFranchisePlayer);
 
-  if (!showInjured && !showKnock && !showSuspended && !showCaution && !showRetiring) {
+  if (!showInjured && !showKnock && !showSuspended && !showCaution && !showRetiring && !showFranchise) {
     return null;
   }
 
@@ -93,6 +95,16 @@ export const PlayerStatusBadges: React.FC<PlayerStatusBadgesProps> = ({
         >
           <span aria-hidden="true">🟨</span>
           <span>{compact ? '4/5' : 'Apercibido (4/5)'}</span>
+        </span>
+      )}
+
+      {showFranchise && (
+        <span
+          title="Jugador Insignia: estrella del proyecto del club. Intransferible."
+          className={`inline-flex items-center gap-1 rounded-full font-bold whitespace-nowrap cursor-help bg-[#FEF3C7] dark:bg-[#2B2210] border border-[#D97706] dark:border-[#7A5B1A] text-[#92400E] dark:text-[#F5C451] ${sizeClass}`}
+        >
+          <span aria-hidden="true">★</span>
+          <span>Insignia</span>
         </span>
       )}
 

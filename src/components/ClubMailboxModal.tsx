@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { X } from 'lucide-react';
+import { Check, Sparkles, X } from 'lucide-react';
 import type { Club, ClubMailCategory, ClubMailMessage, Player } from '../types/game';
 import { getPositionFullName } from '../engine/calculations';
+import { PACK_DEFINITIONS } from '../config/packBalance';
 import { getTierFromOvr, PlayerAvatar } from './PlayerAvatar';
 import {
   ClosedEnvelopeSprite,
@@ -13,6 +14,7 @@ import {
   YouthDirectorAvatar,
 } from './mailbox/MailboxSprites';
 import { PixelLetterCard, PixelModalFrame } from './mailbox/PixelFrame';
+import { ClosedPackVisual } from './packs/PackVisual';
 
 const STORAGE_PREFIX = 'golclub_mail_read_v1_';
 
@@ -47,7 +49,9 @@ interface ClubMailboxModalProps {
   club: Club;
   clubPlayers: Player[];
   readIds: ReadonlySet<string>;
+  busyAction?: string | null;
   onMarkRead: (ids: string[]) => void;
+  onOpenPack?: (packId: string) => void;
   onClose: () => void;
 }
 
@@ -95,7 +99,10 @@ function formatLetterParagraphs(msg: ClubMailMessage): string[] {
     const isDuplicateSignature =
       tail === normalizedSender ||
       tail.startsWith('dirección de cantera') ||
-      tail.startsWith('director de cantera');
+      tail.startsWith('director de cantera') ||
+      tail.startsWith('presidencia') ||
+      tail.startsWith('presidente del club') ||
+      tail.startsWith('presidente ·');
     if (isDuplicateSignature) {
       lastLines.pop();
     } else {
@@ -175,7 +182,9 @@ export const ClubMailboxModal: React.FC<ClubMailboxModalProps> = ({
   club,
   clubPlayers,
   readIds,
+  busyAction,
   onMarkRead,
+  onOpenPack,
   onClose,
 }) => {
   const messages = useMemo(
@@ -240,6 +249,16 @@ export const ClubMailboxModal: React.FC<ClubMailboxModalProps> = ({
   const renderSenderAvatar = (msg: ClubMailMessage, size: number) => {
     if (msg.category === 'youth_promotion') {
       return <YouthDirectorAvatar primaryColor={club.primaryColor} size={size} />;
+    }
+    if (msg.category === 'system' && !msg.senderPlayerId) {
+      return (
+        <div
+          style={{ width: `${size}px`, height: `${size}px` }}
+          className="rounded-lg bg-[#FEF3C7]/60 dark:bg-[#2B2210] border-2 border-[#D97706]/65 dark:border-[#7A5B1A] flex items-center justify-center shrink-0"
+        >
+          <ClubNoticeScrollSprite size={Math.round(size * 0.62)} />
+        </div>
+      );
     }
     const livePlayer = msg.senderPlayerId ? playerById.get(msg.senderPlayerId) : undefined;
     const seed = livePlayer?.avatarSeed ?? msg.senderAvatarSeed ?? msg.senderName;
@@ -477,6 +496,65 @@ export const ClubMailboxModal: React.FC<ClubMailboxModalProps> = ({
                         </p>
                       ))}
                     </div>
+
+                    {/* Linked Pack Attachment (Pending CTA or Claimed Summary Pill) */}
+                    {activeMessage.packId && (() => {
+                      const linkedPending = (club.pendingPacks ?? []).find(
+                        (pk) => pk.id === activeMessage.packId
+                      );
+                      const packType = linkedPending?.type ?? activeMessage.packType ?? 'elite';
+                      const packDef = PACK_DEFINITIONS[packType];
+                      const isOpening = busyAction === 'open_pack';
+
+                      if (linkedPending && onOpenPack) {
+                        return (
+                          <div className="mt-4 p-3.5 rounded-lg bg-[#EEF7F0] dark:bg-[#13291E] border border-[#15803D]/35 dark:border-[#56D382]/35 flex flex-wrap items-center justify-between gap-3">
+                            <div className="flex items-center gap-3 min-w-0">
+                              <ClosedPackVisual
+                                packType={packType}
+                                height={74}
+                                floating={false}
+                                sheen={false}
+                              />
+                              <div className="min-w-0">
+                                <div className="text-xs font-bold uppercase tracking-wider text-[#15803D] dark:text-[#56D382]">
+                                  {packDef.name} adjunto
+                                </div>
+                                <div className="text-xs text-[#54665D] dark:text-[#8EA89A] mt-0.5 leading-snug">
+                                  {packDef.description}
+                                </div>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={Boolean(busyAction)}
+                              onClick={() => onOpenPack(linkedPending.id)}
+                              className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-bold whitespace-nowrap transition-colors shrink-0 ${
+                                busyAction
+                                  ? 'bg-[#15803D]/55 text-white/80 cursor-not-allowed'
+                                  : 'bg-[#15803D] hover:bg-[#166534] dark:bg-[#3E8E52] dark:hover:bg-[#4DA864] text-white cursor-pointer shadow-sm'
+                              }`}
+                            >
+                              <Sparkles className="w-3.5 h-3.5" />
+                              {isOpening ? 'Abriendo...' : `Abrir ${packDef.name}`}
+                            </button>
+                          </div>
+                        );
+                      }
+
+                      if (activeMessage.claimedSummary) {
+                        const cs = activeMessage.claimedSummary;
+                        return (
+                          <div className="mt-4">
+                            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#DCFCE7] dark:bg-[#123022] border border-[#15803D]/35 dark:border-[#56D382]/40 text-[#15803D] dark:text-[#56D382] text-xs font-semibold">
+                              <Check className="w-3.5 h-3.5 shrink-0" />
+                              Sobre abierto · {cs.playerName} ({cs.ovr} OVR · {cs.position})
+                            </span>
+                          </div>
+                        );
+                      }
+                      return null;
+                    })()}
 
                     <footer className="mt-5 pt-3 border-t border-[#E6EBE5] dark:border-[#1F382B] text-xs flex flex-wrap items-center gap-1.5">
                       <span className="font-semibold text-[#14201A] dark:text-[#EDF5F0]">
