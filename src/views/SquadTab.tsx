@@ -120,6 +120,25 @@ function getDefaultSortDirection(key: RosterSortKey): SortDirection {
   return 'desc';
 }
 
+export type BenchPositionFilter = 'ALL' | PositionLine;
+
+export function filterAndSortBenchPlayers(
+  bench: Player[],
+  posFilter: BenchPositionFilter
+): Player[] {
+  const filtered =
+    posFilter === 'ALL'
+      ? bench
+      : bench.filter((p) => getPositionLine(p.position) === posFilter);
+
+  return [...filtered].sort(
+    (a, b) =>
+      b.ovr - a.ovr ||
+      b.stamina - a.stamina ||
+      a.name.localeCompare(b.name, 'es', { sensitivity: 'base' })
+  );
+}
+
 interface PendingDrag {
   playerId: string;
   pointerId: number;
@@ -167,6 +186,7 @@ export const SquadTab: React.FC<SquadTabProps> = ({
   const [activeDrag, setActiveDrag] = useState<ActiveDrag | null>(null);
   const [overPlayerId, setOverPlayerId] = useState<string | null>(null);
   const [posFilter, setPosFilter] = useState<'ALL' | PositionLine>('ALL');
+  const [benchPosFilter, setBenchPosFilter] = useState<BenchPositionFilter>('ALL');
   const [sortKey, setSortKey] = useState<RosterSortKey>('ovr');
   const [sortDir, setSortDir] = useState<SortDirection>('desc');
   const [showTierGuide, setShowTierGuide] = useState(false);
@@ -253,8 +273,25 @@ export const SquadTab: React.FC<SquadTabProps> = ({
     [draftTactics.starterIds, playerMap]
   );
   const bench = useMemo(
-    () => myPlayers.filter((p) => !draftTactics.starterIds.includes(p.id)),
+    () =>
+      filterAndSortBenchPlayers(
+        myPlayers.filter((p) => !draftTactics.starterIds.includes(p.id)),
+        'ALL'
+      ),
     [myPlayers, draftTactics.starterIds]
+  );
+
+  const benchLineCounts = useMemo(() => {
+    const counts: Record<PositionLine, number> = { POR: 0, DEF: 0, MED: 0, DEL: 0 };
+    for (const p of bench) {
+      counts[getPositionLine(p.position)]++;
+    }
+    return counts;
+  }, [bench]);
+
+  const filteredBench = useMemo(
+    () => filterAndSortBenchPlayers(bench, benchPosFilter),
+    [bench, benchPosFilter]
   );
 
   const slots = FORMATIONS[draftTactics.formation].slots;
@@ -1047,7 +1084,11 @@ export const SquadTab: React.FC<SquadTabProps> = ({
           <div className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-5">
             <div className="flex items-center justify-between gap-2">
               <h3 className="font-display text-xl font-bold text-[var(--text-primary)]">
-                Banquillo ({bench.length})
+                Banquillo (
+                {benchPosFilter === 'ALL'
+                  ? bench.length
+                  : `${filteredBench.length}/${bench.length}`}
+                )
               </h3>
               {activeDrag ? (
                 <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#22C55E]">
@@ -1067,8 +1108,49 @@ export const SquadTab: React.FC<SquadTabProps> = ({
               Los suplentes recuperan +{ENERGY_BALANCE.benchRecovery}% energía en cada partido para rotar.
             </p>
 
+            {/* Bench Position Filter (POR, DEF, MED, DEL) — ordered by OVR desc */}
+            <div
+              role="group"
+              aria-label="Filtrar suplentes por posición"
+              className="mt-3 flex flex-wrap items-center gap-1 p-1 bg-[var(--bg-pill)] border border-[var(--border-inner)] rounded-lg w-full"
+            >
+              {(['ALL', 'POR', 'DEF', 'MED', 'DEL'] as const).map((pos) => {
+                const count = pos === 'ALL' ? bench.length : benchLineCounts[pos];
+                const isActive = benchPosFilter === pos;
+                return (
+                  <button
+                    key={pos}
+                    type="button"
+                    data-testid={`bench-filter-${pos}`}
+                    onClick={() => setBenchPosFilter(pos)}
+                    className={`flex-1 min-w-[50px] inline-flex items-center justify-center gap-1 px-2 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                      isActive
+                        ? 'bg-[var(--bg-card)] dark:bg-[#1E3529] text-[var(--text-primary)] shadow-xs'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    <span>{pos === 'ALL' ? 'Todos' : pos}</span>
+                    <span
+                      className={`font-mono text-[10px] tabular-nums ${
+                        isActive ? 'text-[var(--accent-bright)]' : 'opacity-65'
+                      }`}
+                    >
+                      {count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
             <div className="mt-3 space-y-2 max-h-[250px] overflow-y-auto match-scrollbar pr-1">
-              {bench.map((p) => {
+              {filteredBench.length === 0 ? (
+                <div className="py-6 px-3 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-inner)] text-center text-xs text-[var(--text-secondary)]">
+                  {bench.length === 0
+                    ? 'No tienes suplentes en el banquillo.'
+                    : `No hay suplentes en la línea ${benchPosFilter}.`}
+                </div>
+              ) : (
+                filteredBench.map((p) => {
                 const isSelected = selectedPlayerId === p.id;
                 const isDragging = activeDrag?.playerId === p.id;
                 const isDropHighlight = overPlayerId === p.id && !isDragging;
@@ -1137,7 +1219,8 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                     </div>
                   </button>
                 );
-              })}
+              })
+              )}
             </div>
           </div>
 
@@ -1280,6 +1363,15 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                             secondaryColor={myClub.secondaryColor}
                             size={38}
                           />
+                        </span>
+                        <span
+                          title={`Media general: ${p.ovr} OVR`}
+                          data-testid={`roster-player-ovr-${p.id}`}
+                          className={`shrink-0 font-mono text-xs sm:text-sm font-bold tabular-nums px-1.5 sm:px-2 py-0.5 rounded-md ${getOvrBadgeClass(
+                            p.ovr
+                          )}`}
+                        >
+                          {p.ovr}
                         </span>
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5 font-semibold text-xs sm:text-sm text-[var(--text-primary)] whitespace-nowrap">

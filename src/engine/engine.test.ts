@@ -10,6 +10,7 @@ import {
   getOrderedBenchSubstitutesForSlot,
   StarterSubstituteModal,
 } from '../components/StarterSubstituteModal';
+import { filterAndSortBenchPlayers } from '../views/SquadTab';
 import { ClosedPackVisual, RevealedPlayerCard } from '../components/packs/PackVisual';
 import { PackOpeningModal } from '../components/packs/PackOpeningModal';
 import { PACK_SFX_SAMPLE_URLS } from '../utils/packAudio';
@@ -162,7 +163,7 @@ import {
   WriteCircuitBreakerError,
   WriteRateCircuitBreaker,
 } from './syncCodec';
-import type { LeagueState, Position } from '../types/game';
+import type { LeagueState, Player, Position } from '../types/game';
 
 test('Player tier classification strictly matches PRD thresholds', () => {
   assert.equal(calculatePlayerTier(0), 'bronze');
@@ -3439,4 +3440,55 @@ test('StarterSubstituteModal groups and orders bench substitutes by OVR for the 
     })
   );
   assert.ok(emptyBenchHtml.includes('Sin suplentes en el banquillo'));
+});
+
+test('filterAndSortBenchPlayers filters bench by POR/DEF/MED/DEL line and sorts by OVR descending', () => {
+  const makeBenchPlayer = (id: string, name: string, position: Position, ovr: number, stamina = 100): Player => ({
+    id,
+    ownerClubId: 'club-1',
+    name,
+    nationality: 'ES',
+    age: 24,
+    position,
+    avatarSeed: id,
+    stats: { atk: 60, def: 60, gk: 20, pas: 60, dri: 60 },
+    ovr,
+    tier: calculatePlayerTier(ovr),
+    marketValue: 1_000_000,
+    seasonSalary: 180_000,
+    stamina,
+    isForSale: false,
+    cpuOfferAmount: null,
+  });
+
+  const bench = [
+    makeBenchPlayer('def-low', 'Defensa Bajo', 'LI', 62),
+    makeBenchPlayer('por-1', 'Portero Suplente', 'POR', 70),
+    makeBenchPlayer('del-mid', 'Extremo Medio', 'EI', 68),
+    makeBenchPlayer('def-high', 'Central Alto', 'DFC', 74),
+    makeBenchPlayer('med-low', 'Pivote Bajo', 'MCD', 65),
+    makeBenchPlayer('med-high', 'Mediapunta Alto', 'MCO', 79),
+    makeBenchPlayer('del-high', 'Delantero Top', 'DC', 81),
+  ];
+
+  assert.deepEqual(
+    filterAndSortBenchPlayers(bench, 'ALL').map((p) => p.id),
+    ['del-high', 'med-high', 'def-high', 'por-1', 'del-mid', 'med-low', 'def-low']
+  );
+  assert.deepEqual(
+    filterAndSortBenchPlayers(bench, 'POR').map((p) => p.id),
+    ['por-1']
+  );
+  assert.deepEqual(
+    filterAndSortBenchPlayers(bench, 'DEF').map((p) => p.id),
+    ['def-high', 'def-low']
+  );
+  assert.deepEqual(
+    filterAndSortBenchPlayers(bench, 'MED').map((p) => p.id),
+    ['med-high', 'med-low']
+  );
+  assert.deepEqual(
+    filterAndSortBenchPlayers(bench, 'DEL').map((p) => p.id),
+    ['del-high', 'del-mid']
+  );
 });

@@ -70,7 +70,7 @@ function compareEvaluatedSubstitutes(
   if (b.player.stamina !== a.player.stamina) {
     return b.player.stamina - a.player.stamina;
   }
-  // 6) Stable alphabetical orde
+  // 6) Stable alphabetical order
   return a.player.name.localeCompare(b.player.name, 'es', {
     sensitivity: 'base',
   });
@@ -84,7 +84,7 @@ function compareEvaluatedSubstitutes(
 export function getOrderedBenchSubstitutesForSlot(
   bench: Player[],
   slotPosition: Position,
-  starterEffectiveOvr: numbe
+  starterEffectiveOvr: number
 ): GroupedBenchSubstitutes {
   const slotLine = getPositionLine(slotPosition);
   const exactPosition: EvaluatedSubstitute[] = [];
@@ -218,7 +218,7 @@ export const StarterSubstituteModal: React.FC<StarterSubstituteModalProps> = ({
         }`}
       >
         <div className="flex items-center gap-2.5 min-w-0">
-          <PlayerAvata
+          <PlayerAvatar
             seed={player.avatarSeed}
             tier={tier}
             primaryColor={club.primaryColor}
@@ -280,7 +280,7 @@ export const StarterSubstituteModal: React.FC<StarterSubstituteModalProps> = ({
               </span>
               <span
                 className={`font-mono text-sm font-bold tabular-nums px-2 py-0.5 rounded-md ${getOvrBadgeClass(
-                  effectiveOv
+                  effectiveOvr
                 )}`}
               >
                 {effectiveOvr}
@@ -344,7 +344,7 @@ export const StarterSubstituteModal: React.FC<StarterSubstituteModalProps> = ({
           </div>
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
-              <PlayerAvata
+              <PlayerAvatar
                 seed={starter.avatarSeed}
                 tier={starterTier}
                 primaryColor={club.primaryColor}
