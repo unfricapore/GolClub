@@ -3413,6 +3413,12 @@ test('StarterSubstituteModal groups and orders bench substitutes by OVR for the 
       modalHtml.indexOf('Luis Bajo') < modalHtml.indexOf('Raúl Lesionado'),
     'Exact-position substitutes must render in descending OVR order with available players first'
   );
+  // Injured/suspended substitute button must be disabled and labelled as Baja
+  assert.ok(
+    modalHtml.includes('disabled="" aria-disabled="true" data-testid="sub-picker-player-sub-dfc-inj"'),
+    'Injured substitute button must be disabled so unavailable players cannot be selected'
+  );
+  assert.ok(modalHtml.includes('>Baja<'));
 
   // When bench has no exact or same-line subs, other positions auto-expand
   const onlyOtherHtml = renderToStaticMarkup(
@@ -3490,5 +3496,16 @@ test('filterAndSortBenchPlayers filters bench by POR/DEF/MED/DEL line and sorts 
   assert.deepEqual(
     filterAndSortBenchPlayers(bench, 'DEL').map((p) => p.id),
     ['del-high', 'del-mid']
+  );
+
+  // Unavailable (suspended/injured) players must sort after available players in bench list
+  const suspendedTop: Player = {
+    ...makeBenchPlayer('def-susp', 'Central Sancionado', 'DFC', 90),
+    suspensionRoundsRemaining: 1,
+    suspensionReason: 'red_direct',
+  };
+  assert.deepEqual(
+    filterAndSortBenchPlayers([...bench, suspendedTop], 'DEF').map((p) => p.id),
+    ['def-high', 'def-low', 'def-susp']
   );
 });

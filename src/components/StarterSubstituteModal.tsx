@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowLeftRight, ChevronDown, ChevronUp, Users, X } from 'lucide-react';
+import { ArrowLeftRight, Ban, ChevronDown, ChevronUp, Users, X } from 'lucide-react';
 import type { Club, Player, Position, PositionLine } from '../types/game';
 import {
   getEffectiveOvr,
@@ -176,6 +176,21 @@ export const StarterSubstituteModal: React.FC<StarterSubstituteModalProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onClose]);
 
+  // Lock background page scroll while modal is open (prevents double scrollbars on desktop & mobile)
+  useEffect(() => {
+    const prevOverflow = document.body.style.overflow;
+    const prevPaddingRight = document.body.style.paddingRight;
+    const scrollbarWidth = window.innerWidth - document.documentElement.clientWidth;
+    document.body.style.overflow = 'hidden';
+    if (scrollbarWidth > 0) {
+      document.body.style.paddingRight = `${scrollbarWidth}px`;
+    }
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      document.body.style.paddingRight = prevPaddingRight;
+    };
+  }, []);
+
   const slotFullName = getPositionFullName(slotPosition);
   const slotLine = getPositionLine(slotPosition);
   const slotLineLabel = POSITION_LINE_LABEL[slotLine];
@@ -189,9 +204,16 @@ export const StarterSubstituteModal: React.FC<StarterSubstituteModalProps> = ({
     const tooltip = getOutOfPositionTooltip(player, slotPosition) ?? undefined;
     const showEffectiveDiffFromBase = effectiveOvr !== player.ovr;
 
-    const diffLabel = ovrDiff > 0 ? `+${ovrDiff}` : ovrDiff < 0 ? `${ovrDiff}` : '=';
-    const diffClass =
-      ovrDiff > 0
+    const diffLabel = !isAvailable
+      ? 'Baja'
+      : ovrDiff > 0
+        ? `+${ovrDiff}`
+        : ovrDiff < 0
+          ? `${ovrDiff}`
+          : '=';
+    const diffClass = !isAvailable
+      ? 'bg-[#FEE2E2] text-[#991B1B] dark:bg-[#991B1B]/35 dark:text-[#FCA5A5]'
+      : ovrDiff > 0
         ? 'bg-[#DCFCE7] text-[#166534] dark:bg-[#15803D]/30 dark:text-[#86EFAC]'
         : ovrDiff < 0
           ? 'bg-[#FEE2E2] text-[#991B1B] dark:bg-[#991B1B]/30 dark:text-[#FCA5A5]'
@@ -204,27 +226,38 @@ export const StarterSubstituteModal: React.FC<StarterSubstituteModalProps> = ({
           ? 'bg-[rgba(245,158,11,0.14)] border border-[#F59E0B]/50 text-[#B45309] dark:text-[#FDE68A]'
           : 'bg-[rgba(217,119,6,0.16)] border border-[#F59E0B]/60 text-[#B45309] dark:text-[#FCD34D]';
 
+    const rowTooltip = !isAvailable
+      ? 'No disponible para alinear (lesionado o sancionado)'
+      : tooltip;
+
     return (
       <button
         key={player.id}
         type="button"
+        disabled={!isAvailable}
+        aria-disabled={!isAvailable}
         data-testid={`sub-picker-player-${player.id}`}
-        onClick={() => onSelectSubstitute(player.id)}
-        title={tooltip}
-        className={`w-full p-2.5 sm:p-3 rounded-xl border flex items-center justify-between gap-2.5 text-left transition-all cursor-pointer ${
+        onClick={() => {
+          if (!isAvailable) return;
+          onSelectSubstitute(player.id);
+        }}
+        title={rowTooltip}
+        className={`w-full p-2.5 sm:p-3 rounded-xl border flex items-center justify-between gap-2.5 text-left transition-all ${
           !isAvailable
-            ? 'bg-[var(--bg-elevated)]/70 border-[#EF4444]/40 opacity-75 hover:opacity-100 hover:border-[#EF4444]'
-            : `${tierTheme.cardBg} hover:border-[var(--accent-primary)] hover:shadow-xs`
+            ? 'bg-[#FEF2F2]/75 dark:bg-[#450A0A]/30 border-[#EF4444]/45 opacity-65 cursor-not-allowed'
+            : `${tierTheme.cardBg} hover:border-[var(--accent-primary)] hover:shadow-xs cursor-pointer`
         }`}
       >
         <div className="flex items-center gap-2.5 min-w-0">
-          <PlayerAvatar
-            seed={player.avatarSeed}
-            tier={tier}
-            primaryColor={club.primaryColor}
-            secondaryColor={club.secondaryColor}
-            size={38}
-          />
+          <span className={!isAvailable ? 'grayscale opacity-75 shrink-0' : 'shrink-0'}>
+            <PlayerAvatar
+              seed={player.avatarSeed}
+              tier={tier}
+              primaryColor={club.primaryColor}
+              secondaryColor={club.secondaryColor}
+              size={38}
+            />
+          </span>
           <div className="min-w-0">
             <div className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)] min-w-0 flex-wrap">
               <CountryFlag code={player.nationality} size={15} />
@@ -273,15 +306,22 @@ export const StarterSubstituteModal: React.FC<StarterSubstituteModalProps> = ({
           <div className="flex flex-col items-end gap-0.5">
             <div className="flex items-center gap-1.5">
               <span
-                className={`font-mono text-[11px] font-bold tabular-nums px-1.5 py-0.5 rounded ${diffClass}`}
-                title={`Diferencia de media efectiva respecto a ${starter.name} en ${slotPosition}`}
+                className={`inline-flex items-center gap-1 font-mono text-[11px] font-bold tabular-nums px-1.5 py-0.5 rounded ${diffClass}`}
+                title={
+                  !isAvailable
+                    ? 'Jugador no disponible para alinear'
+                    : `Diferencia de media efectiva respecto a ${starter.name} en ${slotPosition}`
+                }
               >
-                {diffLabel}
+                {!isAvailable && <Ban className="w-3 h-3 shrink-0" />}
+                <span>{diffLabel}</span>
               </span>
               <span
-                className={`font-mono text-sm font-bold tabular-nums px-2 py-0.5 rounded-md ${getOvrBadgeClass(
-                  effectiveOvr
-                )}`}
+                className={`font-mono text-sm font-bold tabular-nums px-2 py-0.5 rounded-md ${
+                  !isAvailable
+                    ? 'bg-[#DC2626] text-white'
+                    : getOvrBadgeClass(effectiveOvr)
+                }`}
               >
                 {effectiveOvr}
               </span>
@@ -463,6 +503,7 @@ export const StarterSubstituteModal: React.FC<StarterSubstituteModalProps> = ({
                 <div className="pt-1 border-t border-[var(--border-inner)]">
                   <button
                     type="button"
+                    aria-expanded={showOtherPositions}
                     onClick={() => setShowOtherPositions((prev) => !prev)}
                     className="w-full py-1.5 flex items-center justify-between gap-2 text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
                   >
