@@ -1,13 +1,18 @@
 import React, { useMemo } from 'react';
 import { Check, Clock, FastForward, Play, Shield, Users, Zap } from 'lucide-react';
 import type { ArcadeRoundPhase, Club, MatchRecord, Mentality, Player } from '../types/game';
-import { getOutOfPositionTooltip, getPositionFullName } from '../engine/calculations';
+import {
+  FORMATIONS,
+  getOutOfPositionTooltip,
+  getPlayerActiveConsumableEffects,
+  getPositionFullName,
+} from '../engine/calculations';
 import {
   resolveEffectiveMatchLineup,
   type EffectiveMatchLineup,
 } from '../engine/matchSimulator';
-import { FORMATIONS } from '../engine/calculations';
 import { PlayerStatusBadges } from '../components/PlayerStatusBadges';
+import { ConsumableEffectMicroBadge } from '../components/consumables/ConsumableVisual';
 import { ClubCrest } from '../components/ClubCrest';
 import { CountryFlag } from '../components/CountryFlag';
 import {
@@ -133,6 +138,9 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
   ) => {
     const slotsDef = FORMATIONS[club.tactics.formation].slots;
     const filledCount = effective.slots.filter(Boolean).length;
+    const masterPlanEffect = (club.activeConsumableEffects ?? []).find(
+      (e) => e.kind === 'master_plan' && e.remainingMatches > 0
+    );
     return (
     <div className="bg-[#13221A] border border-[#24392E] rounded-xl overflow-hidden flex flex-col">
       <div className="px-4 py-3 bg-[#0E1A14] border-b border-[#24392E] flex items-center justify-between gap-2">
@@ -147,7 +155,12 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
             size={30}
           />
           <div className="min-w-0">
-            <div className="text-sm font-bold text-white truncate">{club.clubName}</div>
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="text-sm font-bold text-white truncate">{club.clubName}</span>
+              {masterPlanEffect && (
+                <ConsumableEffectMicroBadge effect={masterPlanEffect} size={18} />
+              )}
+            </div>
             <div className="text-[11px] text-[#8DA497] truncate">
               {sideLabel} · {rank > 0 ? `${rank}º` : '—'} ({club.standing.points} pts) · {club.tactics.formation} ·{' '}
               {mentalityLabel(club.tactics.mentality)}
@@ -215,7 +228,12 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
             const outOfPos = compatibility.isOutOfPosition;
             const isMinor = compatibility.severity === 'minor';
             const isSevere = compatibility.severity === 'severe' || compatibility.severity === 'critical';
-            const tooltip = getOutOfPositionTooltip(p, slotPosition) ?? undefined;
+            const playerEffects = getPlayerActiveConsumableEffects(
+              p.id,
+              club.activeConsumableEffects
+            );
+            const tooltip =
+              getOutOfPositionTooltip(p, slotPosition, club.activeConsumableEffects) ?? undefined;
             const alertPillClass = isSevere
               ? 'bg-[rgba(220,38,38,0.25)] border border-[#EF4444] text-[#FCA5A5]'
               : isMinor
@@ -258,6 +276,9 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
                       <CountryFlag code={p.nationality} size={14} />
                       <span className="text-xs font-semibold text-white truncate">{p.name}</span>
                       <PlayerStatusBadges player={p} compact />
+                      {playerEffects.map((eff) => (
+                        <ConsumableEffectMicroBadge key={eff.id} effect={eff} size={18} />
+                      ))}
                       {outOfPos && (
                         <span
                           className={`inline-flex items-center px-1.5 py-0.5 rounded font-mono text-[9px] font-bold leading-none shrink-0 ${alertPillClass}`}
@@ -281,7 +302,7 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
                         {tier === 'diamond' ? 'Diamante' : tier === 'gold' ? 'Oro' : tier === 'silver' ? 'Plata' : 'Bronce'}
                       </span>
                       {' · '}
-                      {p.stamina}% E.
+                      {Math.round(p.stamina)}% E.
                     </div>
                   </div>
                 </div>

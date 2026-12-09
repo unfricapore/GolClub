@@ -1,4 +1,5 @@
 import type {
+  ActiveConsumableEffect,
   Club,
   MatchAnalytics,
   MatchEconomicsBreakdown,
@@ -22,6 +23,7 @@ import {
   calculateProratedSponsorIncome,
   FORMATIONS,
   getEffectiveOvr,
+  getEffectivePlayerStats,
   getMatchPerformanceStatChange,
   getPlayerHealthStatus,
   getPlayerInjuryRounds,
@@ -32,6 +34,9 @@ import {
   getStatPriorityForPosition,
   getSuspensionReasonLabel,
   getTierFromOvr,
+  hasActiveDoubleProgression,
+  hasActiveMasterPlan,
+  hasActiveRoleFit,
   isPlayerAvailableForMatch,
   isPlayerKnocked,
   recordPlayerProgression,
@@ -112,9 +117,16 @@ const MEDIUM_INJURIES = ['Esguince de tobillo', 'Microrrotura fibrilar', 'Disten
 const LONG_INJURIES = ['Rotura muscular', 'Lesión de menisco'] as const;
 const KNOCK_LABELS = ['Contusión', 'Sobrecarga leve', 'Molestias musculares'] as const;
 
-function getMentalityMods(mentality: Mentality): { atk: number; def: number } {
-  if (mentality === 'offensive') return { atk: 1.09, def: 0.92 };
-  if (mentality === 'defensive') return { atk: 0.91, def: 1.09 };
+export function getMentalityMods(
+  mentality: Mentality,
+  hasMasterPlan = false
+): { atk: number; def: number } {
+  if (mentality === 'offensive') {
+    return { atk: 1.09, def: hasMasterPlan ? 1.0 : 0.92 };
+  }
+  if (mentality === 'defensive') {
+    return { atk: hasMasterPlan ? 1.0 : 0.91, def: 1.09 };
+  }
   return { atk: 1.0, def: 1.0 };
 }
 
@@ -129,7 +141,8 @@ function getPlayerStaminaFactor(p: Player): number {
  */
 export function pickBestInjurySubstitute(
   bench: Player[],
-  slotPosition: Position
+  slotPosition: Position,
+  activeEffects?: readonly ActiveConsumableEffect[]
 ): Player | null {
   const eligible = bench.filter((p) => isPlayerAvailableForMatch(p));
   if (eligible.length === 0) return null;
@@ -138,7 +151,7 @@ export function pickBestInjurySubstitute(
   let bestScore = -Infinity;
 
   for (const candidate of eligible) {
-    const effOvr = getEffectiveOvr(candidate, slotPosition);
+    const effOvr = getEffectiveOvr(candidate, slotPosition, activeEffects);
     const knockBias = isPlayerKnocked(candidate) ? -1.5 : 0;
     const score = effOvr + knockBias;
     if (score > bestScore) {
@@ -153,6 +166,7 @@ export function pickBestInjurySubstitute(
  * Resolves a club's effective matchday lineup applying "Segundo Entrenador" (Option A):
  * - Any injured or suspended player left in `club.tactics.starterIds` is automatically replaced
  *   by the best available bench player maximizing effective OVR for that exact tactical slot.
+ * - Incorporates active club consumables (`stat_boost`, `ovr_boost`, `role_fit`).
  * - If total available players are 7..10, unfilled slots remain `null` (0 effective OVR).
  * - If total available players < 7, `isForfeit` is true (triggers automatic 0-3 defeat).
  */
@@ -161,6 +175,7 @@ export function resolveEffectiveMatchLineup(
   clubPlayers: Player[]
 ): EffectiveMatchLineup {
   const slotsDef = FORMATIONS[club.tactics.formation].slots;
+  const activeEffects = club.activeConsumableEffects;
   const byId = new Map(clubPlayers.map((p) => [p.id, p]));
   const availablePlayers = clubPlayers.filter((p) => isPlayerAvailableForMatch(p));
   const availableCount = availablePlayers.length;
@@ -176,12 +191,13 @@ export function resolveEffectiveMatchLineup(
     const slotPosition = slotsDef[i].position;
     if (p && isPlayerAvailableForMatch(p) && !usedIds.has(p.id)) {
       usedIds.add(p.id);
+      const roleFit = hasActiveRoleFit(p.id, activeEffects);
       assigned[i] = {
         slotIndex: i,
         slotPosition,
         player: p,
-        compatibility: getPositionCompatibility(p.position, slotPosition),
-        effectiveOvr: getEffectiveOvr(p, slotPosition),
+        compatibility: getPositionCompatibility(p.position, slotPosition, roleFit),
+        effectiveOvr: getEffectiveOvr(p, slotPosition, activeEffects),
       };
     } else {
       vacantSlotIndices.push({ slotIndex: i, replacedPlayer: p ?? null });
@@ -199,15 +215,16 @@ export function resolveEffectiveMatchLineup(
   for (const vacant of vacantSlotIndices) {
     const slotPosition = slotsDef[vacant.slotIndex].position;
     const remainingPool = availablePlayers.filter((p) => !usedIds.has(p.id));
-    const sub = pickBestInjurySubstitute(remainingPool, slotPosition);
+    const sub = pickBestInjurySubstitute(remainingPool, slotPosition, activeEffects);
     if (!sub) continue;
     usedIds.add(sub.id);
+    const roleFit = hasActiveRoleFit(sub.id, activeEffects);
     assigned[vacant.slotIndex] = {
       slotIndex: vacant.slotIndex,
       slotPosition,
       player: sub,
-      compatibility: getPositionCompatibility(sub.position, slotPosition),
-      effectiveOvr: getEffectiveOvr(sub, slotPosition),
+      compatibility: getPositionCompatibility(sub.position, slotPosition, roleFit),
+      effectiveOvr: getEffectiveOvr(sub, slotPosition, activeEffects),
     };
     if (vacant.replacedPlayer) {
       autoReplacements.push({
@@ -254,8 +271,10 @@ function computeRatingsFromSlots(
   knockedRuntimeIds?: ReadonlySet<string>
 ): TeamRatings {
   const slotsDef = FORMATIONS[club.tactics.formation].slots;
+  const activeEffects = club.activeConsumableEffects;
   const homeBonus = isHome ? 1.02 + (club.fanHappiness / 100) * 0.05 : 1.0;
-  const mods = getMentalityMods(club.tactics.mentality);
+  const mods = getMentalityMods(club.tactics.mentality, hasActiveMasterPlan(activeEffects));
+  const statsOf = (p: Player) => getEffectivePlayerStats(p, activeEffects);
 
   const playerMult = (s: StartingXISlot) => {
     const knock =
@@ -298,17 +317,26 @@ function computeRatingsFromSlots(
   const active = activeSlots.map((s) => s.player);
 
   const atk =
-    avgOverLine([...delIndices, ...medIndices], (p) => p.stats.atk * 0.65 + p.stats.dri * 0.35) *
+    avgOverLine([...delIndices, ...medIndices], (p) => {
+      const st = statsOf(p);
+      return st.atk * 0.65 + st.dri * 0.35;
+    }) *
     mods.atk *
     homeBonus;
   const mid =
-    avgOverLine(medIndices.length ? medIndices : allIndices, (p) => p.stats.pas * 0.55 + p.stats.dri * 0.45) *
+    avgOverLine(medIndices.length ? medIndices : allIndices, (p) => {
+      const st = statsOf(p);
+      return st.pas * 0.55 + st.dri * 0.45;
+    }) *
     homeBonus;
   const def =
-    avgOverLine(defIndices.length ? defIndices : allIndices, (p) => p.stats.def * 0.75 + p.stats.pas * 0.25) *
+    avgOverLine(defIndices.length ? defIndices : allIndices, (p) => {
+      const st = statsOf(p);
+      return st.def * 0.75 + st.pas * 0.25;
+    }) *
     mods.def *
     homeBonus;
-  const gk = avgOverLine(gkIndices.length ? gkIndices : allIndices, (p) => p.stats.gk) * homeBonus;
+  const gk = avgOverLine(gkIndices.length ? gkIndices : allIndices, (p) => statsOf(p).gk) * homeBonus;
 
   const attackers = activeSlots
     .filter((s) => {
@@ -695,7 +723,7 @@ export function computeMatchAnalytics(
       .map(([playerId, info]) => {
         const p = allPlayersById.get(playerId);
         if (!p) return null;
-        const effectiveOvr = getEffectiveOvr(p, info.slotPosition);
+        const effectiveOvr = getEffectiveOvr(p, info.slotPosition, club.activeConsumableEffects);
 
         let goals = 0;
         let penaltyGoals = 0;
@@ -988,17 +1016,18 @@ export function simulateDeterministicMatch(
 
     if (incident.forcedSub) {
       if (subsUsed[side] < MAX_INJURY_SUBS_PER_TEAM) {
-        const sub = pickBestInjurySubstitute(benchArr, slot.slotPosition);
+        const sub = pickBestInjurySubstitute(benchArr, slot.slotPosition, club.activeConsumableEffects);
         if (sub) {
           const bIdx = benchArr.findIndex((b) => b.id === sub.id);
           if (bIdx >= 0) benchArr.splice(bIdx, 1);
           subsUsed[side] += 1;
+          const subRoleFit = hasActiveRoleFit(sub.id, club.activeConsumableEffects);
           slotsArr[slotIdx] = {
             slotIndex: slotIdx,
             slotPosition: slot.slotPosition,
             player: sub,
-            compatibility: getPositionCompatibility(sub.position, slot.slotPosition),
-            effectiveOvr: getEffectiveOvr(sub, slot.slotPosition),
+            compatibility: getPositionCompatibility(sub.position, slot.slotPosition, subRoleFit),
+            effectiveOvr: getEffectiveOvr(sub, slot.slotPosition, club.activeConsumableEffects),
           };
           if (isPlayerKnocked(sub) && minute < 78 && rng() < 0.3) {
             scheduledRelapseMinute.set(
@@ -1105,8 +1134,14 @@ export function simulateDeterministicMatch(
       const keeperName = keeper?.name ?? `Portero ${defClub.shortName}`;
       const takerMult = taker ? (atkR.slotMultiplierByPlayerId.get(taker.id) ?? 1) : 1;
       const keeperMult = keeper ? (defR.slotMultiplierByPlayerId.get(keeper.id) ?? 1) : 1;
-      const effTakerAtk = (taker?.stats.atk ?? 60) * takerMult;
-      const effKeeperGk = (keeper?.stats.gk ?? 50) * keeperMult;
+      const takerAtkStat = taker
+        ? getEffectivePlayerStats(taker, atkClub.activeConsumableEffects).atk
+        : 60;
+      const keeperGkStat = keeper
+        ? getEffectivePlayerStats(keeper, defClub.activeConsumableEffects).gk
+        : 50;
+      const effTakerAtk = takerAtkStat * takerMult;
+      const effKeeperGk = keeperGkStat * keeperMult;
       const convProb = Math.max(0.64, Math.min(0.88, 0.76 + (effTakerAtk - effKeeperGk) / 220));
 
       if (rng() < convProb) {
@@ -1155,7 +1190,10 @@ export function simulateDeterministicMatch(
       const keeperName = keeper?.name ?? `Portero ${defClub.shortName}`;
 
       const shooterMult = shooter ? (atkR.slotMultiplierByPlayerId.get(shooter.id) ?? 1) : 1;
-      const effShooterAtk = (shooter?.stats.atk ?? 55) * shooterMult;
+      const shooterAtkStat = shooter
+        ? getEffectivePlayerStats(shooter, atkClub.activeConsumableEffects).atk
+        : 55;
+      const effShooterAtk = shooterAtkStat * shooterMult;
       const shotQuality = (atkR.atk + effShooterAtk) / 2;
       const defenseWall = defR.def * 0.45 + defR.gk * 0.55;
       const goalProb = Math.max(0.14, Math.min(0.45, 0.25 + (shotQuality - defenseWall) / 145));
@@ -1677,14 +1715,28 @@ export function applyMatchSettlement(
     if (suspReason && suspRounds > 0) nextPlayer.suspensionReason = suspReason;
     else delete nextPlayer.suspensionReason;
 
-    // 5. Arcade Mode match performance stat progression (positive gains weighted by age curve)
+    // 5. Arcade Mode match performance stat progression (positive gains weighted by age curve;
+    //    Doble Progresión consumable bypasses 30+ age penalty and adds +1 guaranteed when earning a positive gain)
     const perfChange = perfDeltaByPlayerId.get(p.id);
     if (perfChange) {
       const perfAgeRng = createSeededRng(`perf_age_${match.id}_s${match.season}_r${match.round}_${p.id}`);
-      const effectiveDelta =
-        perfChange.delta > 0
-          ? applyAgeWeightedStatGain(perfChange.delta, nextPlayer.age, perfAgeRng)
-          : perfChange.delta;
+      const ownerClub = clubById.get(p.ownerClubId);
+      const hasDoubleProg = hasActiveDoubleProgression(p.id, ownerClub?.activeConsumableEffects);
+      let effectiveDelta: number;
+      if (perfChange.delta > 0) {
+        if (hasDoubleProg) {
+          // Bypass 30+ age attenuation (effective age <= 29 keeps 100% base gain + young <23 bonus) and add +1 guaranteed
+          const baseWeighted =
+            nextPlayer.age >= 30
+              ? perfChange.delta
+              : applyAgeWeightedStatGain(perfChange.delta, nextPlayer.age, perfAgeRng);
+          effectiveDelta = baseWeighted + 1;
+        } else {
+          effectiveDelta = applyAgeWeightedStatGain(perfChange.delta, nextPlayer.age, perfAgeRng);
+        }
+      } else {
+        effectiveDelta = perfChange.delta;
+      }
       if (effectiveDelta !== 0) {
         const ovrBefore = nextPlayer.ovr;
         const evolvedRaw = applyMatchPerformanceDeltaToPlayer(

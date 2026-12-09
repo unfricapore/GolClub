@@ -126,7 +126,9 @@ export interface PlayerStats {
   dri: number; // Regate (1-99)
 }
 
-export type PlayerProgressionSource = 'match' | 'training' | 'age';
+export type StatKey = keyof PlayerStats;
+
+export type PlayerProgressionSource = 'match' | 'training' | 'age' | 'consumable';
 export type PlayerHealthStatus = 'healthy' | 'knock' | 'injured';
 export type SuspensionReason = 'red_direct' | 'double_yellow' | 'yellow_accumulation';
 
@@ -190,15 +192,100 @@ export interface PendingPack {
   createdAt: number;
 }
 
-/**
- * Extensible pack reward union (currently single-player packs, ready for multi-card or stat boosters).
- */
-export type PackRewardItem = {
-  kind: 'player';
-  player: Player;
+export type ConsumableRarity = 'bronze' | 'silver' | 'gold' | 'diamond';
+
+export type ConsumableCategory =
+  | 'performance'
+  | 'energy_single'
+  | 'energy_squad'
+  | 'medical'
+  | 'discipline'
+  | 'position'
+  | 'special';
+
+export type ConsumableResultContext = 'loss' | 'draw' | 'win_bot' | 'win_human';
+
+export type ConsumableDefId =
+  | 'perf_stat_bronze'
+  | 'ene1_bronze'
+  | 'med_knock_bronze'
+  | 'disc_yellows_bronze'
+  | 'pos_role_1p_bronze'
+  | 'perf_ovr_silver'
+  | 'ene1_silver'
+  | 'enesq_silver'
+  | 'med_physio_silver'
+  | 'disc_appeal_silver'
+  | 'pos_role_3p_silver'
+  | 'spec_tactic_silver'
+  | 'perf_perm_stat_gold'
+  | 'ene1_gold'
+  | 'enesq_gold'
+  | 'med_specialist_gold'
+  | 'disc_partial_pardon_gold'
+  | 'spec_double_prog_gold'
+  | 'perf_perm_ovr_diamond'
+  | 'enesq_full_diamond'
+  | 'med_miracle_diamond'
+  | 'disc_full_pardon_diamond'
+  | 'pos_perm_diamond';
+
+export interface ConsumableItem {
+  id: string;
+  defId: ConsumableDefId;
+  rarity: ConsumableRarity;
+  category: ConsumableCategory;
+  targetStat?: StatKey;
+  createdMatchday?: number;
+}
+
+export interface PendingConsumablePack {
+  id: string;
+  season: number;
+  matchday: number;
+  resultContext: ConsumableResultContext;
+  revealedChoices?: ConsumableItem[];
+}
+
+export type ActivePlayerConsumableEffect = {
+  id: string;
+  defId: ConsumableDefId;
+  kind: 'stat_boost' | 'ovr_boost' | 'role_fit' | 'double_progression';
+  playerId: string;
+  targetStat?: StatKey;
+  amount?: number;
+  remainingMatches: number;
 };
 
-export type ClubMailCategory = 'retirement_notice' | 'youth_promotion' | 'system';
+export type ActiveTeamConsumableEffect = {
+  id: string;
+  defId: ConsumableDefId;
+  kind: 'master_plan';
+  remainingMatches: number;
+};
+
+export type ActiveConsumableEffect =
+  | ActivePlayerConsumableEffect
+  | ActiveTeamConsumableEffect;
+
+/**
+ * Extensible pack reward union (player packs and consumable drops).
+ */
+export type PackRewardItem =
+  | {
+      kind: 'player';
+      player: Player;
+    }
+  | {
+      kind: 'consumable';
+      consumable: ConsumableItem;
+    };
+
+export type ClubMailCategory =
+  | 'retirement_notice'
+  | 'youth_promotion'
+  | 'consumable_pack'
+  | 'system';
 
 export interface ClubMailClaimedPackSummary {
   playerName: string;
@@ -223,6 +310,8 @@ export interface ClubMailMessage {
   packId?: string;
   packType?: PackType;
   claimedSummary?: ClubMailClaimedPackSummary;
+  /** Optional linked post-match 1-of-3 consumable pack ID (auto-cleaned on completion). */
+  consumablePackId?: string;
 }
 
 export interface SponsorContract {
@@ -273,8 +362,11 @@ export interface Club {
   sponsors: SponsorContract[];
   tactics: TacticsConfig;
   standing: ClubStanding;
-  mailbox?: ClubMailMessage[]; // Persistent official club messages (capped at 25)
+  mailbox?: ClubMailMessage[]; // Persistent official club messages (capped at 25 permanent + pending consumable packs)
   pendingPacks?: PendingPack[]; // Unopened player packs awaiting atomic claim
+  consumables?: ConsumableItem[]; // Locker inventory (max 10; human clubs only)
+  pendingConsumablePacks?: PendingConsumablePack[]; // Post-match 1-of-3 consumable packs awaiting choice
+  activeConsumableEffects?: ActiveConsumableEffect[]; // Active temporary match boosts (max 3; human clubs only)
 }
 
 export interface MinigameDailyScore {

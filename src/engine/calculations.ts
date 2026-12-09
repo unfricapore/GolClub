@@ -1,5 +1,9 @@
 import type {
+  ActiveConsumableEffect,
+  ActivePlayerConsumableEffect,
   Club,
+  ClubMailMessage,
+  ConsumableItem,
   CountryCode,
   FormationId,
   LeagueState,
@@ -7,6 +11,7 @@ import type {
   MatchRecord,
   MinigameDailyScore,
   MinigameType,
+  PendingConsumablePack,
   Player,
   PlayerHealthStatus,
   PlayerProgression,
@@ -17,6 +22,7 @@ import type {
   Position,
   PositionLine,
   SponsorContract,
+  StatKey,
   SuspensionReason,
   TicketPriceLevel,
   TransferOffer,
@@ -36,6 +42,11 @@ import {
   getSeasonNaturalDecline,
   SEASON_AGE_PROGRESSION,
 } from '../config/careerBalance';
+import {
+  CONSUMABLE_DEF_MAP,
+  CONSUMABLE_LOCKER_LIMIT,
+  MAX_TEMP_CONSUMABLES_PER_MATCH,
+} from '../config/consumableBalance';
 
 export {
   buildBalancedRandomCrest,
@@ -208,13 +219,15 @@ const OUTFIELD_LINE_INDEX: Record<Exclude<PositionLine, 'POR'>, number> = {
  * Pure centralized rule for out-of-position compatibility and penalty multiplier:
  * - Exact natural position (e.g. ED -> ED, DFC -> DFC): 0% penalty (1.00)
  * - Different role within same line (e.g. MI -> MD, DFC -> LD, DC -> EI): -5% penalty (0.95)
- * - 1 line distance (DEF <-> MED or MED <-> DEL): -10% penalty (0.90)
- * - 2 lines distance (DEF <-> DEL): -30% penalty (0.70)
- * - GK as outfield or outfield as GK: -50% penalty (0.50)
+ *   — cancelled to 0% ONLY when `hasRoleFit` (Ajuste de Rol consumable) is active!
+ * - 1 line distance (DEF <-> MED or MED <-> DEL): -10% penalty (0.90) — never cancelled by Ajuste de Rol
+ * - 2 lines distance (DEF <-> DEL): -30% penalty (0.70) — never cancelled by Ajuste de Rol
+ * - GK as outfield or outfield as GK: -50% penalty (0.50) — never cancelled by Ajuste de Rol
  */
 export function getPositionCompatibility(
   naturalPos: Position,
-  slotPos: Position
+  slotPos: Position,
+  hasRoleFit = false
 ): PositionCompatibility {
   if (naturalPos === slotPos) {
     return {
@@ -244,6 +257,17 @@ export function getPositionCompatibility(
   }
 
   if (naturalLine === slotLine) {
+    if (hasRoleFit) {
+      return {
+        naturalPos,
+        slotPos,
+        multiplier: 1,
+        penaltyPct: 0,
+        isOutOfPosition: false,
+        severity: 'none',
+        lineDistance: 0,
+      };
+    }
     return {
       naturalPos,
       slotPos,
@@ -277,6 +301,141 @@ export function getPositionCompatibility(
     severity: 'severe',
     lineDistance: 2,
   };
+}
+
+// ============================================================================
+// CONSUMABLE EFFECT HELPERS (role_fit, stat_boost, ovr_boost, master_plan, double_progression)
+// ============================================================================
+
+export function getPlayerActiveConsumableEffects(
+  playerId: string | undefined,
+  activeEffects?: readonly ActiveConsumableEffect[]
+): ActivePlayerConsumableEffect[] {
+  if (!playerId || !activeEffects || activeEffects.length === 0) return [];
+  return activeEffects.filter(
+    (e): e is ActivePlayerConsumableEffect =>
+      e.kind !== 'master_plan' && e.playerId === playerId && e.remainingMatches > 0
+  );
+}
+
+export function hasActiveRoleFit(
+  playerId: string | undefined,
+  activeEffects?: readonly ActiveConsumableEffect[]
+): boolean {
+  if (!playerId || !activeEffects || activeEffects.length === 0) return false;
+  return activeEffects.some(
+    (e) => e.kind === 'role_fit' && e.playerId === playerId && e.remainingMatches > 0
+  );
+}
+
+export function hasActiveMasterPlan(
+  activeEffects?: readonly ActiveConsumableEffect[]
+): boolean {
+  if (!activeEffects || activeEffects.length === 0) return false;
+  return activeEffects.some((e) => e.kind === 'master_plan' && e.remainingMatches > 0);
+}
+
+export function hasActiveDoubleProgression(
+  playerId: string | undefined,
+  activeEffects?: readonly ActiveConsumableEffect[]
+): boolean {
+  if (!playerId || !activeEffects || activeEffects.length === 0) return false;
+  return activeEffects.some(
+    (e) => e.kind === 'double_progression' && e.playerId === playerId && e.remainingMatches > 0
+  );
+}
+
+export function hasActivePerformanceBoost(
+  playerId: string | undefined,
+  activeEffects?: readonly ActiveConsumableEffect[]
+): boolean {
+  if (!playerId || !activeEffects || activeEffects.length === 0) return false;
+  return activeEffects.some(
+    (e) =>
+      (e.kind === 'stat_boost' || e.kind === 'ovr_boost' || e.kind === 'double_progression') &&
+      e.playerId === playerId &&
+      e.remainingMatches > 0
+  );
+}
+
+/**
+ * Returns the player's match-effective 5 stats after applying temporary match consumables
+ * (`stat_boost` +3 on targetStat, `ovr_boost` +2 on all 5 stats, capped at 99).
+ */
+export function getEffectivePlayerStats(
+  player: Pick<Player, 'id' | 'stats'>,
+  activeEffects?: readonly ActiveConsumableEffect[]
+): PlayerStats {
+  const playerEffects = getPlayerActiveConsumableEffects(player.id, activeEffects);
+  if (playerEffects.length === 0) return player.stats;
+
+  let next: PlayerStats | null = null;
+  for (const eff of playerEffects) {
+    if (eff.kind === 'stat_boost' && eff.targetStat) {
+      const amt = eff.amount ?? 3;
+      const base: PlayerStats = next ?? { ...player.stats };
+      base[eff.targetStat] = clampStat(base[eff.targetStat] + amt);
+      next = base;
+    } else if (eff.kind === 'ovr_boost') {
+      const amt = eff.amount ?? 2;
+      const base: PlayerStats = next ?? { ...player.stats };
+      base.atk = clampStat(base.atk + amt);
+      base.def = clampStat(base.def + amt);
+      base.gk = clampStat(base.gk + amt);
+      base.pas = clampStat(base.pas + amt);
+      base.dri = clampStat(base.dri + amt);
+      next = base;
+    }
+  }
+  return next ?? player.stats;
+}
+
+/**
+ * Returns the player's boosted base OVR (before out-of-position / knock / fatigue penalties)
+ * incorporating active temporary `stat_boost` (+3 stat) or `ovr_boost` (+2 OVR).
+ */
+export function getBoostedPlayerBaseOvr(
+  player: Pick<Player, 'position' | 'ovr'> & Partial<Pick<Player, 'id' | 'stats'>>,
+  activeEffects?: readonly ActiveConsumableEffect[]
+): number {
+  if (!player.id || !activeEffects || activeEffects.length === 0) return player.ovr;
+  const playerEffects = getPlayerActiveConsumableEffects(player.id, activeEffects);
+  if (playerEffects.length === 0) return player.ovr;
+
+  const ovrBoost = playerEffects.find((e) => e.kind === 'ovr_boost');
+  if (ovrBoost) {
+    return clampStat(player.ovr + (ovrBoost.amount ?? 2));
+  }
+  const statBoost = playerEffects.find((e) => e.kind === 'stat_boost' && e.targetStat);
+  if (statBoost && player.stats) {
+    const boostedStats = getEffectivePlayerStats(
+      { id: player.id, stats: player.stats },
+      activeEffects
+    );
+    return Math.max(player.ovr, calculatePlayerOvr(player.position, boostedStats));
+  }
+  return player.ovr;
+}
+
+/**
+ * Preserves up to `CLUB_MAILBOX_MAX_MESSAGES` (25) permanent club letters (retirements, youth,
+ * player pack rewards) while keeping active pending consumable pack mails alongside them so
+ * unopened post-match consumable packs never evict permanent history.
+ */
+export function pruneClubMailbox(mailbox: readonly ClubMailMessage[] | undefined): ClubMailMessage[] {
+  if (!Array.isArray(mailbox) || mailbox.length === 0) return [];
+  const permanent: ClubMailMessage[] = [];
+  const consumableMails: ClubMailMessage[] = [];
+  for (const msg of mailbox) {
+    if (msg.consumablePackId) {
+      consumableMails.push(msg);
+    } else {
+      permanent.push(msg);
+    }
+  }
+  const cappedPermanent = permanent.slice(0, CLUB_MAILBOX_MAX_MESSAGES);
+  const cappedConsumable = consumableMails.slice(0, 25);
+  return [...cappedConsumable, ...cappedPermanent].sort((a, b) => b.createdAt - a.createdAt);
 }
 
 export const KNOCK_OVR_MULTIPLIER = 0.88; // -12% effective OVR when playing with a knock ('Tocado')
@@ -381,20 +540,23 @@ export function clearPlayerMedicalAndDisciplineForNewSeason(player: Player): Pla
 
 /**
  * Computes the effective OVR of a player when deployed in a given tactical slot.
- * Incorporates out-of-position penalty, -12% knock penalty ('Tocado'), and progressive
- * low-energy fatigue penalty (< 70% stamina).
+ * Incorporates temporary match consumables (`stat_boost`, `ovr_boost`, `role_fit` cancelling -5%),
+ * out-of-position penalty, -12% knock penalty ('Tocado'), and progressive low-energy fatigue penalty.
  */
 export function getEffectiveOvr(
   player: Pick<Player, 'position' | 'ovr'> &
-    Partial<Pick<Player, 'healthStatus' | 'injuryRoundsRemaining' | 'stamina'>>,
-  slotPos: Position
+    Partial<Pick<Player, 'id' | 'stats' | 'healthStatus' | 'injuryRoundsRemaining' | 'stamina'>>,
+  slotPos: Position,
+  activeEffects?: readonly ActiveConsumableEffect[]
 ): number {
-  const { multiplier } = getPositionCompatibility(player.position, slotPos);
+  const roleFit = hasActiveRoleFit(player.id, activeEffects);
+  const { multiplier } = getPositionCompatibility(player.position, slotPos, roleFit);
+  const baseOvr = getBoostedPlayerBaseOvr(player, activeEffects);
   const knockMult = getPlayerHealthStatus(player) === 'knock' ? KNOCK_OVR_MULTIPLIER : 1;
   const energyMult = getEnergyPerformanceMultiplier(player.stamina);
   const totalMult = multiplier * knockMult * energyMult;
-  if (totalMult === 1) return player.ovr;
-  return Math.max(1, Math.round(player.ovr * totalMult));
+  if (totalMult === 1) return baseOvr;
+  return Math.max(1, Math.round(baseOvr * totalMult));
 }
 
 /**
@@ -404,10 +566,11 @@ export function getEffectiveOvr(
 export function getEffectiveTeamOvr(
   starters: (
     | (Pick<Player, 'position' | 'ovr'> &
-        Partial<Pick<Player, 'healthStatus' | 'injuryRoundsRemaining' | 'stamina'>>)
+        Partial<Pick<Player, 'id' | 'stats' | 'healthStatus' | 'injuryRoundsRemaining' | 'stamina'>>)
     | null
   )[],
-  formation: FormationId
+  formation: FormationId,
+  activeEffects?: readonly ActiveConsumableEffect[]
 ): number {
   if (starters.length === 0) return 0;
   const slots = FORMATIONS[formation].slots;
@@ -418,27 +581,35 @@ export function getEffectiveTeamOvr(
   const limit = Math.min(starters.length, slots.length);
   for (let i = 0; i < limit; i++) {
     const p = starters[i];
-    if (p) total += getEffectiveOvr(p, slots[i].position);
+    if (p) total += getEffectiveOvr(p, slots[i].position, activeEffects);
   }
   return Math.round(total / denom);
 }
 
 /**
- * Builds a clear Spanish explanatory tooltip for out-of-position, knock, and/or fatigue penalties.
+ * Builds a clear Spanish explanatory tooltip for out-of-position, knock, fatigue, and/or active consumable boosts.
  */
 export function getOutOfPositionTooltip(
   player: Pick<Player, 'position' | 'ovr'> &
-    Partial<Pick<Player, 'healthStatus' | 'injuryRoundsRemaining' | 'stamina'>>,
-  slotPos: Position
+    Partial<Pick<Player, 'id' | 'stats' | 'healthStatus' | 'injuryRoundsRemaining' | 'stamina'>>,
+  slotPos: Position,
+  activeEffects?: readonly ActiveConsumableEffect[]
 ): string | null {
-  const compat = getPositionCompatibility(player.position, slotPos);
+  const roleFit = hasActiveRoleFit(player.id, activeEffects);
+  const rawCompat = getPositionCompatibility(player.position, slotPos, false);
+  const compat = getPositionCompatibility(player.position, slotPos, roleFit);
   const fatiguePct = getEnergyFatiguePenaltyPct(player.stamina);
   const isKnocked = getPlayerHealthStatus(player) === 'knock';
+  const boostedBaseOvr = getBoostedPlayerBaseOvr(player, activeEffects);
+  const hasOvrBoost = boostedBaseOvr > player.ovr;
+  const roleFitCancelled = roleFit && rawCompat.penaltyPct === 5;
 
-  if (!compat.isOutOfPosition && fatiguePct === 0 && !isKnocked) return null;
+  if (!compat.isOutOfPosition && fatiguePct === 0 && !isKnocked && !hasOvrBoost && !roleFitCancelled) {
+    return null;
+  }
 
-  const effOvr = getEffectiveOvr(player, slotPos);
-  if (compat.isOutOfPosition && fatiguePct === 0 && !isKnocked) {
+  const effOvr = getEffectiveOvr(player, slotPos, activeEffects);
+  if (compat.isOutOfPosition && fatiguePct === 0 && !isKnocked && !hasOvrBoost) {
     const label =
       compat.severity === 'minor'
         ? `Posición secundaria (natural: ${player.position})`
@@ -447,6 +618,12 @@ export function getOutOfPositionTooltip(
   }
 
   const reasons: string[] = [];
+  if (hasOvrBoost) {
+    reasons.push(`Potenciador activo (+${boostedBaseOvr - player.ovr} OVR)`);
+  }
+  if (roleFitCancelled) {
+    reasons.push(`Ajuste de Rol activo (anula -5% en ${slotPos})`);
+  }
   if (compat.isOutOfPosition) {
     const label =
       compat.severity === 'minor'
@@ -859,6 +1036,53 @@ export function applyStatDeltaWithSpillover(
   }
 
   return { updatedStats, appliedChanges };
+}
+
+/**
+ * Balanced permanent +1 OVR jump for "Salto de Calidad" (Diamond):
+ * Increments the player's key position-weighted stats minimally in round-robin order
+ * (cap 99) until `calculatePlayerOvr(position, stats)` reaches exactly `ovr + 1`.
+ */
+export function applyBalancedOvrJump(
+  player: Pick<Player, 'position' | 'stats' | 'ovr'>
+): {
+  updatedStats: PlayerStats;
+  ovrAfter: number;
+  appliedChanges: { statKey: StatKey; delta: number }[];
+} {
+  const currentOvr = calculatePlayerOvr(player.position, player.stats);
+  const targetOvr = Math.min(99, Math.max(player.ovr, currentOvr) + 1);
+  if (player.ovr >= 99 || currentOvr >= 99) {
+    return { updatedStats: player.stats, ovrAfter: player.ovr, appliedChanges: [] };
+  }
+
+  const priority = getStatPriorityForPosition(player.position);
+  const updatedStats: PlayerStats = { ...player.stats };
+  const changeMap = new Map<StatKey, number>();
+
+  let guard = 0;
+  while (calculatePlayerOvr(player.position, updatedStats) < targetOvr && guard < 25) {
+    let progressed = false;
+    // Cycle across the top key stats (skipping stats already at 99)
+    for (const key of priority) {
+      if (updatedStats[key] >= 99) continue;
+      updatedStats[key] = clampStat(updatedStats[key] + 1);
+      changeMap.set(key, (changeMap.get(key) ?? 0) + 1);
+      progressed = true;
+      if (calculatePlayerOvr(player.position, updatedStats) >= targetOvr) {
+        break;
+      }
+    }
+    if (!progressed) break;
+    guard++;
+  }
+
+  const ovrAfter = calculatePlayerOvr(player.position, updatedStats);
+  const appliedChanges = priority
+    .filter((k) => (changeMap.get(k) ?? 0) > 0)
+    .map((k) => ({ statKey: k, delta: changeMap.get(k)! }));
+
+  return { updatedStats, ovrAfter, appliedChanges };
 }
 
 export const STAT_SHORT_LABELS: Record<keyof PlayerStats, string> = {
@@ -1753,10 +1977,12 @@ const compactedTransferHistory = (league.transferHistory ?? []).slice(0, 60).map
 });
 
 const compactedClubs = (league.clubs ?? []).map((c) => {
-  if (!c.mailbox || c.mailbox.length <= CLUB_MAILBOX_MAX_MESSAGES) return c;
+  const prunedMail = pruneClubMailbox(c.mailbox);
+  const mailChanged = c.mailbox ? prunedMail.length !== c.mailbox.length : false;
+  if (!mailChanged) return c;
   return {
     ...c,
-    mailbox: c.mailbox.slice(0, CLUB_MAILBOX_MAX_MESSAGES),
+    mailbox: prunedMail,
   };
 });
 
@@ -1897,26 +2123,86 @@ export function migrateLeagueState(league: LeagueState): LeagueState {
   let clubsChanged = false;
   const migratedClubs = (league.clubs ?? []).map((c) => {
     const sanitized = sanitizeClubCrestConfig(c.crest, c.crestShape, c.crestPattern);
+    const prunedMail = pruneClubMailbox(c.mailbox);
     const hasValidMailbox =
-      Array.isArray(c.mailbox) && c.mailbox.length <= CLUB_MAILBOX_MAX_MESSAGES;
+      Array.isArray(c.mailbox) && c.mailbox.length === prunedMail.length;
     const hasValidPacks = Array.isArray(c.pendingPacks);
+
+    const sanitizeConsumablesList = (raw?: ConsumableItem[]): ConsumableItem[] =>
+      Array.isArray(raw)
+        ? raw
+            .filter((item) => item && typeof item.id === 'string' && Boolean(CONSUMABLE_DEF_MAP[item.defId]))
+            .slice(0, CONSUMABLE_LOCKER_LIMIT)
+        : [];
+
+    const sanitizePendingConsumablePacks = (raw?: PendingConsumablePack[]): PendingConsumablePack[] =>
+      Array.isArray(raw)
+        ? raw
+            .filter((pk) => pk && typeof pk.id === 'string' && typeof pk.matchday === 'number')
+            .map((pk) => {
+              const validChoices = Array.isArray(pk.revealedChoices)
+                ? pk.revealedChoices.filter(
+                    (it) => it && typeof it.id === 'string' && Boolean(CONSUMABLE_DEF_MAP[it.defId])
+                  )
+                : undefined;
+              return validChoices && validChoices.length > 0
+                ? { ...pk, revealedChoices: validChoices }
+                : { id: pk.id, season: pk.season, matchday: pk.matchday, resultContext: pk.resultContext };
+            })
+        : [];
+
+    const sanitizeActiveEffects = (raw?: ActiveConsumableEffect[]): ActiveConsumableEffect[] =>
+      Array.isArray(raw)
+        ? raw
+            .filter(
+              (eff) =>
+                eff &&
+                typeof eff.id === 'string' &&
+                Boolean(CONSUMABLE_DEF_MAP[eff.defId]) &&
+                typeof eff.remainingMatches === 'number' &&
+                eff.remainingMatches > 0
+            )
+            .slice(0, MAX_TEMP_CONSUMABLES_PER_MATCH)
+        : [];
+
+    const cleanConsumables = c.isBot ? [] : sanitizeConsumablesList(c.consumables);
+    const cleanPendingConsPacks = c.isBot ? [] : sanitizePendingConsumablePacks(c.pendingConsumablePacks);
+    const cleanActiveEffects = c.isBot ? [] : sanitizeActiveEffects(c.activeConsumableEffects);
+
+    const hasValidConsumables =
+      c.isBot
+        ? !c.consumables?.length && !c.pendingConsumablePacks?.length && !c.activeConsumableEffects?.length
+        : (c.consumables === undefined || c.consumables.length === cleanConsumables.length) &&
+          (c.pendingConsumablePacks === undefined ||
+            c.pendingConsumablePacks.length === cleanPendingConsPacks.length) &&
+          (c.activeConsumableEffects === undefined ||
+            c.activeConsumableEffects.length === cleanActiveEffects.length);
+
     const alreadySynced =
       Boolean(c.crest) &&
       isClubCrestConfigEqual(c.crest!, sanitized) &&
       c.crestShape === sanitized.shape &&
       c.crestPattern === sanitized.pattern &&
       hasValidMailbox &&
-      hasValidPacks;
+      hasValidPacks &&
+      hasValidConsumables;
     if (alreadySynced) return c;
     clubsChanged = true;
-    return {
+    const nextClub: Club = {
       ...c,
       crest: sanitized,
       crestShape: sanitized.shape,
       crestPattern: sanitized.pattern,
-      mailbox: Array.isArray(c.mailbox) ? c.mailbox.slice(0, CLUB_MAILBOX_MAX_MESSAGES) : [],
+      mailbox: prunedMail,
       pendingPacks: Array.isArray(c.pendingPacks) ? c.pendingPacks : [],
     };
+    if (cleanConsumables.length > 0) nextClub.consumables = cleanConsumables;
+    else delete nextClub.consumables;
+    if (cleanPendingConsPacks.length > 0) nextClub.pendingConsumablePacks = cleanPendingConsPacks;
+    else delete nextClub.pendingConsumablePacks;
+    if (cleanActiveEffects.length > 0) nextClub.activeConsumableEffects = cleanActiveEffects;
+    else delete nextClub.activeConsumableEffects;
+    return nextClub;
   });
 
   const hasHistory = Array.isArray(league.transferHistory);

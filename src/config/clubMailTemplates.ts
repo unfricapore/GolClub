@@ -1,5 +1,6 @@
-import type { Club, Player } from '../types/game';
+import type { Club, ConsumableResultContext, Player } from '../types/game';
 import { getPositionFullName } from '../engine/calculations';
+import { RESULT_CONTEXT_LABELS } from '../config/consumableBalance';
 
 export interface MailDraft {
   subject: string;
@@ -238,4 +239,31 @@ export function buildFranchiseStayMessage(player: Player, club: Club): MailDraft
 
   const fn = pickTemplate(templates, `franchise_stay_${club.id}_${player.id}`);
   return fn(player, club);
+}
+
+/**
+ * Post-match letter delivering a 1-of-3 Consumable Pack to human clubs after round settlement.
+ * Automatically removed from the mailbox once the manager picks 1 of 3 (or discards on full locker).
+ */
+export function buildConsumablePackMail(
+  club: Club,
+  matchday: number,
+  resultContext: ConsumableResultContext,
+  scoreSummary?: string
+): MailDraft {
+  const resultLabel = RESULT_CONTEXT_LABELS[resultContext];
+  const scoreNote = scoreSummary ? ` (${scoreSummary})` : '';
+  const bonusFlavor =
+    resultContext === 'win_human'
+      ? '¡Gran victoria frente a un rival humano! Tus probabilidades de cartas Oro y Diamante han subido al máximo.'
+      : resultContext === 'win_bot'
+        ? 'Buena victoria en liga. El vestuario recibe un sobre con mejores opciones de Plata, Oro y Diamante.'
+        : resultContext === 'draw'
+          ? 'Un punto sumado en la jornada. Abre tu sobre para preparar el próximo encuentro.'
+          : 'Toca levantarse en la siguiente jornada. Abre tu sobre táctico para rearmar al equipo.';
+
+  return {
+    subject: `Sobre de Consumibles · Jornada ${matchday}`,
+    body: `Hola ${club.managerName},\n\nTras el cierre de la Jornada ${matchday} (${resultLabel}${scoreNote}), el cuerpo técnico de ${club.clubName} ha preparado tu Sobre de Consumibles post-partido.\n\n${bonusFlavor}\n\nÁbrelo aquí debajo para elegir 1 de las 3 cartas disponibles y guardarla en tu Taquilla.`,
+  };
 }

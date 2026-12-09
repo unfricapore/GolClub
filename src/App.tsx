@@ -30,6 +30,7 @@ import type {
   PackType,
   PendingPack,
   Player,
+  Position,
   TabId,
   TicketPriceLevel,
   UserProfile,
@@ -45,11 +46,14 @@ import {
 import { createDemoLeagueState, generatePackRewardPlayer } from './engine/generators';
 import {
   advanceArcadePhase,
+  applyClubConsumable,
   approvePendingMember,
   cancelDirectTransferOffer,
   cancelMarketBid,
+  claimConsumablePackChoice,
   completeCurrentRound,
   createNewLeagueLobby,
+  discardClubConsumable,
   getArcadeRequiredReadyClubs,
   getArcadeRoundPhase,
   isArcadeLeague,
@@ -62,6 +66,7 @@ import {
   resolveManualMarketAndRotate,
   respondCpuOffer,
   respondDirectTransferOffer,
+  revealPendingConsumablePack,
   sendDirectTransferOffer,
   setClubTicketPrice,
   setLeagueFranchisePlayerEnabled,
@@ -117,6 +122,7 @@ import {
 import { RetirementStayModal } from './components/RetirementStayModal';
 import { FranchiseStayModal } from './components/FranchiseStayModal';
 import { PackOpeningModal } from './components/packs/PackOpeningModal';
+import { ConsumablePackModal } from './components/consumables/ConsumablePackModal';
 import { warmupPackAudio } from './utils/packAudio';
 import { sfx } from './components/AudioFx';
 
@@ -172,6 +178,10 @@ export default function App() {
   const [activePackOpening, setActivePackOpening] = useState<{
     pack: PendingPack;
     rewards: PackRewardItem[];
+  } | null>(null);
+  const [activeConsumablePackOpening, setActiveConsumablePackOpening] = useState<{
+    packId: string;
+    skipAnimation: boolean;
   } | null>(null);
   const [activeMinigame, setActiveMinigame] = useState<MinigameType | null>(null);
   const [activeMatchId, setActiveMatchId] = useState<string | null>(null);
@@ -655,6 +665,173 @@ export default function App() {
       })();
     },
     [mutateActiveLeague, user?.uid]
+  );
+
+  // Post-Match 1-of-3 Consumable Pack opening (strict anti-reroll):
+  // - If revealedChoices already persisted -> 0 Firestore writes, open choice screen immediately.
+  // - Otherwise -> 1 atomic write persisting the 3 distinct cards, then play agile ~1.0s opening.
+  const handleOpenConsumablePack = useCallback(
+    (packId: string) => {
+      const lg = activeLeagueRef.current;
+      const uid = user?.uid;
+      if (!lg || !uid) return;
+      const myClubObj = lg.clubs.find((c) => c.userId === uid && !c.isBot);
+      if (!myClubObj) return;
+      const existingPack = (myClubObj.pendingConsumablePacks ?? []).find((pk) => pk.id === packId);
+      if (!existingPack) return;
+
+      warmupPackAudio();
+
+      if (
+        Array.isArray(existingPack.revealedChoices) &&
+        existingPack.revealedChoices.length === 3
+      ) {
+        setShowMailboxModal(false);
+        setActiveConsumablePackOpening({ packId, skipAnimation: true });
+        return;
+      }
+
+      void (async () => {
+        let revealedOk = false;
+        const ok = await mutateActiveLeague(
+          (cur) => {
+            const res = revealPendingConsumablePack(cur, myClubObj.id, packId);
+            revealedOk = Boolean(res.pack && res.pack.revealedChoices?.length === 3);
+            return res.league;
+          },
+          {
+            conflictMode: 'merge_retry',
+            allowMemberInPreseason: true,
+            actionKey: 'open_consumable_pack',
+            actionName: 'open_consumable_pack',
+          }
+        );
+        if (ok && revealedOk) {
+          setShowMailboxModal(false);
+          setActiveConsumablePackOpening({ packId, skipAnimation: false });
+        }
+      })();
+    },
+    [mutateActiveLeague, user?.uid]
+  );
+
+  const handleConfirmConsumablePackChoice = useCallback(
+    async (choiceId: string | null, replaceConsumableId?: string): Promise<boolean> => {
+      const lg = activeLeagueRef.current;
+      const uid = user?.uid;
+      const openState = activeConsumablePackOpening;
+      if (!lg || !uid || !openState) return false;
+      const myClubObj = lg.clubs.find((c) => c.userId === uid && !c.isBot);
+      if (!myClubObj) return false;
+
+      let errorMsg: string | undefined;
+      let claimOk = false;
+      const ok = await mutateActiveLeague(
+        (cur) => {
+          const res = claimConsumablePackChoice(
+            cur,
+            myClubObj.id,
+            openState.packId,
+            choiceId,
+            replaceConsumableId
+          );
+          claimOk = res.ok;
+          errorMsg = res.errorMessage;
+          return res.ok ? res.league : cur;
+        },
+        {
+          conflictMode: 'merge_retry',
+          allowMemberInPreseason: true,
+          actionKey: 'claim_consumable_pack',
+          actionName: 'claim_consumable_pack',
+        }
+      );
+
+      if (ok && claimOk) {
+        setActiveConsumablePackOpening(null);
+        showToast(
+          'info',
+          choiceId === null
+            ? 'Has descartado las 3 cartas del sobre.'
+            : replaceConsumableId
+              ? 'Consumible sustituido y guardado en tu Taquilla.'
+              : 'Consumible guardado en tu Taquilla.'
+        );
+        return true;
+      }
+      if (errorMsg) {
+        showToast('error', errorMsg);
+      }
+      return false;
+    },
+    [activeConsumablePackOpening, mutateActiveLeague, showToast, user?.uid]
+  );
+
+  const handleApplyConsumable = useCallback(
+    async (
+      consumableId: string,
+      target?: { playerId?: string; targetPosition?: Position }
+    ): Promise<boolean> => {
+      const lg = activeLeagueRef.current;
+      const uid = user?.uid;
+      if (!lg || !uid) return false;
+      const myClubObj = lg.clubs.find((c) => c.userId === uid && !c.isBot);
+      if (!myClubObj) return false;
+
+      let summaryMsg: string | undefined;
+      let errorMsg: string | undefined;
+      let appliedOk = false;
+      const ok = await mutateActiveLeague(
+        (cur) => {
+          const res = applyClubConsumable(cur, myClubObj.id, consumableId, target);
+          appliedOk = res.ok;
+          summaryMsg = res.summary;
+          errorMsg = res.errorMessage;
+          return res.ok ? res.league : cur;
+        },
+        {
+          conflictMode: 'merge_retry',
+          allowMemberInPreseason: true,
+          actionKey: 'apply_consumable',
+          actionName: 'apply_consumable',
+        }
+      );
+
+      if (ok && appliedOk) {
+        showToast('info', summaryMsg ?? 'Consumible aplicado correctamente.');
+        return true;
+      }
+      if (errorMsg) {
+        showToast('error', errorMsg);
+      }
+      return false;
+    },
+    [mutateActiveLeague, showToast, user?.uid]
+  );
+
+  const handleDiscardConsumable = useCallback(
+    async (consumableId: string): Promise<boolean> => {
+      const lg = activeLeagueRef.current;
+      const uid = user?.uid;
+      if (!lg || !uid) return false;
+      const myClubObj = lg.clubs.find((c) => c.userId === uid && !c.isBot);
+      if (!myClubObj) return false;
+
+      const ok = await mutateActiveLeague(
+        (cur) => discardClubConsumable(cur, myClubObj.id, consumableId).league,
+        {
+          conflictMode: 'merge_retry',
+          allowMemberInPreseason: true,
+          actionKey: 'discard_consumable',
+          actionName: 'discard_consumable',
+        }
+      );
+      if (ok) {
+        showToast('info', 'Consumible descartado de tu Taquilla.');
+      }
+      return ok;
+    },
+    [mutateActiveLeague, showToast, user?.uid]
   );
 
   // TODO: Quitar handler temporal de pruebas de sobres en Modo Demo cuando termine la QA
@@ -1795,6 +1972,8 @@ export default function App() {
                 actionName: 'toggle_for_sale',
               });
             }}
+            onApplyConsumable={handleApplyConsumable}
+            onDiscardConsumable={handleDiscardConsumable}
           />
         )}
 
@@ -2073,6 +2252,7 @@ export default function App() {
           busyAction={busyAction}
           onMarkRead={handleMarkMailRead}
           onOpenPack={handleOpenPendingPack}
+          onOpenConsumablePack={handleOpenConsumablePack}
           onClose={() => setShowMailboxModal(false)}
         />
       )}
@@ -2108,6 +2288,24 @@ export default function App() {
           onComplete={() => setActivePackOpening(null)}
         />
       )}
+
+      {/* Agile 1-of-3 Post-Match Consumable Pack Modal (anti-reroll + Locker Full 10/10 management) */}
+      {activeConsumablePackOpening && (() => {
+        const liveConsumablePack = (myClub.pendingConsumablePacks ?? []).find(
+          (pk) => pk.id === activeConsumablePackOpening.packId
+        );
+        if (!liveConsumablePack || !liveConsumablePack.revealedChoices?.length) return null;
+        return (
+          <ConsumablePackModal
+            pack={liveConsumablePack}
+            club={myClub}
+            skipOpeningAnimation={activeConsumablePackOpening.skipAnimation}
+            busyAction={busyAction}
+            onConfirmChoice={handleConfirmConsumablePackChoice}
+            onClose={() => setActiveConsumablePackOpening(null)}
+          />
+        );
+      })()}
     </div>
   );
 }

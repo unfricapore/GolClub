@@ -1,4 +1,5 @@
 import type {
+  ActiveConsumableEffect,
   Club,
   ClubCrestConfig,
   CountryCode,
@@ -22,6 +23,7 @@ import {
   getEffectiveOvr,
   getPositionCompatibility,
   getTrainingRoundKey,
+  hasActiveRoleFit,
   isPlayerAvailableForMatch,
   isPlayerKnocked,
   SPONSOR_CATALOG,
@@ -718,7 +720,8 @@ function solveMinAssignment(cost: number[][], rows: number, cols: number): numbe
  */
 export function buildAutoLineup(
   players: Player[],
-  formation: FormationId
+  formation: FormationId,
+  activeEffects?: readonly ActiveConsumableEffect[]
 ): { starterIds: string[]; benchIds: string[] } {
   const slots = FORMATIONS[formation].slots;
   if (players.length === 0) {
@@ -740,11 +743,12 @@ export function buildAutoLineup(
 
   const MAX_SCORE = 100_000_000;
   const scoreSlotPlayer = (slotPos: Position, player: Player): number => {
-    const compat = getPositionCompatibility(player.position, slotPos);
-    const effOvr = getEffectiveOvr(player, slotPos);
+    const roleFit = hasActiveRoleFit(player.id, activeEffects);
+    const compat = getPositionCompatibility(player.position, slotPos, roleFit);
+    const effOvr = getEffectiveOvr(player, slotPos, activeEffects);
     const healthyBonus = isPlayerKnocked(player) ? 0 : 200;
     // Strict lexicographical priority:
-    // 1) Total effective OVR (including -12% knock penalty)
+    // 1) Total effective OVR (including active boosts, role fit, and -12% knock penalty)
     // 2) Lower out-of-position penalty
     // 3) Healthy preference over knocked + stamina tie-breaker
     return (
