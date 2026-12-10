@@ -1,12 +1,25 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, ArrowLeftRight, Check, GripVertical, Info, RotateCcw, Save, Sparkles, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowLeftRight,
+  Check,
+  GripVertical,
+  Info,
+  RotateCcw,
+  Save,
+  Sparkles,
+  Users,
+  X,
+} from 'lucide-react';
 import type {
   Club,
+  ConsumableItem,
   FormationId,
   LeagueState,
   Mentality,
   Player,
   PlayerTier,
+  Position,
   PositionLine,
 } from '../types/game';
 import {
@@ -17,23 +30,38 @@ import {
   getEffectiveTeamOvr,
   getFatigueTooltip,
   getOutOfPositionTooltip,
+  getPlayerActiveConsumableEffects,
   getPlayerAgeStage,
   getPositionCompatibility,
   getPositionFullName,
   getPositionLine,
   getTierLabel,
+  hasActiveMasterPlan,
+  hasActiveRoleFit,
   isPlayerAvailableForMatch,
   isPlayerKnocked,
   POSITION_TACTICAL_ORDER,
 } from '../engine/calculations';
 import { ENERGY_BALANCE, getEnergyFatiguePenaltyPct } from '../config/careerBalance';
+import {
+  CONSUMABLE_LOCKER_LIMIT,
+  MAX_TEMP_CONSUMABLES_PER_MATCH,
+} from '../config/consumableBalance';
 import { getCountryInfo } from '../engine/nationalities';
 import { buildAutoLineup } from '../engine/generators';
+import { getEligibleConsumablesForPlayer } from '../engine/leagueActions';
 import { CountryFlag } from '../components/CountryFlag';
 import { CustomSelect } from '../components/CustomSelect';
 import { PlayerProgressionBadge } from '../components/PlayerProgressionBadge';
 import { PlayerStatusBadges } from '../components/PlayerStatusBadges';
 import { StarterSubstituteModal } from '../components/StarterSubstituteModal';
+import {
+  ConsumableCardsIcon,
+  ConsumableEffectMicroBadge,
+} from '../components/consumables/ConsumableVisual';
+import { ApplyConsumableModal } from '../components/consumables/ApplyConsumableModal';
+import { ConsumablesLockerTab } from '../components/consumables/ConsumablesLockerTab';
+import { PlayerConsumableModal } from '../components/consumables/PlayerConsumableModal';
 import {
   getOvrBadgeClass,
   getStatBadgeClass,
@@ -53,6 +81,11 @@ interface SquadTabProps {
     benchIds: string[]
   ) => Promise<boolean> | boolean | void;
   onToggleForSale: (playerId: string) => void;
+  onApplyConsumable?: (
+    consumableId: string,
+    target?: { playerId?: string; targetPosition?: Position }
+  ) => Promise<boolean> | boolean | void;
+  onDiscardConsumable?: (consumableId: string) => Promise<boolean> | boolean | void;
 }
 
 const MENTALITIES: { id: Mentality; label: string }[] = [
@@ -74,31 +107,31 @@ const TIER_GUIDE_ITEMS: {
   range: string;
   desc: string;
 }[] = [
-  {
-    tier: 'bronze',
-    label: 'Bronce',
-    range: '0–59',
-    desc: 'Jugadores base de plantilla, canteranos y piezas de rotación inicial.',
-  },
-  {
-    tier: 'silver',
-    label: 'Plata',
-    range: '60–75',
-    desc: 'Titulares sólidos y regulares que sostienen la competitividad en liga.',
-  },
-  {
-    tier: 'gold',
-    label: 'Oro',
-    range: '76–90',
-    desc: 'Estrellas determinantes capaces de inclinar partidos decisivos.',
-  },
-  {
-    tier: 'diamond',
-    label: 'Diamante',
-    range: '91–99',
-    desc: 'Élite absoluta del campeonato y cracks generacionales de máximo impacto.',
-  },
-];
+    {
+      tier: 'bronze',
+      label: 'Bronce',
+      range: '0–59',
+      desc: 'Jugadores base de plantilla, canteranos y piezas de rotación inicial.',
+    },
+    {
+      tier: 'silver',
+      label: 'Plata',
+      range: '60–75',
+      desc: 'Titulares sólidos y regulares que sostienen la competitividad en liga.',
+    },
+    {
+      tier: 'gold',
+      label: 'Oro',
+      range: '76–90',
+      desc: 'Estrellas determinantes capaces de inclinar partidos decisivos.',
+    },
+    {
+      tier: 'diamond',
+      label: 'Diamante',
+      range: '91–99',
+      desc: 'Élite absoluta del campeonato y cracks generacionales de máximo impacto.',
+    },
+  ];
 
 type RosterSortKey =
   | 'name'
@@ -184,7 +217,12 @@ export const SquadTab: React.FC<SquadTabProps> = ({
   busyAction,
   onUpdateTactics,
   onToggleForSale,
+  onApplyConsumable,
+  onDiscardConsumable,
 }) => {
+  const [subTab, setSubTab] = useState<'lineup' | 'consumables'>('lineup');
+  const [applyingConsumable, setApplyingConsumable] = useState<ConsumableItem | null>(null);
+  const [consumableTargetPlayerId, setConsumableTargetPlayerId] = useState<string | null>(null);
   const [selectedPlayerId, setSelectedPlayerId] = useState<string | null>(null);
   const [substituteModalSlotIdx, setSubstituteModalSlotIdx] = useState<number | null>(null);
   const [activeDrag, setActiveDrag] = useState<ActiveDrag | null>(null);
@@ -313,21 +351,42 @@ export const SquadTab: React.FC<SquadTabProps> = ({
   );
 
   const slots = FORMATIONS[draftTactics.formation].slots;
+  const activeConsumableEffects = myClub.activeConsumableEffects ?? [];
+  const lockerConsumables = myClub.consumables ?? [];
+  const masterPlanEffect = useMemo(
+    () => activeConsumableEffects.find((e) => e.kind === 'master_plan' && e.remainingMatches > 0) ?? null,
+    [activeConsumableEffects]
+  );
+
+  const eligibleConsumableCountByPlayerId = useMemo(() => {
+    const map = new Map<string, number>();
+    if (lockerConsumables.length === 0) return map;
+    for (const p of myPlayers) {
+      map.set(p.id, getEligibleConsumablesForPlayer(myClub, p).length);
+    }
+    return map;
+  }, [lockerConsumables.length, myClub, myPlayers]);
+
+  const consumableTargetPlayer = useMemo(
+    () => (consumableTargetPlayerId ? playerMap.get(consumableTargetPlayerId) ?? null : null),
+    [consumableTargetPlayerId, playerMap]
+  );
 
   const teamOvr = useMemo(
-    () => getEffectiveTeamOvr(starters, draftTactics.formation),
-    [starters, draftTactics.formation]
+    () => getEffectiveTeamOvr(starters, draftTactics.formation, activeConsumableEffects),
+    [starters, draftTactics.formation, activeConsumableEffects]
   );
 
   const outOfPosCount = useMemo(() => {
     let count = 0;
     for (let i = 0; i < Math.min(starters.length, slots.length); i++) {
-      if (getPositionCompatibility(starters[i].position, slots[i].position).isOutOfPosition) {
+      const roleFit = hasActiveRoleFit(starters[i].id, activeConsumableEffects);
+      if (getPositionCompatibility(starters[i].position, slots[i].position, roleFit).isOutOfPosition) {
         count++;
       }
     }
     return count;
-  }, [starters, slots]);
+  }, [starters, slots, activeConsumableEffects]);
 
   const totalSeasonSalary = myPlayers.reduce((acc, p) => acc + p.seasonSalary, 0);
   const salaryPerRound = calculateProratedSalaryExpense(myPlayers, league.totalRounds || 18);
@@ -596,7 +655,7 @@ export const SquadTab: React.FC<SquadTabProps> = ({
   };
 
   const handleFormationChange = (formation: FormationId) => {
-    const auto = buildAutoLineup(myPlayers, formation);
+    const auto = buildAutoLineup(myPlayers, formation, activeConsumableEffects);
     setDraftTactics((prev) => ({
       ...prev,
       formation,
@@ -608,7 +667,7 @@ export const SquadTab: React.FC<SquadTabProps> = ({
   };
 
   const handleAutoPick = () => {
-    const auto = buildAutoLineup(myPlayers, draftTactics.formation);
+    const auto = buildAutoLineup(myPlayers, draftTactics.formation, activeConsumableEffects);
     setDraftTactics((prev) => ({
       ...prev,
       starterIds: auto.starterIds,
@@ -745,20 +804,17 @@ export const SquadTab: React.FC<SquadTabProps> = ({
         <button
           type="button"
           onClick={() => handleSortClick(key)}
-          className={`inline-flex items-center gap-1 font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-            align === 'right' ? 'justify-end ml-auto' : 'justify-start'
-          } ${
-            isActive
+          className={`inline-flex items-center gap-1 font-semibold transition-colors cursor-pointer whitespace-nowrap ${align === 'right' ? 'justify-end ml-auto' : 'justify-start'
+            } ${isActive
               ? 'text-[var(--text-primary)]'
               : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-          }`}
+            }`}
         >
           <span>{label}</span>
           <span
             aria-hidden="true"
-            className={`text-[9px] leading-none ${
-              isActive ? 'text-[var(--accent-bright)] opacity-100' : 'opacity-35'
-            }`}
+            className={`text-[9px] leading-none ${isActive ? 'text-[var(--accent-bright)] opacity-100' : 'opacity-35'
+              }`}
           >
             {isActive ? (sortDir === 'asc' ? '▲' : '▼') : '▼'}
           </span>
@@ -769,884 +825,1081 @@ export const SquadTab: React.FC<SquadTabProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Top Row: Interactive Tactical Pitch + Bench & Mentality Controls */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Tactical Pitch (7 cols) */}
-        <section className="lg:col-span-7 bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-5">
-          <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-            <div>
-              <h2 className="font-display text-2xl font-bold text-[var(--text-primary)]">
-                Pizarra Táctica · Once Titular
-              </h2>
-              <p className="text-xs text-[var(--text-secondary)] flex flex-wrap items-center gap-x-1.5 gap-y-1">
-                <span>
-                  Media del once:{' '}
-                  <strong
-                    data-testid="team-effective-ovr"
-                    className="font-mono text-[var(--text-primary)]"
-                  >
-                    {teamOvr} OVR
-                  </strong>
-                </span>
-                {outOfPosCount > 0 && (
-                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[rgba(220,38,38,0.14)] border border-[#EF4444]/60 text-[10px] font-semibold text-[#DC2626] dark:text-[#FCA5A5]">
-                    ⚠ {outOfPosCount} fuera de pos.
-                  </span>
-                )}
-                <span>· Haz clic en un titular para elegir suplente o arrastra para intercambiar posiciones</span>
-              </p>
-            </div>
+      {/* Sub-navigation bar: Alineación y Plantilla | Consumibles */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div
+          role="tablist"
+          aria-label="Secciones de Plantilla"
+          className="inline-flex items-center gap-1 p-1 rounded-xl bg-[var(--bg-card)] border border-[var(--border-subtle)]"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subTab === 'lineup'}
+            onClick={() => setSubTab('lineup')}
+            data-testid="squad-subtab-lineup"
+            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${subTab === 'lineup'
+              ? 'bg-[var(--bg-highlight)] border border-[var(--accent-primary)]/45 text-[var(--accent-bright)] shadow-2xs'
+              : 'border border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+              }`}
+          >
+            <Users className="w-4 h-4" />
+            <span>Alineación y Plantilla</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subTab === 'consumables'}
+            onClick={() => setSubTab('consumables')}
+            data-testid="squad-subtab-consumables"
+            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${subTab === 'consumables'
+              ? 'bg-[var(--bg-highlight)] border border-[var(--accent-primary)]/45 text-[var(--accent-bright)] shadow-2xs'
+              : 'border border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+              }`}
+          >
+            <ConsumableCardsIcon className="w-4 h-4" />
+            <span>Consumibles</span>
+            {(lockerConsumables.length > 0 || activeConsumableEffects.length > 0) && (
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[var(--bg-highlight)] border border-[var(--accent-bright)]/40 font-mono text-[10px] font-bold text-[var(--accent-bright)] tabular-nums">
+                {lockerConsumables.length}/{CONSUMABLE_LOCKER_LIMIT}
+                {activeConsumableEffects.length > 0 && ` · ${activeConsumableEffects.length}⚡`}
+              </span>
+            )}
+          </button>
+        </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <CustomSelect
-                ariaLabel="Formación táctica"
-                compact
-                className="min-w-[125px]"
-                value={draftTactics.formation}
-                onChange={(val) => handleFormationChange(val as FormationId)}
-                options={(Object.keys(FORMATIONS) as FormationId[]).map((f) => ({
-                  value: f,
-                  label: FORMATIONS[f].label,
-                }))}
-              />
-              <button
-                type="button"
-                onClick={handleAutoPick}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--text-primary)] rounded-lg transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <Sparkles className="w-3.5 h-3.5 text-[var(--accent-bright)]" />
-                Auto-11
-              </button>
-              {hasUnsavedChanges && (
-                <button
-                  type="button"
-                  onClick={handleDiscardDraft}
-                  disabled={isSavingLineup}
-                  title="Descartar cambios sin guardar"
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] rounded-lg transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  Descartar
-                </button>
-              )}
-              <button
-                type="button"
-                data-testid="save-lineup-btn"
-                disabled={!hasUnsavedChanges || isSavingLineup}
-                onClick={() => void handleSaveLineup()}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
-                  hasUnsavedChanges && !isSavingLineup
-                    ? 'bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white shadow-sm cursor-pointer'
-                    : 'bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-muted)] opacity-65 cursor-not-allowed'
-                }`}
-              >
-                {justSaved && !hasUnsavedChanges ? (
-                  <>
-                    <Check className="w-3.5 h-3.5 text-[var(--accent-bright)]" />
-                    Guardada
-                  </>
-                ) : (
-                  <>
-                    <Save className="w-3.5 h-3.5" />
-                    {isSavingLineup ? 'Guardando...' : 'Guardar alineación'}
-                  </>
-                )}
-              </button>
+        {activeConsumableEffects.length > 0 && subTab === 'lineup' && (
+          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-strong)] text-xs">
+            <span className="font-mono font-bold text-[var(--accent-bright)] tabular-nums">
+              Activos {activeConsumableEffects.length}/{MAX_TEMP_CONSUMABLES_PER_MATCH}
+            </span>
+            <div className="flex items-center gap-1">
+              {activeConsumableEffects.map((eff) => (
+                <ConsumableEffectMicroBadge key={eff.id} effect={eff} size={20} />
+              ))}
             </div>
           </div>
+        )}
+      </div>
 
-          {hasUnsavedChanges && (
-            <div className="mb-3 px-3 py-2 rounded-lg bg-[rgba(234,179,8,0.12)] border border-[#EAB308]/45 flex flex-wrap items-center justify-between gap-2 text-xs text-[#92400E] dark:text-[#FDE68A]">
-              <span>
-                Tienes cambios tácticos sin guardar. Pulsa <strong>Guardar alineación</strong> para aplicarlos.
-              </span>
-            </div>
-          )}
+      {/* =====================================================================
+          SUBTAB 2: PLANTILLA -> CONSUMIBLES (TAQUILLA 10/10 & ACTIVOS 3/3)
+          ===================================================================== */}
+      {subTab === 'consumables' && (
+        <ConsumablesLockerTab
+          lockerConsumables={lockerConsumables}
+          activeConsumableEffects={activeConsumableEffects}
+          playerMap={playerMap}
+          busyAction={busyAction}
+          onSelectToApply={setApplyingConsumable}
+          onDiscardConsumable={onDiscardConsumable}
+        />
+      )}
 
-          {(() => {
-            const availableCount = myPlayers.filter((p) => isPlayerAvailableForMatch(p)).length;
-            const unavailableStarters = starters.filter((p) => !isPlayerAvailableForMatch(p));
-            if (availableCount < 7) {
-              return (
-                <div className="mb-3 px-3 py-2.5 rounded-lg bg-[#FEE2E2] dark:bg-[#991B1B]/35 border border-[#EF4444]/60 flex items-start gap-2 text-xs text-[#991B1B] dark:text-[#FECACA]">
-                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                  <span>
-                    <strong>Riesgo de incomparecencia (0–3):</strong> solo tienes{' '}
-                    <strong>{availableCount}</strong> jugadores disponibles (mínimo 7). Ficha o espera recuperaciones antes del partido.
-                  </span>
-                </div>
-              );
-            }
-            if (unavailableStarters.length > 0 || availableCount < 11) {
-              return (
-                <div className="mb-3 px-3 py-2 rounded-lg bg-[#FEF3C7] dark:bg-[#B45309]/25 border border-[#F59E0B]/55 flex flex-wrap items-center justify-between gap-2 text-xs text-[#92400E] dark:text-[#FDE68A]">
-                  <div className="flex items-start gap-2">
-                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+      {/* =====================================================================
+          SUBTAB 1: ALINEACIÓN Y PLANTILLA
+          ===================================================================== */}
+      {subTab === 'lineup' && (
+        <>
+          {/* Top Row: Interactive Tactical Pitch + Bench & Mentality Controls */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            {/* Tactical Pitch (7 cols) */}
+            <section className="lg:col-span-7 bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-5">
+              <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                <div>
+                  <h2 className="font-display text-2xl font-bold text-[var(--text-primary)]">
+                    Pizarra Táctica · Once Titular
+                  </h2>
+                  <p className="text-xs text-[var(--text-secondary)] flex flex-wrap items-center gap-x-1.5 gap-y-1">
                     <span>
-                      {unavailableStarters.length > 0
-                        ? `Tu XI incluye ${unavailableStarters.length} ${unavailableStarters.length === 1 ? 'jugador no disponible' : 'jugadores no disponibles'} (${unavailableStarters.map((p) => p.name).join(', ')}). Si no los cambias, el segundo entrenador cubrirá su puesto automáticamente.`
-                        : `Solo dispones de ${availableCount}/11 futbolistas sanos y sin sanción; los huecos vacíos contarán con media 0.`}
+                      Media del once:{' '}
+                      <strong
+                        data-testid="team-effective-ovr"
+                        className="font-mono text-[var(--text-primary)]"
+                      >
+                        {teamOvr} OVR
+                      </strong>
                     </span>
-                  </div>
-                </div>
-              );
-            }
-            return null;
-          })()}
-
-          {/* Interactive 2D Mowed-Grass Pitch (taller vertical ratio on mobile so 4-5 lines never overlap) */}
-          <div className="relative w-full min-h-[490px] sm:min-h-0 sm:aspect-[16/11] pitch-stripes rounded-lg border-2 border-[#14532D] overflow-visible select-none">
-            {/* Clipped pitch markings */}
-            <div className="absolute inset-0 rounded-[6px] overflow-hidden pointer-events-none">
-              <div className="absolute inset-3 border border-white/50 rounded-sm" />
-              <div className="absolute left-3 right-3 top-1/2 border-t border-white/50" />
-              <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-20 h-20 rounded-full border border-white/50" />
-              <div className="absolute left-1/2 top-3 -translate-x-1/2 w-40 h-14 border-b border-x border-white/50" />
-              <div className="absolute left-1/2 bottom-3 -translate-x-1/2 w-40 h-14 border-t border-x border-white/50" />
-            </div>
-
-            {slots.map((slot, idx) => {
-              const player = starters[idx];
-              if (!player) return null;
-              const isSelected = selectedPlayerId === player.id || substituteModalSlotIdx === idx;
-              const isDragging = activeDrag?.playerId === player.id;
-              const isDropHighlight = overPlayerId === player.id && !isDragging;
-              const compat = getPositionCompatibility(player.position, slot.position);
-              const effOvr = getEffectiveOvr(player, slot.position);
-              const outOfPos = compat.isOutOfPosition;
-              const isMinor = compat.severity === 'minor';
-              const isSevere = compat.severity === 'severe' || compat.severity === 'critical';
-              const fatiguePct = getEnergyFatiguePenaltyPct(player.stamina);
-              const isFatigued = fatiguePct > 0;
-              const isHeavyFatigue = player.stamina < 30;
-              const tooltip = getOutOfPositionTooltip(player, slot.position) ?? undefined;
-              const slotFullName = getPositionFullName(slot.position);
-
-              const isUnavailable = !isPlayerAvailableForMatch(player);
-              const isKnocked = isPlayerKnocked(player);
-              const avatarFrameClass = isDropHighlight
-                ? 'ring-3 ring-[#4ADE80] bg-[#4ADE80]/30 shadow-[0_0_20px_rgba(74,222,128,0.8)]'
-                : isSelected
-                  ? 'ring-3 ring-[#FDE047] bg-[#FDE047]'
-                  : isUnavailable
-                    ? 'ring-2 ring-[#EF4444] bg-[#DC2626]/40 shadow-[0_0_16px_rgba(239,68,68,0.85)] opacity-85'
-                    : isKnocked || isHeavyFatigue
-                      ? 'ring-2 ring-[#F59E0B] bg-[#F59E0B]/25 shadow-[0_0_12px_rgba(245,158,11,0.65)]'
-                      : outOfPos
-                        ? isSevere
-                          ? 'ring-2 ring-[#EF4444] bg-[#EF4444]/30 shadow-[0_0_14px_rgba(239,68,68,0.75)]'
-                          : isMinor
-                            ? 'ring-2 ring-[#FBBF24]/80 bg-[#FBBF24]/20 shadow-[0_0_10px_rgba(251,191,36,0.45)]'
-                            : 'ring-2 ring-[#F59E0B] bg-[#F59E0B]/25 shadow-[0_0_12px_rgba(245,158,11,0.6)]'
-                        : 'bg-[#0B1410]/70';
-
-              const ovrBadgeClass = outOfPos
-                ? isSevere
-                  ? 'bg-[#DC2626] border border-[#FCA5A5] text-white shadow-sm'
-                  : isMinor
-                    ? 'bg-[#B45309]/95 border border-[#FCD34D] text-[#FEF9C3] shadow-sm'
-                    : 'bg-[#D97706] border border-[#FDE68A] text-[#FFFBEB] shadow-sm'
-                : isHeavyFatigue
-                  ? 'bg-[#DC2626] border border-[#FCA5A5] text-white shadow-sm'
-                  : isFatigued
-                    ? 'bg-[#B45309] border border-[#FCD34D] text-[#FEF9C3] shadow-sm'
-                    : 'bg-[#0B1410] text-white';
-
-              const penaltyPillClass = isSevere
-                ? 'bg-[rgba(220,38,38,0.34)] border border-[#EF4444] text-[#FEE2E2] shadow-[0_1px_6px_rgba(220,38,38,0.45)]'
-                : isMinor
-                  ? 'bg-[rgba(245,158,11,0.22)] border border-[#FBBF24]/80 text-[#FEF3C7] shadow-[0_1px_4px_rgba(245,158,11,0.28)]'
-                  : 'bg-[rgba(217,119,6,0.34)] border border-[#F59E0B] text-[#FEF3C7] shadow-[0_1px_6px_rgba(217,119,6,0.4)]';
-
-              const countryName = getCountryInfo(player.nationality).name;
-
-              return (
-                <button
-                  key={`${slot.position}_${idx}`}
-                  type="button"
-                  data-drop-player-id={player.id}
-                  data-testid={`pitch-slot-${idx}`}
-                  onPointerDown={(e) => handlePlayerPointerDown(player.id, e)}
-                  onContextMenu={(e) => {
-                    if (activeDragRef.current || pendingDragRef.current) e.preventDefault();
-                  }}
-                  onClick={() => handleStarterClick(idx, player.id)}
-                  title={
-                    tooltip ??
-                    `${player.name} (${countryName}, ${player.age} años) · ${slot.position} (${slotFullName}) · Energía ${player.stamina}%`
-                  }
-                  aria-label={
-                    tooltip
-                      ? `${player.name} (${countryName}, ${player.age} años). ${tooltip}`
-                      : `${player.name} (${countryName}, ${player.age} años, ${slot.position} - ${slotFullName}, OVR ${effOvr})`
-                  }
-                  style={{ left: `${slot.x}%`, top: `${slot.y}%` }}
-                  className={`absolute -translate-x-1/2 -translate-y-1/2 flex flex-col items-center group cursor-grab active:cursor-grabbing touch-pan-y select-none transition-transform ${
-                    isDragging
-                      ? 'opacity-35 scale-95 z-10'
-                      : isDropHighlight
-                        ? 'scale-110 z-30'
-                        : isSelected
-                          ? 'scale-110 z-20'
-                          : 'hover:scale-105 z-10'
-                  }`}
-                >
-                  {/* Visual hover/focus tooltip for out-of-position, knock, or low-energy fatigue */}
-                  {tooltip && !isDragging && (
-                    <span
-                      role="tooltip"
-                      className="pointer-events-none opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity absolute -top-9 left-1/2 -translate-x-1/2 px-2 py-1 rounded-md bg-[#09120D]/95 border border-white/20 text-[10px] font-medium text-white whitespace-nowrap shadow-xl z-40"
-                    >
-                      {tooltip}
-                    </span>
-                  )}
-
-                  <div className={`relative rounded-md p-0.5 transition-all ${avatarFrameClass}`}>
-                    <span className="sm:hidden block">
-                      <PlayerAvatar
-                        seed={player.avatarSeed}
-                        tier={getTierFromOvr(player.ovr)}
-                        primaryColor={myClub.primaryColor}
-                        secondaryColor={myClub.secondaryColor}
-                        size={32}
-                      />
-                    </span>
-                    <span className="hidden sm:block">
-                      <PlayerAvatar
-                        seed={player.avatarSeed}
-                        tier={getTierFromOvr(player.ovr)}
-                        primaryColor={myClub.primaryColor}
-                        secondaryColor={myClub.secondaryColor}
-                        size={36}
-                      />
-                    </span>
-                    <span
-                      className={`absolute -top-1 -right-1 sm:-top-1.5 sm:-right-1.5 px-1 font-mono text-[9px] sm:text-[10px] font-bold leading-tight rounded tabular-nums ${ovrBadgeClass}`}
-                    >
-                      {effOvr}
-                    </span>
-                    {player.progression && (
-                      <span className="hidden sm:inline-flex absolute -bottom-1.5 -left-1.5">
-                        <PlayerProgressionBadge player={player} compact />
+                    {outOfPosCount > 0 && (
+                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[rgba(220,38,38,0.14)] border border-[#EF4444]/60 text-[10px] font-semibold text-[#DC2626] dark:text-[#FCA5A5]">
+                        ⚠ {outOfPosCount} fuera de pos.
                       </span>
                     )}
-                  </div>
+                    <span>· Haz clic en un titular para elegir suplente o arrastra para intercambiar posiciones</span>
+                  </p>
+                </div>
 
-                  <div className="mt-0.5 inline-flex items-center gap-0.5 sm:gap-1 px-1 sm:px-1.5 py-[1px] sm:py-0.5 bg-[#0B1410]/85 rounded text-[9px] sm:text-[10px] font-semibold text-white whitespace-nowrap max-w-[64px] sm:max-w-[104px]">
-                    <span className="hidden sm:inline-flex shrink-0">
-                      <CountryFlag code={player.nationality} size={12} showTooltip={false} />
-                    </span>
-                    <span className="truncate">
-                      {player.name.split(' ').slice(1).join(' ') || player.name}
-                    </span>
-                  </div>
-
-                  {isUnavailable || isKnocked ? (
-                    <div className="mt-0.5">
-                      <PlayerStatusBadges player={player} compact />
-                    </div>
-                  ) : outOfPos ? (
-                    <div
-                      className={`mt-0.5 inline-flex items-center gap-0.5 text-[8px] sm:text-[9px] font-mono font-bold px-1 sm:px-1.5 py-[1px] sm:py-0.5 rounded backdrop-blur-[2px] whitespace-nowrap ${penaltyPillClass}`}
+                <div className="flex flex-wrap items-center gap-2">
+                  <CustomSelect
+                    ariaLabel="Formación táctica"
+                    compact
+                    className="min-w-[125px]"
+                    value={draftTactics.formation}
+                    onChange={(val) => handleFormationChange(val as FormationId)}
+                    options={(Object.keys(FORMATIONS) as FormationId[]).map((f) => ({
+                      value: f,
+                      label: FORMATIONS[f].label,
+                    }))}
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAutoPick}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--text-primary)] rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 text-[var(--accent-bright)]" />
+                    Auto-11
+                  </button>
+                  {hasUnsavedChanges && (
+                    <button
+                      type="button"
+                      onClick={handleDiscardDraft}
+                      disabled={isSavingLineup}
+                      title="Descartar cambios sin guardar"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] rounded-lg transition-colors cursor-pointer whitespace-nowrap"
                     >
-                      {!isMinor && <span className="hidden sm:inline">⚠</span>}
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      Descartar
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    data-testid="save-lineup-btn"
+                    disabled={!hasUnsavedChanges || isSavingLineup}
+                    onClick={() => void handleSaveLineup()}
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${hasUnsavedChanges && !isSavingLineup
+                      ? 'bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white shadow-sm cursor-pointer'
+                      : 'bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-muted)] opacity-65 cursor-not-allowed'
+                      }`}
+                  >
+                    {justSaved && !hasUnsavedChanges ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-[var(--accent-bright)]" />
+                        Guardada
+                      </>
+                    ) : (
+                      <>
+                        <Save className="w-3.5 h-3.5" />
+                        {isSavingLineup ? 'Guardando...' : 'Guardar alineación'}
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              {hasUnsavedChanges && (
+                <div className="mb-3 px-3 py-2 rounded-lg bg-[rgba(234,179,8,0.12)] border border-[#EAB308]/45 flex flex-wrap items-center justify-between gap-2 text-xs text-[#92400E] dark:text-[#FDE68A]">
+                  <span>
+                    Tienes cambios tácticos sin guardar. Pulsa <strong>Guardar alineación</strong> para aplicarlos.
+                  </span>
+                </div>
+              )}
+
+              {(() => {
+                const availableCount = myPlayers.filter((p) => isPlayerAvailableForMatch(p)).length;
+                const unavailableStarters = starters.filter((p) => !isPlayerAvailableForMatch(p));
+                if (availableCount < 7) {
+                  return (
+                    <div className="mb-3 px-3 py-2.5 rounded-lg bg-[#FEE2E2] dark:bg-[#991B1B]/35 border border-[#EF4444]/60 flex items-start gap-2 text-xs text-[#991B1B] dark:text-[#FECACA]">
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                       <span>
-                        {slot.position} -{compat.penaltyPct}%
+                        <strong>Riesgo de incomparecencia (0–3):</strong> solo tienes{' '}
+                        <strong>{availableCount}</strong> jugadores disponibles (mínimo 7). Ficha o espera recuperaciones antes del partido.
                       </span>
                     </div>
-                  ) : isFatigued ? (
-                    <div
-                      className={`mt-0.5 inline-flex items-center gap-0.5 text-[8px] sm:text-[9px] font-mono font-bold px-1 rounded whitespace-nowrap ${
-                        isHeavyFatigue
-                          ? 'bg-[#DC2626]/85 text-white'
-                          : 'bg-[#B45309]/85 text-[#FEF3C7]'
-                      }`}
-                    >
-                      <span>{slot.position}</span>
-                      <span>· {player.stamina}%</span>
+                  );
+                }
+                if (unavailableStarters.length > 0 || availableCount < 11) {
+                  return (
+                    <div className="mb-3 px-3 py-2 rounded-lg bg-[#FEF3C7] dark:bg-[#B45309]/25 border border-[#F59E0B]/55 flex flex-wrap items-center justify-between gap-2 text-xs text-[#92400E] dark:text-[#FDE68A]">
+                      <div className="flex items-start gap-2">
+                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                        <span>
+                          {unavailableStarters.length > 0
+                            ? `Tu XI incluye ${unavailableStarters.length} ${unavailableStarters.length === 1 ? 'jugador no disponible' : 'jugadores no disponibles'} (${unavailableStarters.map((p) => p.name).join(', ')}). Si no los cambias, el segundo entrenador cubrirá su puesto automáticamente.`
+                            : `Solo dispones de ${availableCount}/11 futbolistas sanos y sin sanción; los huecos vacíos contarán con media 0.`}
+                        </span>
+                      </div>
                     </div>
-                  ) : (
-                    <div className="mt-0.5 text-[8px] sm:text-[9px] font-mono text-[#D1FAE5] bg-[#0B1410]/70 px-1 rounded whitespace-nowrap">
-                      <span>{slot.position}</span>
-                      <span className="hidden sm:inline"> · {player.stamina}%</span>
+                  );
+                }
+                return null;
+              })()}
+
+              {/* Interactive 2D Mowed-Grass Pitch (taller vertical ratio on mobile so 4-5 lines never overlap) */}
+              <div className="relative w-full min-h-[490px] sm:min-h-0 sm:aspect-[16/11] pitch-stripes rounded-lg border-2 border-[#14532D] overflow-visible select-none">
+                {/* Clipped pitch markings */}
+                <div className="absolute inset-0 rounded-[6px] overflow-hidden pointer-events-none">
+                  <div className="absolute inset-3 border border-white/50 rounded-sm" />
+                  <div className="absolute left-3 right-3 top-1/2 border-t border-white/50" />
+                  <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-20 h-20 rounded-full border border-white/50" />
+                  <div className="absolute left-1/2 top-3 -translate-x-1/2 w-40 h-14 border-b border-x border-white/50" />
+                  <div className="absolute left-1/2 bottom-3 -translate-x-1/2 w-40 h-14 border-t border-x border-white/50" />
+                </div>
+
+                {slots.map((slot, idx) => {
+                  const player = starters[idx];
+                  if (!player) return null;
+                  const isSelected = selectedPlayerId === player.id || substituteModalSlotIdx === idx;
+                  const isDragging = activeDrag?.playerId === player.id;
+                  const isDropHighlight = overPlayerId === player.id && !isDragging;
+                  const roleFit = hasActiveRoleFit(player.id, activeConsumableEffects);
+                  const compat = getPositionCompatibility(player.position, slot.position, roleFit);
+                  const effOvr = getEffectiveOvr(player, slot.position, activeConsumableEffects);
+                  const playerEffects = getPlayerActiveConsumableEffects(
+                    player.id,
+                    activeConsumableEffects
+                  );
+                  const outOfPos = compat.isOutOfPosition;
+                  const isMinor = compat.severity === 'minor';
+                  const isSevere = compat.severity === 'severe' || compat.severity === 'critical';
+                  const fatiguePct = getEnergyFatiguePenaltyPct(player.stamina);
+                  const isFatigued = fatiguePct > 0;
+                  const isHeavyFatigue = player.stamina < 30;
+                  const tooltip =
+                    getOutOfPositionTooltip(player, slot.position, activeConsumableEffects) ?? undefined;
+                  const slotFullName = getPositionFullName(slot.position);
+
+                  const isUnavailable = !isPlayerAvailableForMatch(player);
+                  const isKnocked = isPlayerKnocked(player);
+                  const avatarFrameClass = isDropHighlight
+                    ? 'ring-3 ring-[#4ADE80] bg-[#4ADE80]/30 shadow-[0_0_20px_rgba(74,222,128,0.8)]'
+                    : isSelected
+                      ? 'ring-3 ring-[#FDE047] bg-[#FDE047]'
+                      : isUnavailable
+                        ? 'ring-2 ring-[#EF4444] bg-[#DC2626]/40 shadow-[0_0_16px_rgba(239,68,68,0.85)] opacity-85'
+                        : isKnocked || isHeavyFatigue
+                          ? 'ring-2 ring-[#F59E0B] bg-[#F59E0B]/25 shadow-[0_0_12px_rgba(245,158,11,0.65)]'
+                          : outOfPos
+                            ? isSevere
+                              ? 'ring-2 ring-[#EF4444] bg-[#EF4444]/30 shadow-[0_0_14px_rgba(239,68,68,0.75)]'
+                              : isMinor
+                                ? 'ring-2 ring-[#FBBF24]/80 bg-[#FBBF24]/20 shadow-[0_0_10px_rgba(251,191,36,0.45)]'
+                                : 'ring-2 ring-[#F59E0B] bg-[#F59E0B]/25 shadow-[0_0_12px_rgba(245,158,11,0.6)]'
+                            : 'bg-[#0B1410]/70';
+
+                  const ovrBadgeClass = outOfPos
+                    ? isSevere
+                      ? 'bg-[#DC2626] border border-[#FCA5A5] text-white shadow-sm'
+                      : isMinor
+                        ? 'bg-[#B45309]/95 border border-[#FCD34D] text-[#FEF9C3] shadow-sm'
+                        : 'bg-[#D97706] border border-[#FDE68A] text-[#FFFBEB] shadow-sm'
+                    : isHeavyFatigue
+                      ? 'bg-[#DC2626] border border-[#FCA5A5] text-white shadow-sm'
+                      : isFatigued
+                        ? 'bg-[#B45309] border border-[#FCD34D] text-[#FEF9C3] shadow-sm'
+                        : 'bg-[#0B1410] text-white';
+
+                  const penaltyPillClass = isSevere
+                    ? 'bg-[rgba(220,38,38,0.34)] border border-[#EF4444] text-[#FEE2E2] shadow-[0_1px_6px_rgba(220,38,38,0.45)]'
+                    : isMinor
+                      ? 'bg-[rgba(245,158,11,0.22)] border border-[#FBBF24]/80 text-[#FEF3C7] shadow-[0_1px_4px_rgba(245,158,11,0.28)]'
+                      : 'bg-[rgba(217,119,6,0.34)] border border-[#F59E0B] text-[#FEF3C7] shadow-[0_1px_6px_rgba(217,119,6,0.4)]';
+
+                  const countryName = getCountryInfo(player.nationality).name;
+
+                  return (
+                    <button
+                      key={`${slot.position}_${idx}`}
+                      type="button"
+                      data-drop-player-id={player.id}
+                      data-testid={`pitch-slot-${idx}`}
+                      onPointerDown={(e) => handlePlayerPointerDown(player.id, e)}
+                      onContextMenu={(e) => {
+                        if (activeDragRef.current || pendingDragRef.current) e.preventDefault();
+                      }}
+                      onClick={() => handleStarterClick(idx, player.id)}
+                      title={
+                        tooltip ??
+                        `${player.name} (${countryName}, ${player.age} años) · ${slot.position} (${slotFullName}) · Energía ${Math.round(player.stamina)}%`
+                      }
+                      aria-label={
+                        tooltip
+                          ? `${player.name} (${countryName}, ${player.age} años). ${tooltip}`
+                          : `${player.name} (${countryName}, ${player.age} años, ${slot.position} - ${slotFullName}, OVR ${effOvr})`
+                      }
+                      style={{ left: `${slot.x}%`, top: `${slot.y}%` }}
+                      className={`absolute -translate-x-1/2 -translate-y-1/2 flex flex-col items-center group cursor-grab active:cursor-grabbing touch-pan-y select-none transition-transform ${isDragging
+                        ? 'opacity-35 scale-95 z-10'
+                        : isDropHighlight
+                          ? 'scale-110 z-30'
+                          : isSelected
+                            ? 'scale-110 z-20'
+                            : 'hover:scale-105 z-10'
+                        }`}
+                    >
+                      {/* Visual hover/focus tooltip for out-of-position, knock, or low-energy fatigue */}
+                      {tooltip && !isDragging && (
+                        <span
+                          role="tooltip"
+                          className="pointer-events-none opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity absolute -top-9 left-1/2 -translate-x-1/2 px-2 py-1 rounded-md bg-[#09120D]/95 border border-white/20 text-[10px] font-medium text-white whitespace-nowrap shadow-xl z-40"
+                        >
+                          {tooltip}
+                        </span>
+                      )}
+
+                      <div className={`relative rounded-md p-0.5 transition-all ${avatarFrameClass}`}>
+                        <span className="sm:hidden block">
+                          <PlayerAvatar
+                            seed={player.avatarSeed}
+                            tier={getTierFromOvr(player.ovr)}
+                            primaryColor={myClub.primaryColor}
+                            secondaryColor={myClub.secondaryColor}
+                            size={32}
+                          />
+                        </span>
+                        <span className="hidden sm:block">
+                          <PlayerAvatar
+                            seed={player.avatarSeed}
+                            tier={getTierFromOvr(player.ovr)}
+                            primaryColor={myClub.primaryColor}
+                            secondaryColor={myClub.secondaryColor}
+                            size={36}
+                          />
+                        </span>
+                        <span
+                          className={`absolute -top-1 -right-1 sm:-top-1.5 sm:-right-1.5 px-1 font-mono text-[9px] sm:text-[10px] font-bold leading-tight rounded tabular-nums ${ovrBadgeClass}`}
+                        >
+                          {effOvr}
+                        </span>
+                        {player.progression && (
+                          <span className="hidden sm:inline-flex absolute -bottom-1.5 -left-1.5">
+                            <PlayerProgressionBadge player={player} compact />
+                          </span>
+                        )}
+                        {playerEffects.length > 0 && (
+                          <span className="inline-flex items-center gap-0.5 absolute -top-1.5 -left-1.5 z-20">
+                            {playerEffects.slice(0, 2).map((eff) => (
+                              <ConsumableEffectMicroBadge key={eff.id} effect={eff} size={18} />
+                            ))}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="mt-0.5 inline-flex items-center gap-0.5 sm:gap-1 px-1 sm:px-1.5 py-[1px] sm:py-0.5 bg-[#0B1410]/85 rounded text-[9px] sm:text-[10px] font-semibold text-white whitespace-nowrap max-w-[64px] sm:max-w-[104px]">
+                        <span className="hidden sm:inline-flex shrink-0">
+                          <CountryFlag code={player.nationality} size={12} showTooltip={false} />
+                        </span>
+                        <span className="truncate">
+                          {player.name.split(' ').slice(1).join(' ') || player.name}
+                        </span>
+                      </div>
+
+                      {isUnavailable || isKnocked ? (
+                        <div className="mt-0.5">
+                          <PlayerStatusBadges player={player} compact />
+                        </div>
+                      ) : outOfPos ? (
+                        <div
+                          className={`mt-0.5 inline-flex items-center gap-0.5 text-[8px] sm:text-[9px] font-mono font-bold px-1 sm:px-1.5 py-[1px] sm:py-0.5 rounded backdrop-blur-[2px] whitespace-nowrap ${penaltyPillClass}`}
+                        >
+                          {!isMinor && <span className="hidden sm:inline">⚠</span>}
+                          <span>
+                            {slot.position} -{compat.penaltyPct}%
+                          </span>
+                        </div>
+                      ) : isFatigued ? (
+                        <div
+                          className={`mt-0.5 inline-flex items-center gap-0.5 text-[8px] sm:text-[9px] font-mono font-bold px-1 rounded whitespace-nowrap ${isHeavyFatigue
+                            ? 'bg-[#DC2626]/85 text-white'
+                            : 'bg-[#B45309]/85 text-[#FEF3C7]'
+                            }`}
+                        >
+                          <span>{slot.position}</span>
+                          <span>· {Math.round(player.stamina)}%</span>
+                        </div>
+                      ) : (
+                        <div className="mt-0.5 text-[8px] sm:text-[9px] font-mono text-[#D1FAE5] bg-[#0B1410]/70 px-1 rounded whitespace-nowrap">
+                          <span>{slot.position}</span>
+                          <span className="hidden sm:inline"> · {Math.round(player.stamina)}%</span>
+                        </div>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+
+            {/* Mentality + Bench + Wage Bill (5 cols) */}
+            <section className="lg:col-span-5 space-y-5">
+              {/* Mentality Selector (clean titles only + Plan Maestro active indicator) */}
+              <div className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-4 sm:p-5">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="font-display text-xl font-bold text-[var(--text-primary)]">
+                    Mentalidad del Equipo
+                  </h3>
+                  {masterPlanEffect && (
+                    <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[#17281F] border border-[#CBD5E1]/60 text-[10px] font-mono font-bold text-[#E2E8F0]">
+                      <ConsumableEffectMicroBadge effect={masterPlanEffect} size={18} />
+                      <span>Plan Maestro</span>
                     </div>
                   )}
-                </button>
-              );
-            })}
-          </div>
-        </section>
-
-        {/* Mentality + Bench + Wage Bill (5 cols) */}
-        <section className="lg:col-span-5 space-y-5">
-          {/* Mentality Selector (clean titles only) */}
-          <div className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-4 sm:p-5">
-            <h3 className="font-display text-xl font-bold text-[var(--text-primary)]">
-              Mentalidad del Equipo
-            </h3>
-            <div className="mt-3 grid grid-cols-3 gap-2">
-              {MENTALITIES.map((m) => {
-                const active = draftTactics.mentality === m.id;
-                return (
-                  <button
-                    key={m.id}
-                    type="button"
-                    onClick={() => {
-                      setDraftTactics((prev) => ({ ...prev, mentality: m.id }));
-                      setJustSaved(false);
-                    }}
-                    className={`py-2.5 px-2 rounded-lg border text-center transition-colors cursor-pointer ${
-                      active
-                        ? 'bg-[var(--bg-highlight)] border-[var(--accent-primary)] text-[var(--accent-bright)] shadow-2xs'
-                        : 'bg-[var(--bg-elevated)] border-[var(--border-inner)] text-[var(--text-secondary)] hover:border-[var(--accent-primary)]/60 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
-                    }`}
-                  >
-                    <div className="text-xs sm:text-sm font-bold leading-none">{m.label}</div>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Substitutes Bench */}
-          <div className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-5">
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="font-display text-xl font-bold text-[var(--text-primary)]">
-                Banquillo (
-                {benchPosFilter === 'ALL'
-                  ? bench.length
-                  : `${filteredBench.length}/${bench.length}`}
-                )
-              </h3>
-              {activeDrag ? (
-                <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#22C55E]">
-                  <ArrowLeftRight className="w-3.5 h-3.5" />
-                  Suelta sobre un jugador
-                </span>
-              ) : (
-                selectedPlayerId && (
-                  <span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--accent-bright)]">
-                    <ArrowLeftRight className="w-3.5 h-3.5" />
-                    Elige con quién cambiar
-                  </span>
-                )
-              )}
-            </div>
-            <p className="text-xs text-[var(--text-secondary)] mt-0.5">
-              Los suplentes recuperan +{ENERGY_BALANCE.benchRecovery}% energía en cada partido para rotar.
-            </p>
-
-            {/* Bench Position Filter (POR, DEF, MED, DEL) — ordered by OVR desc */}
-            <div
-              role="group"
-              aria-label="Filtrar suplentes por posición"
-              className="mt-3 flex flex-wrap items-center gap-1 p-1 bg-[var(--bg-pill)] border border-[var(--border-inner)] rounded-lg w-full"
-            >
-              {(['ALL', 'POR', 'DEF', 'MED', 'DEL'] as const).map((pos) => {
-                const count = pos === 'ALL' ? bench.length : benchLineCounts[pos];
-                const isActive = benchPosFilter === pos;
-                return (
-                  <button
-                    key={pos}
-                    type="button"
-                    data-testid={`bench-filter-${pos}`}
-                    onClick={() => setBenchPosFilter(pos)}
-                    className={`flex-1 min-w-[50px] inline-flex items-center justify-center gap-1 px-2 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                      isActive
-                        ? 'bg-[var(--bg-card)] dark:bg-[#1E3529] text-[var(--text-primary)] shadow-xs'
-                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                    }`}
-                  >
-                    <span>{pos === 'ALL' ? 'Todos' : pos}</span>
-                    <span
-                      className={`font-mono text-[10px] tabular-nums ${
-                        isActive ? 'text-[var(--accent-bright)]' : 'opacity-65'
-                      }`}
-                    >
-                      {count}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="mt-3 space-y-2 max-h-[250px] overflow-y-auto match-scrollbar pr-1">
-              {filteredBench.length === 0 ? (
-                <div className="py-6 px-3 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-inner)] text-center text-xs text-[var(--text-secondary)]">
-                  {bench.length === 0
-                    ? 'No tienes suplentes en el banquillo.'
-                    : `No hay suplentes en la línea ${benchPosFilter}.`}
                 </div>
-              ) : (
-                filteredBench.map((p) => {
-                const isAvailable = isPlayerAvailableForMatch(p);
-                const isSelected = selectedPlayerId === p.id;
-                const isDragging = activeDrag?.playerId === p.id;
-                const isDropHighlight = overPlayerId === p.id && !isDragging;
-                const tier = getTierFromOvr(p.ovr);
-                const tierTheme = TIER_STYLES[tier];
-                return (
-                  <button
-                    key={p.id}
-                    type="button"
-                    disabled={!isAvailable}
-                    aria-disabled={!isAvailable}
-                    data-drop-player-id={isAvailable ? p.id : undefined}
-                    data-testid={`bench-player-${p.id}`}
-                    title={
-                      !isAvailable
-                        ? 'No disponible para alinear (lesionado o sancionado)'
-                        : undefined
-                    }
-                    onPointerDown={(e) => {
-                      if (!isAvailable) return;
-                      handlePlayerPointerDown(p.id, e);
-                    }}
-                    onContextMenu={(e) => {
-                      if (activeDragRef.current || pendingDragRef.current) e.preventDefault();
-                    }}
-                    onClick={() => {
-                      if (!isAvailable) return;
-                      handleSelectForSwap(p.id);
-                    }}
-                    className={`w-full p-2.5 rounded-lg border flex items-center justify-between gap-2.5 text-left transition-all select-none ${
-                      !isAvailable
-                        ? 'bg-[#FEF2F2]/75 dark:bg-[#450A0A]/30 border-[#EF4444]/45 opacity-65 cursor-not-allowed'
-                        : `cursor-grab active:cursor-grabbing touch-pan-y ${
-                            isDragging
-                              ? 'opacity-40 scale-[0.98]'
+                <div className="mt-3 grid grid-cols-3 gap-2">
+                  {MENTALITIES.map((m) => {
+                    const active = draftTactics.mentality === m.id;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => {
+                          setDraftTactics((prev) => ({ ...prev, mentality: m.id }));
+                          setJustSaved(false);
+                        }}
+                        className={`py-2.5 px-2 rounded-lg border text-center transition-colors cursor-pointer ${active
+                          ? 'bg-[var(--bg-highlight)] border-[var(--accent-primary)] text-[var(--accent-bright)] shadow-2xs'
+                          : 'bg-[var(--bg-elevated)] border-[var(--border-inner)] text-[var(--text-secondary)] hover:border-[var(--accent-primary)]/60 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                          }`}
+                      >
+                        <div className="text-xs sm:text-sm font-bold leading-none">{m.label}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+                {hasActiveMasterPlan(activeConsumableEffects) && draftTactics.mentality === 'balanced' && (
+                  <div className="mt-3 px-3 py-2 rounded-lg bg-[#FEF3C7] dark:bg-[#B45309]/25 border border-[#F59E0B]/60 flex items-start gap-2 text-xs text-[#92400E] dark:text-[#FDE68A]">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>
+                      <strong>Plan Maestro activo:</strong> con mentalidad Equilibrada no tiene efecto. Cambia a Ofensiva o Defensiva para aprovecharlo.
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              {/* Substitutes Bench */}
+              <div className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-5">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="font-display text-xl font-bold text-[var(--text-primary)]">
+                    Banquillo (
+                    {benchPosFilter === 'ALL'
+                      ? bench.length
+                      : `${filteredBench.length}/${bench.length}`}
+                    )
+                  </h3>
+                  {activeDrag ? (
+                    <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#22C55E]">
+                      <ArrowLeftRight className="w-3.5 h-3.5" />
+                      Suelta sobre un jugador
+                    </span>
+                  ) : (
+                    selectedPlayerId && (
+                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--accent-bright)]">
+                        <ArrowLeftRight className="w-3.5 h-3.5" />
+                        Elige con quién cambiar
+                      </span>
+                    )
+                  )}
+                </div>
+                <p className="text-xs text-[var(--text-secondary)] mt-0.5">
+                  Los suplentes recuperan +{ENERGY_BALANCE.benchRecovery}% energía en cada partido para rotar.
+                </p>
+
+                {/* Bench Position Filter (POR, DEF, MED, DEL) — ordered by OVR desc */}
+                <div
+                  role="group"
+                  aria-label="Filtrar suplentes por posición"
+                  className="mt-3 flex flex-wrap items-center gap-1 p-1 bg-[var(--bg-pill)] border border-[var(--border-inner)] rounded-lg w-full"
+                >
+                  {(['ALL', 'POR', 'DEF', 'MED', 'DEL'] as const).map((pos) => {
+                    const count = pos === 'ALL' ? bench.length : benchLineCounts[pos];
+                    const isActive = benchPosFilter === pos;
+                    return (
+                      <button
+                        key={pos}
+                        type="button"
+                        data-testid={`bench-filter-${pos}`}
+                        onClick={() => setBenchPosFilter(pos)}
+                        className={`flex-1 min-w-[50px] inline-flex items-center justify-center gap-1 px-2 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${isActive
+                          ? 'bg-[var(--bg-card)] dark:bg-[#1E3529] text-[var(--text-primary)] shadow-xs'
+                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                          }`}
+                      >
+                        <span>{pos === 'ALL' ? 'Todos' : pos}</span>
+                        <span
+                          className={`font-mono text-[10px] tabular-nums ${isActive ? 'text-[var(--accent-bright)]' : 'opacity-65'
+                            }`}
+                        >
+                          {count}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="mt-3 space-y-2 max-h-[250px] overflow-y-auto match-scrollbar pr-1">
+                  {filteredBench.length === 0 ? (
+                    <div className="py-6 px-3 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-inner)] text-center text-xs text-[var(--text-secondary)]">
+                      {bench.length === 0
+                        ? 'No tienes suplentes en el banquillo.'
+                        : `No hay suplentes en la línea ${benchPosFilter}.`}
+                    </div>
+                  ) : (
+                    filteredBench.map((p) => {
+                      const isAvailable = isPlayerAvailableForMatch(p);
+                      const isSelected = selectedPlayerId === p.id;
+                      const isDragging = activeDrag?.playerId === p.id;
+                      const isDropHighlight = overPlayerId === p.id && !isDragging;
+                      const tier = getTierFromOvr(p.ovr);
+                      const tierTheme = TIER_STYLES[tier];
+                      const benchEffects = getPlayerActiveConsumableEffects(p.id, activeConsumableEffects);
+                      const eligibleConsCount = eligibleConsumableCountByPlayerId.get(p.id) ?? 0;
+                      return (
+                        <div
+                          key={p.id}
+                          className={`w-full rounded-lg border flex items-center gap-1 transition-all select-none ${!isAvailable
+                            ? 'bg-[#FEF2F2]/75 dark:bg-[#450A0A]/30 border-[#EF4444]/45'
+                            : isDragging
+                              ? 'opacity-40 scale-[0.98] border-[var(--border-subtle)]'
                               : isDropHighlight
                                 ? 'bg-[var(--bg-highlight)] border-[#22C55E] ring-2 ring-[#22C55E]/70 shadow-[0_0_14px_rgba(34,197,94,0.28)]'
                                 : isSelected
                                   ? 'bg-[#FEF9C3] dark:bg-[#EAB308]/25 border-[#CA8A04] dark:border-[#F5C542] ring-2 ring-[#CA8A04]/40'
                                   : `${tierTheme.cardBg} hover:border-[var(--accent-primary)]`
-                          }`
-                    }`}
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <GripVertical
-                        className={`w-3.5 h-3.5 text-[var(--text-muted)] shrink-0 ${
-                          isAvailable ? 'opacity-65' : 'opacity-25'
-                        }`}
-                      />
-                      <span className={!isAvailable ? 'grayscale opacity-75 shrink-0' : 'shrink-0'}>
-                        <PlayerAvatar
-                          seed={p.avatarSeed}
-                          tier={tier}
-                          primaryColor={myClub.primaryColor}
-                          secondaryColor={myClub.secondaryColor}
-                          size={36}
-                        />
-                      </span>
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)] min-w-0 flex-wrap">
-                          <CountryFlag code={p.nationality} size={15} />
-                          <span className="truncate">{p.name}</span>
-                          <PlayerStatusBadges player={p} compact />
-                        </div>
-                        <div className="text-xs text-[var(--text-secondary)] font-mono tabular-nums">
-                          <span
-                            title={getPositionFullName(p.position)}
-                            className="font-bold text-[var(--text-primary)]"
-                          >
-                            {p.position}
-                          </span>{' '}
-                          · {p.age} años ·{' '}
-                          <span className={`font-semibold ${tierTheme.badgeText}`}>
-                            {getTierLabel(tier)}
-                          </span>{' '}
-                          · Energía {p.stamina}%
-                        </div>
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <PlayerProgressionBadge player={p} compact />
-                      <div
-                        className={`font-mono text-sm font-bold tabular-nums px-2 py-0.5 rounded-md ${
-                          !isAvailable
-                            ? 'bg-[#DC2626] text-white'
-                            : getOvrBadgeClass(p.ovr)
-                        }`}
-                      >
-                        {p.ovr}
-                      </div>
-                    </div>
-                  </button>
-                );
-              })
-              )}
-            </div>
-          </div>
-
-          {/* Wage Bill Summary */}
-          <div className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-4 flex items-center justify-between text-xs font-mono tabular-nums">
-            <div>
-              <div className="text-[var(--text-secondary)] font-sans">Masa salarial temporada</div>
-              <div className="text-base font-bold text-[var(--text-primary)]">
-                {formatExactMoney(totalSeasonSalary)}
-              </div>
-            </div>
-            <div className="text-right">
-              <div className="text-[var(--text-secondary)] font-sans">Descuento por jornada</div>
-              <div className="text-base font-bold text-[var(--danger-text)]">
-                -{formatExactMoney(salaryPerRound)}
-              </div>
-            </div>
-          </div>
-        </section>
-      </div>
-
-      {/* Clean Floating DragOverlay following cursor / finger */}
-      {activeDrag && activeDragPlayer && (
-        <div
-          aria-hidden="true"
-          style={{
-            left: activeDrag.x,
-            top: activeDrag.y,
-          }}
-          className="fixed z-50 -translate-x-1/2 -translate-y-1/2 pointer-events-none flex items-center gap-2.5 px-3 py-2 rounded-xl bg-[#0F1E16]/95 border-2 border-[#4ADE80] shadow-2xl text-white backdrop-blur-sm"
-        >
-          <PlayerAvatar
-            seed={activeDragPlayer.avatarSeed}
-            tier={getTierFromOvr(activeDragPlayer.ovr)}
-            primaryColor={myClub.primaryColor}
-            secondaryColor={myClub.secondaryColor}
-            size={36}
-            darkFrame
-          />
-          <div className="min-w-0">
-            <div className="text-xs font-bold leading-tight whitespace-nowrap">
-              {activeDragPlayer.name}
-            </div>
-            <div className="text-[10px] font-mono text-[#86EFAC]">
-              {activeDragPlayer.position} · {activeDragPlayer.ovr} OVR
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Full Squad Roster Table with Clean Header, Rangos Chip, Separated Posición & Rango, and Full Sorting */}
-      <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-[var(--border-inner)] flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <div className="flex items-baseline gap-2">
-              <h2 className="font-display text-2xl font-bold text-[var(--text-primary)] leading-none">
-                Plantilla
-              </h2>
-              <span className="text-sm font-normal text-[var(--text-secondary)] tabular-nums">
-                {myPlayers.length} jugadores
-                {averageSquadAge ? ` · Edad media ${averageSquadAge}` : ''}
-              </span>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setShowTierGuide(true)}
-              aria-expanded={showTierGuide}
-              aria-haspopup="dialog"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
-            >
-              <Info className="w-3.5 h-3.5 text-[var(--accent-bright)]" />
-              Rangos
-            </button>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1 p-1 bg-[var(--bg-pill)] border border-[var(--border-inner)] rounded-lg max-w-full">
-            {(['ALL', 'POR', 'DEF', 'MED', 'DEL'] as const).map((pos) => (
-              <button
-                key={pos}
-                type="button"
-                onClick={() => setPosFilter(pos)}
-                className={`px-2.5 sm:px-3 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
-                  posFilter === pos
-                    ? 'bg-[var(--bg-card)] dark:bg-[#1E3529] text-[var(--text-primary)] shadow-xs'
-                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                {pos === 'ALL' ? 'Todos' : pos}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="overflow-x-auto app-scrollbar">
-          <table className="w-full text-left border-collapse text-sm">
-            <thead>
-              <tr className="border-b border-[var(--border-inner)] bg-[var(--bg-elevated)] text-[11px] font-semibold text-[var(--text-muted)]">
-                <th className="py-2.5 pl-3 sm:pl-4 pr-1 w-1" aria-label="Avatar" />
-                {renderSortHeader('ovr', 'OVR', 'left', 'py-2.5 px-1.5 sm:px-2')}
-                {renderSortHeader('name', 'Jugador', 'left', 'py-2.5 pl-1.5 sm:pl-2 pr-3 sm:pr-4')}
-                {renderSortHeader('position', 'Posición', 'left', 'py-2.5 px-2')}
-                {renderSortHeader('age', 'Edad', 'right', 'py-2.5 px-2')}
-                {renderSortHeader('tier', 'Rango', 'left', 'py-2.5 px-2')}
-                {renderSortHeader('atk', 'ATQ', 'right', 'py-2.5 px-1.5')}
-                {renderSortHeader('def', 'DEF', 'right', 'py-2.5 px-1.5')}
-                {renderSortHeader('gk', 'POR', 'right', 'py-2.5 px-1.5')}
-                {renderSortHeader('pas', 'PAS', 'right', 'py-2.5 px-1.5')}
-                {renderSortHeader('dri', 'REG', 'right', 'py-2.5 px-1.5')}
-                {renderSortHeader('marketValue', 'Valor / Salario', 'right', 'py-2.5 px-2')}
-                <th className="py-2.5 px-4 text-right">Mercado</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[var(--border-inner)]">
-              {filteredRoster.map((p) => {
-                const isStarter = draftTactics.starterIds.includes(p.id);
-                const tier = getTierFromOvr(p.ovr);
-                const tierTheme = TIER_STYLES[tier];
-                const ageStage = getPlayerAgeStage(p.age);
-                const country = getCountryInfo(p.nationality);
-                const fatiguePct = getEnergyFatiguePenaltyPct(p.stamina);
-                const fatigueTip = getFatigueTooltip(p) ?? undefined;
-                return (
-                  <tr key={p.id} className={`${tierTheme.rowBg} transition-colors`}>
-                    <td className="py-2 pl-3 sm:py-2.5 sm:pl-4 pr-1 w-1 whitespace-nowrap">
-                      <span className="sm:hidden inline-flex shrink-0">
-                        <PlayerAvatar
-                          seed={p.avatarSeed}
-                          tier={tier}
-                          primaryColor={myClub.primaryColor}
-                          secondaryColor={myClub.secondaryColor}
-                          size={34}
-                        />
-                      </span>
-                      <span className="hidden sm:inline-flex shrink-0">
-                        <PlayerAvatar
-                          seed={p.avatarSeed}
-                          tier={tier}
-                          primaryColor={myClub.primaryColor}
-                          secondaryColor={myClub.secondaryColor}
-                          size={38}
-                        />
-                      </span>
-                    </td>
-                    <td className="py-2 px-1.5 sm:py-2.5 sm:px-2 font-mono text-xs sm:text-sm tabular-nums whitespace-nowrap">
-                      <div className="inline-flex items-center gap-1.5">
-                        <span
-                          title={`Media general: ${p.ovr} OVR`}
-                          data-testid={`roster-player-ovr-${p.id}`}
-                          className={`inline-block font-bold px-1.5 sm:px-2 py-0.5 rounded-md ${getOvrBadgeClass(
-                            p.ovr
-                          )}`}
+                            }`}
                         >
-                          {p.ovr}
-                        </span>
-                        <PlayerProgressionBadge player={p} compact />
-                      </div>
-                    </td>
-                    <td className="py-2 pl-1.5 sm:py-2.5 sm:pl-2 pr-3 sm:pr-4">
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 font-semibold text-xs sm:text-sm text-[var(--text-primary)] whitespace-nowrap">
-                          <span className="hidden sm:inline-flex shrink-0">
-                            <CountryFlag code={p.nationality} size={15} />
-                          </span>
-                          <span className="truncate max-w-[155px] sm:max-w-none">{p.name}</span>
-                          <PlayerStatusBadges player={p} compact />
-                        </div>
-                        <div className="mt-0.5 flex items-center gap-1 text-[11px] text-[var(--text-secondary)] whitespace-nowrap">
-                          <span className="sm:hidden inline-flex shrink-0">
-                            <CountryFlag code={p.nationality} size={13} showTooltip={false} />
-                          </span>
-                          <span>{country.name}</span>
-                          <span>·</span>
-                          <span>{isStarter ? 'Titular' : 'Suplente'}</span>
-                          <span>·</span>
-                          <span
-                            title={fatigueTip}
-                            className={
-                              fatiguePct > 0
-                                ? p.stamina < 30
-                                  ? 'font-semibold text-[#DC2626] dark:text-[#FCA5A5] cursor-help underline decoration-dotted'
-                                  : 'font-semibold text-[#B45309] dark:text-[#FCD34D] cursor-help underline decoration-dotted'
-                                : undefined
-                            }
-                          >
-                            {p.stamina}%{fatiguePct > 0 ? ` (-${fatiguePct}%)` : ''}
-                          </span>
-                        </div>
-                      </div>
-                    </td>
-                    <td className="py-2.5 px-2 whitespace-nowrap">
-                      <span
-                        title={getPositionFullName(p.position)}
-                        className="inline-block px-2 py-0.5 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-inner)] font-mono text-xs font-bold text-[var(--text-primary)] cursor-help"
-                      >
-                        {p.position}
-                      </span>
-                    </td>
-                    <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums whitespace-nowrap">
-                      <span
-                        title={`${p.age} años · ${ageStage.label}`}
-                        className={`inline-block px-1.5 py-0.5 rounded font-semibold cursor-help ${
-                          ageStage.stage === 'prospect'
-                            ? 'bg-[#DCFCE7] text-[#166534] dark:bg-[#15803D]/25 dark:text-[#86EFAC]'
-                            : ageStage.stage === 'legend'
-                              ? 'bg-[#FEF3C7] text-[#92400E] dark:bg-[#B45309]/25 dark:text-[#FDE68A]'
-                              : 'text-[var(--text-primary)]'
-                        }`}
-                      >
-                        {p.age}
-                      </span>
-                    </td>
-                    <td className="py-2.5 px-2 whitespace-nowrap">
-                      <span
-                        className={`inline-block px-2 py-0.5 rounded-md text-xs font-semibold ${tierTheme.ovrBadge}`}
-                      >
-                        {getTierLabel(tier)}
-                      </span>
-                    </td>
-                    {(
-                      [
-                        ['atk', p.stats.atk],
-                        ['def', p.stats.def],
-                        ['gk', p.stats.gk],
-                        ['pas', p.stats.pas],
-                        ['dri', p.stats.dri],
-                      ] as const
-                    ).map(([statKey, val]) => {
-                      const delta = p.progression?.statDeltas[statKey] ?? 0;
-                      return (
-                        <td
-                          key={statKey}
-                          className="py-2.5 px-1.5 text-right font-mono text-xs tabular-nums whitespace-nowrap"
-                        >
-                          <span
+                          <button
+                            type="button"
+                            disabled={!isAvailable}
+                            aria-disabled={!isAvailable}
+                            data-drop-player-id={isAvailable ? p.id : undefined}
+                            data-testid={`bench-player-${p.id}`}
                             title={
-                              delta !== 0
-                                ? `Evolución acumulada: ${delta > 0 ? `+${delta}` : delta}`
+                              !isAvailable
+                                ? 'No disponible para alinear (lesionado o sancionado)'
                                 : undefined
                             }
-                            className={`inline-flex items-center justify-center gap-0.5 min-w-[28px] text-center px-1.5 py-0.5 rounded ${getStatBadgeClass(
-                              val
-                            )}`}
+                            onPointerDown={(e) => {
+                              if (!isAvailable) return;
+                              handlePlayerPointerDown(p.id, e);
+                            }}
+                            onContextMenu={(e) => {
+                              if (activeDragRef.current || pendingDragRef.current) e.preventDefault();
+                            }}
+                            onClick={() => {
+                              if (!isAvailable) return;
+                              handleSelectForSwap(p.id);
+                            }}
+                            className={`flex-1 min-w-0 py-2.5 pl-2.5 ${onApplyConsumable && eligibleConsCount > 0 ? 'pr-1' : 'pr-2.5'
+                              } flex items-center justify-between gap-2 text-left ${!isAvailable
+                                ? 'opacity-65 cursor-not-allowed'
+                                : 'cursor-grab active:cursor-grabbing touch-pan-y'
+                              }`}
                           >
-                            <span>{val}</span>
-                            {delta !== 0 && (
-                              <span
-                                className={`text-[9px] font-bold leading-none ${
-                                  delta > 0
-                                    ? 'text-[#15803D] dark:text-[#86EFAC]'
-                                    : 'text-[#B91C1C] dark:text-[#FCA5A5]'
-                                }`}
-                              >
-                                {delta > 0 ? `+${delta}` : delta}
+                            <div className="flex items-center gap-2 min-w-0">
+                              <GripVertical
+                                className={`w-3.5 h-3.5 text-[var(--text-muted)] shrink-0 ${isAvailable ? 'opacity-65' : 'opacity-25'
+                                  }`}
+                              />
+                              <span className={!isAvailable ? 'grayscale opacity-75 shrink-0' : 'shrink-0'}>
+                                <PlayerAvatar
+                                  seed={p.avatarSeed}
+                                  tier={tier}
+                                  primaryColor={myClub.primaryColor}
+                                  secondaryColor={myClub.secondaryColor}
+                                  size={36}
+                                />
                               </span>
-                            )}
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)] min-w-0 flex-wrap">
+                                  <CountryFlag code={p.nationality} size={15} />
+                                  <span className="truncate">{p.name}</span>
+                                  <PlayerStatusBadges player={p} compact />
+                                  {benchEffects.map((eff) => (
+                                    <ConsumableEffectMicroBadge key={eff.id} effect={eff} size={16} />
+                                  ))}
+                                </div>
+                                <div className="text-xs text-[var(--text-secondary)] font-mono tabular-nums">
+                                  <span
+                                    title={getPositionFullName(p.position)}
+                                    className="font-bold text-[var(--text-primary)]"
+                                  >
+                                    {p.position}
+                                  </span>{' '}
+                                  · {p.age} años ·{' '}
+                                  <span className={`font-semibold ${tierTheme.badgeText}`}>
+                                    {getTierLabel(tier)}
+                                  </span>{' '}
+                                  · Energía {Math.round(p.stamina)}%
+                                </div>
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <PlayerProgressionBadge player={p} compact />
+                              <div
+                                className={`font-mono text-sm font-bold tabular-nums px-2 py-0.5 rounded-md ${!isAvailable
+                                  ? 'bg-[#DC2626] text-white'
+                                  : getOvrBadgeClass(p.ovr)
+                                  }`}
+                              >
+                                {p.ovr}
+                              </div>
+                            </div>
+                          </button>
+                          {onApplyConsumable && eligibleConsCount > 0 && (
+                            <button
+                              type="button"
+                              data-testid={`bench-consumable-btn-${p.id}`}
+                              title={`Aplicar consumible a ${p.name} (${eligibleConsCount} disponibles)`}
+                              aria-label={`Aplicar consumible a ${p.name}`}
+                              onClick={() => setConsumableTargetPlayerId(p.id)}
+                              className="mr-2.5 px-2 py-0.5 rounded-md border font-mono text-sm font-bold leading-5 tabular-nums bg-[#EEF7F0] hover:bg-[#DCFCE7] dark:bg-[#17281F] dark:hover:bg-[#1A3526] border-[#15803D]/45 dark:border-[#56D382]/45 text-[#15803D] dark:text-[#56D382] inline-flex items-center justify-center gap-1 cursor-pointer shrink-0 transition-colors"
+                            >
+                              <ConsumableCardsIcon className="w-3.5 h-3.5 shrink-0" />
+                              <span>{eligibleConsCount}</span>
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+
+              {/* Wage Bill Summary */}
+              <div className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-4 flex items-center justify-between text-xs font-mono tabular-nums">
+                <div>
+                  <div className="text-[var(--text-secondary)] font-sans">Masa salarial temporada</div>
+                  <div className="text-base font-bold text-[var(--text-primary)]">
+                    {formatExactMoney(totalSeasonSalary)}
+                  </div>
+                </div>
+                <div className="text-right">
+                  <div className="text-[var(--text-secondary)] font-sans">Descuento por jornada</div>
+                  <div className="text-base font-bold text-[var(--danger-text)]">
+                    -{formatExactMoney(salaryPerRound)}
+                  </div>
+                </div>
+              </div>
+            </section>
+          </div>
+
+          {/* Clean Floating DragOverlay following cursor / finger */}
+          {activeDrag && activeDragPlayer && (
+            <div
+              aria-hidden="true"
+              style={{
+                left: activeDrag.x,
+                top: activeDrag.y,
+              }}
+              className="fixed z-50 -translate-x-1/2 -translate-y-1/2 pointer-events-none flex items-center gap-2.5 px-3 py-2 rounded-xl bg-[#0F1E16]/95 border-2 border-[#4ADE80] shadow-2xl text-white backdrop-blur-sm"
+            >
+              <PlayerAvatar
+                seed={activeDragPlayer.avatarSeed}
+                tier={getTierFromOvr(activeDragPlayer.ovr)}
+                primaryColor={myClub.primaryColor}
+                secondaryColor={myClub.secondaryColor}
+                size={36}
+                darkFrame
+              />
+              <div className="min-w-0">
+                <div className="text-xs font-bold leading-tight whitespace-nowrap">
+                  {activeDragPlayer.name}
+                </div>
+                <div className="text-[10px] font-mono text-[#86EFAC]">
+                  {activeDragPlayer.position} · {activeDragPlayer.ovr} OVR
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Full Squad Roster Table with Clean Header, Rangos Chip, Separated Posición & Rango, and Full Sorting */}
+          <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-[var(--border-inner)] flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <div className="flex items-baseline gap-2">
+                  <h2 className="font-display text-2xl font-bold text-[var(--text-primary)] leading-none">
+                    Plantilla
+                  </h2>
+                  <span className="text-sm font-normal text-[var(--text-secondary)] tabular-nums">
+                    {myPlayers.length} jugadores
+                    {averageSquadAge ? ` · Edad media ${averageSquadAge}` : ''}
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setShowTierGuide(true)}
+                  aria-expanded={showTierGuide}
+                  aria-haspopup="dialog"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+                >
+                  <Info className="w-3.5 h-3.5 text-[var(--accent-bright)]" />
+                  Rangos
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1 p-1 bg-[var(--bg-pill)] border border-[var(--border-inner)] rounded-lg max-w-full">
+                {(['ALL', 'POR', 'DEF', 'MED', 'DEL'] as const).map((pos) => (
+                  <button
+                    key={pos}
+                    type="button"
+                    onClick={() => setPosFilter(pos)}
+                    className={`px-2.5 sm:px-3 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${posFilter === pos
+                      ? 'bg-[var(--bg-card)] dark:bg-[#1E3529] text-[var(--text-primary)] shadow-xs'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      }`}
+                  >
+                    {pos === 'ALL' ? 'Todos' : pos}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="overflow-x-auto app-scrollbar">
+              <table className="w-full text-left border-collapse text-sm">
+                <thead>
+                  <tr className="border-b border-[var(--border-inner)] bg-[var(--bg-elevated)] text-[11px] font-semibold text-[var(--text-muted)]">
+                    <th className="py-2.5 pl-3 sm:pl-4 pr-1 w-1" aria-label="Avatar" />
+                    {renderSortHeader('ovr', 'OVR', 'left', 'py-2.5 px-1.5 sm:px-2')}
+                    {renderSortHeader('name', 'Jugador', 'left', 'py-2.5 pl-1.5 sm:pl-2 pr-3 sm:pr-4')}
+                    {renderSortHeader('position', 'Posición', 'left', 'py-2.5 px-2')}
+                    {renderSortHeader('age', 'Edad', 'right', 'py-2.5 px-2')}
+                    {renderSortHeader('tier', 'Rango', 'left', 'py-2.5 px-2')}
+                    {renderSortHeader('atk', 'ATQ', 'right', 'py-2.5 px-1.5')}
+                    {renderSortHeader('def', 'DEF', 'right', 'py-2.5 px-1.5')}
+                    {renderSortHeader('gk', 'POR', 'right', 'py-2.5 px-1.5')}
+                    {renderSortHeader('pas', 'PAS', 'right', 'py-2.5 px-1.5')}
+                    {renderSortHeader('dri', 'REG', 'right', 'py-2.5 px-1.5')}
+                    {renderSortHeader('marketValue', 'Valor / Salario', 'right', 'py-2.5 px-2')}
+                    <th className="py-2.5 px-4 text-right">Mercado</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border-inner)]">
+                  {filteredRoster.map((p) => {
+                    const isStarter = draftTactics.starterIds.includes(p.id);
+                    const tier = getTierFromOvr(p.ovr);
+                    const tierTheme = TIER_STYLES[tier];
+                    const ageStage = getPlayerAgeStage(p.age);
+                    const country = getCountryInfo(p.nationality);
+                    const fatiguePct = getEnergyFatiguePenaltyPct(p.stamina);
+                    const fatigueTip = getFatigueTooltip(p) ?? undefined;
+                    const rowEffects = getPlayerActiveConsumableEffects(p.id, activeConsumableEffects);
+                    return (
+                      <tr key={p.id} className={`${tierTheme.rowBg} transition-colors`}>
+                        <td className="py-2 pl-3 sm:py-2.5 sm:pl-4 pr-1 w-1 whitespace-nowrap">
+                          <span className="sm:hidden inline-flex shrink-0">
+                            <PlayerAvatar
+                              seed={p.avatarSeed}
+                              tier={tier}
+                              primaryColor={myClub.primaryColor}
+                              secondaryColor={myClub.secondaryColor}
+                              size={34}
+                            />
+                          </span>
+                          <span className="hidden sm:inline-flex shrink-0">
+                            <PlayerAvatar
+                              seed={p.avatarSeed}
+                              tier={tier}
+                              primaryColor={myClub.primaryColor}
+                              secondaryColor={myClub.secondaryColor}
+                              size={38}
+                            />
                           </span>
                         </td>
-                      );
-                    })}
-                    <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums whitespace-nowrap">
-                      <div className="font-semibold text-[var(--text-primary)]">
-                        {formatExactMoney(p.marketValue)}
-                      </div>
-                      <div className="text-[var(--text-muted)]">
-                        {formatExactMoney(p.seasonSalary)}/t
-                      </div>
-                    </td>
-                    <td className="py-2.5 px-4 text-right whitespace-nowrap">
-                      <button
-                        type="button"
-                        onClick={() => onToggleForSale(p.id)}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-                          p.isForSale
-                            ? 'tier-ovr-bronze hover:opacity-90'
-                            : 'bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] border border-[var(--border-subtle)]'
-                        }`}
-                      >
-                        {p.isForSale ? 'En Venta' : 'Poner en Venta'}
-                      </button>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      {/* Starter Substitute Picker Modal */}
-      {substituteModalSlotIdx !== null &&
-        slots[substituteModalSlotIdx] &&
-        starters[substituteModalSlotIdx] && (
-          <StarterSubstituteModal
-            starter={starters[substituteModalSlotIdx]}
-            slotPosition={slots[substituteModalSlotIdx].position}
-            bench={bench}
-            club={myClub}
-            onSelectSubstitute={(substituteId) => {
-              const starter = starters[substituteModalSlotIdx];
-              if (starter) {
-                swapPlayersById(starter.id, substituteId);
-              }
-              setSubstituteModalSlotIdx(null);
-            }}
-            onClose={() => setSubstituteModalSlotIdx(null)}
-          />
-        )}
-
-      {/* Compact "Rangos" Guide Modal / Popover */}
-      {showTierGuide && (
-        <div
-          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-[2px] flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="tier-guide-title"
-          onClick={() => setShowTierGuide(false)}
-        >
-          <div
-            className="w-full max-w-md bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-2xl shadow-2xl overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="px-5 py-3.5 border-b border-[var(--border-inner)] flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
-                <Info className="w-4 h-4 text-[var(--accent-bright)]" />
-                <h3
-                  id="tier-guide-title"
-                  className="font-display text-xl font-bold text-[var(--text-primary)]"
-                >
-                  Rangos de Calidad (OVR)
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowTierGuide(false)}
-                aria-label="Cerrar guía de rangos"
-                className="p-1.5 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
+                        <td className="py-2 px-1.5 sm:py-2.5 sm:px-2 font-mono text-xs sm:text-sm tabular-nums whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
+                            <span
+                              title={`Media general: ${p.ovr} OVR`}
+                              data-testid={`roster-player-ovr-${p.id}`}
+                              className={`inline-block font-bold px-1.5 sm:px-2 py-0.5 rounded-md ${getOvrBadgeClass(
+                                p.ovr
+                              )}`}
+                            >
+                              {p.ovr}
+                            </span>
+                            <PlayerProgressionBadge player={p} compact />
+                          </div>
+                        </td>
+                        <td className="py-2 pl-1.5 sm:py-2.5 sm:pl-2 pr-3 sm:pr-4">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 font-semibold text-xs sm:text-sm text-[var(--text-primary)] whitespace-nowrap">
+                              <span className="hidden sm:inline-flex shrink-0">
+                                <CountryFlag code={p.nationality} size={15} />
+                              </span>
+                              <span className="truncate max-w-[155px] sm:max-w-none">{p.name}</span>
+                              <PlayerStatusBadges player={p} compact />
+                              {rowEffects.map((eff) => (
+                                <ConsumableEffectMicroBadge key={eff.id} effect={eff} size={18} />
+                              ))}
+                            </div>
+                            <div className="mt-0.5 flex items-center gap-1 text-[11px] text-[var(--text-secondary)] whitespace-nowrap">
+                              <span className="sm:hidden inline-flex shrink-0">
+                                <CountryFlag code={p.nationality} size={13} showTooltip={false} />
+                              </span>
+                              <span>{country.name}</span>
+                              <span>·</span>
+                              <span>{isStarter ? 'Titular' : 'Suplente'}</span>
+                              <span>·</span>
+                              <span
+                                title={fatigueTip}
+                                className={
+                                  fatiguePct > 0
+                                    ? p.stamina < 30
+                                      ? 'font-semibold text-[#DC2626] dark:text-[#FCA5A5] cursor-help underline decoration-dotted'
+                                      : 'font-semibold text-[#B45309] dark:text-[#FCD34D] cursor-help underline decoration-dotted'
+                                    : undefined
+                                }
+                              >
+                                {Math.round(p.stamina)}%{fatiguePct > 0 ? ` (-${fatiguePct}%)` : ''}
+                              </span>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-2 whitespace-nowrap">
+                          <span
+                            title={getPositionFullName(p.position)}
+                            className="inline-block px-2 py-0.5 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-inner)] font-mono text-xs font-bold text-[var(--text-primary)] cursor-help"
+                          >
+                            {p.position}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums whitespace-nowrap">
+                          <span
+                            title={`${p.age} años · ${ageStage.label}`}
+                            className={`inline-block px-1.5 py-0.5 rounded font-semibold cursor-help ${ageStage.stage === 'prospect'
+                              ? 'bg-[#DCFCE7] text-[#166534] dark:bg-[#15803D]/25 dark:text-[#86EFAC]'
+                              : ageStage.stage === 'legend'
+                                ? 'bg-[#FEF3C7] text-[#92400E] dark:bg-[#B45309]/25 dark:text-[#FDE68A]'
+                                : 'text-[var(--text-primary)]'
+                              }`}
+                          >
+                            {p.age}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-2 whitespace-nowrap">
+                          <span
+                            className={`inline-block px-2 py-0.5 rounded-md text-xs font-semibold ${tierTheme.ovrBadge}`}
+                          >
+                            {getTierLabel(tier)}
+                          </span>
+                        </td>
+                        {(
+                          [
+                            ['atk', p.stats.atk],
+                            ['def', p.stats.def],
+                            ['gk', p.stats.gk],
+                            ['pas', p.stats.pas],
+                            ['dri', p.stats.dri],
+                          ] as const
+                        ).map(([statKey, val]) => {
+                          const delta = p.progression?.statDeltas[statKey] ?? 0;
+                          return (
+                            <td
+                              key={statKey}
+                              className="py-2.5 px-1.5 text-right font-mono text-xs tabular-nums whitespace-nowrap"
+                            >
+                              <span
+                                title={
+                                  delta !== 0
+                                    ? `Evolución acumulada: ${delta > 0 ? `+${delta}` : delta}`
+                                    : undefined
+                                }
+                                className={`inline-flex items-center justify-center gap-0.5 min-w-[28px] text-center px-1.5 py-0.5 rounded ${getStatBadgeClass(
+                                  val
+                                )}`}
+                              >
+                                <span>{val}</span>
+                                {delta !== 0 && (
+                                  <span
+                                    className={`text-[9px] font-bold leading-none ${delta > 0
+                                      ? 'text-[#15803D] dark:text-[#86EFAC]'
+                                      : 'text-[#B91C1C] dark:text-[#FCA5A5]'
+                                      }`}
+                                  >
+                                    {delta > 0 ? `+${delta}` : delta}
+                                  </span>
+                                )}
+                              </span>
+                            </td>
+                          );
+                        })}
+                        <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums whitespace-nowrap">
+                          <div className="font-semibold text-[var(--text-primary)]">
+                            {formatExactMoney(p.marketValue)}
+                          </div>
+                          <div className="text-[var(--text-muted)]">
+                            {formatExactMoney(p.seasonSalary)}/t
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            {onApplyConsumable && (
+                              <button
+                                type="button"
+                                data-testid={`roster-consumable-btn-${p.id}`}
+                                onClick={() => setConsumableTargetPlayerId(p.id)}
+                                title={
+                                  (eligibleConsumableCountByPlayerId.get(p.id) ?? 0) > 0
+                                    ? `Aplicar consumible a ${p.name} (${eligibleConsumableCountByPlayerId.get(p.id)} disponibles)`
+                                    : `Ver consumibles aplicables a ${p.name}`
+                                }
+                                aria-label={`Aplicar consumible a ${p.name}`}
+                                className={`inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                                  (eligibleConsumableCountByPlayerId.get(p.id) ?? 0) > 0
+                                    ? 'bg-[#EEF7F0] hover:bg-[#DCFCE7] dark:bg-[#17281F] dark:hover:bg-[#1A3526] border border-[#15803D]/50 dark:border-[#56D382]/50 text-[#15803D] dark:text-[#56D382]'
+                                    : 'bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-[var(--border-subtle)]'
+                                }`}
+                              >
+                                <ConsumableCardsIcon className="w-4 h-4 shrink-0" />
+                                {(eligibleConsumableCountByPlayerId.get(p.id) ?? 0) > 0 && (
+                                  <span className="font-mono text-[11px] font-bold leading-none tabular-nums">
+                                    {eligibleConsumableCountByPlayerId.get(p.id)}
+                                  </span>
+                                )}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => onToggleForSale(p.id)}
+                              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                                p.isForSale
+                                  ? 'tier-ovr-bronze hover:opacity-90'
+                                  : 'bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] border border-[var(--border-subtle)]'
+                              }`}
+                            >
+                              {p.isForSale ? 'En Venta' : 'Poner en Venta'}
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
-
-            <div className="p-4 space-y-2.5">
-              {TIER_GUIDE_ITEMS.map((item) => {
-                const style = TIER_STYLES[item.tier];
-                return (
-                  <div
-                    key={item.tier}
-                    className={`p-3 rounded-xl border ${style.cardBg} flex items-start justify-between gap-3`}
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span
-                          className={`inline-block px-2 py-0.5 rounded-md text-xs font-bold ${style.ovrBadge}`}
-                        >
-                          {item.label}
-                        </span>
-                        <span className="font-mono text-xs font-bold text-[var(--text-primary)] tabular-nums">
-                          {item.range} OVR
-                        </span>
-                      </div>
-                      <p className="mt-1 text-xs text-[var(--text-secondary)] leading-snug">
-                        {item.desc}
-                      </p>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        </div>
+          </section>
+        </>
       )}
+
+{/* Apply Consumable Modal (Consumable -> Player) */ }
+{
+  applyingConsumable && onApplyConsumable && (
+    <ApplyConsumableModal
+      consumable={applyingConsumable}
+      club={myClub}
+      clubPlayers={myPlayers}
+      busyAction={busyAction}
+      onConfirm={(target) => onApplyConsumable(applyingConsumable.id, target)}
+      onClose={() => setApplyingConsumable(null)}
+    />
+  )
+}
+
+{/* Player-First Consumable Modal (Player -> Consumable directly from Plantilla) */ }
+{
+  consumableTargetPlayer && onApplyConsumable && (
+    <PlayerConsumableModal
+      player={consumableTargetPlayer}
+      club={myClub}
+      clubPlayers={myPlayers}
+      busyAction={busyAction}
+      onApply={(consumableId, target) => onApplyConsumable(consumableId, target)}
+      onOpenLocker={() => setSubTab('consumables')}
+      onClose={() => setConsumableTargetPlayerId(null)}
+    />
+  )
+}
+
+{/* Starter Substitute Picker Modal */ }
+{
+  substituteModalSlotIdx !== null &&
+  slots[substituteModalSlotIdx] &&
+  starters[substituteModalSlotIdx] && (
+    <StarterSubstituteModal
+      starter={starters[substituteModalSlotIdx]}
+      slotPosition={slots[substituteModalSlotIdx].position}
+      bench={bench}
+      club={myClub}
+      eligibleConsumablesCount={
+        eligibleConsumableCountByPlayerId.get(starters[substituteModalSlotIdx].id) ?? 0
+      }
+      onOpenConsumables={
+        onApplyConsumable
+          ? () => {
+            const starter = starters[substituteModalSlotIdx];
+            setSubstituteModalSlotIdx(null);
+            if (starter) {
+              setConsumableTargetPlayerId(starter.id);
+            }
+          }
+          : undefined
+      }
+      onSelectSubstitute={(substituteId) => {
+        const starter = starters[substituteModalSlotIdx];
+        if (starter) {
+          swapPlayersById(starter.id, substituteId);
+        }
+        setSubstituteModalSlotIdx(null);
+      }}
+      onClose={() => setSubstituteModalSlotIdx(null)}
+    />
+  )
+}
+
+{/* Compact "Rangos" Guide Modal / Popover */ }
+{
+  showTierGuide && (
+    <div
+      className="fixed inset-0 z-50 bg-black/55 backdrop-blur-[2px] flex items-center justify-center p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="tier-guide-title"
+      onClick={() => setShowTierGuide(false)}
+    >
+      <div
+        className="w-full max-w-md bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-2xl shadow-2xl overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="px-5 py-3.5 border-b border-[var(--border-inner)] flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <Info className="w-4 h-4 text-[var(--accent-bright)]" />
+            <h3
+              id="tier-guide-title"
+              className="font-display text-xl font-bold text-[var(--text-primary)]"
+            >
+              Rangos de Calidad (OVR)
+            </h3>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowTierGuide(false)}
+            aria-label="Cerrar guía de rangos"
+            className="p-1.5 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-4 space-y-2.5">
+          {TIER_GUIDE_ITEMS.map((item) => {
+            const style = TIER_STYLES[item.tier];
+            return (
+              <div
+                key={item.tier}
+                className={`p-3 rounded-xl border ${style.cardBg} flex items-start justify-between gap-3`}
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`inline-block px-2 py-0.5 rounded-md text-xs font-bold ${style.ovrBadge}`}
+                    >
+                      {item.label}
+                    </span>
+                    <span className="font-mono text-xs font-bold text-[var(--text-primary)] tabular-nums">
+                      {item.range} OVR
+                    </span>
+                  </div>
+                  <p className="mt-1 text-xs text-[var(--text-secondary)] leading-snug">
+                    {item.desc}
+                  </p>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
     </div>
+  )
+}
+    </div >
   );
 };

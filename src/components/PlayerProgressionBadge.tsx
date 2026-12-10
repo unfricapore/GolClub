@@ -26,6 +26,9 @@ function formatSourceLabel(ev: PlayerProgressionEvent): {
   if (ev.source === 'training') {
     return { label: 'Entreno', icon: 'training' };
   }
+  if (ev.source === 'consumable') {
+    return { label: 'Consumible', icon: 'match' };
+  }
   return { label: 'Edad', icon: 'age' };
 }
 

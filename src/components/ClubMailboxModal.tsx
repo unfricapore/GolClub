@@ -3,6 +3,10 @@ import { Check, Sparkles, X } from 'lucide-react';
 import type { Club, ClubMailCategory, ClubMailMessage, Player } from '../types/game';
 import { getPositionFullName } from '../engine/calculations';
 import { PACK_DEFINITIONS } from '../config/packBalance';
+import {
+  CONSUMABLE_LOCKER_LIMIT,
+  RESULT_CONTEXT_LABELS,
+} from '../config/consumableBalance';
 import { getTierFromOvr, PlayerAvatar } from './PlayerAvatar';
 import {
   ClosedEnvelopeSprite,
@@ -15,6 +19,7 @@ import {
 } from './mailbox/MailboxSprites';
 import { PixelLetterCard, PixelModalFrame } from './mailbox/PixelFrame';
 import { ClosedPackVisual } from './packs/PackVisual';
+import { ClosedConsumablePackVisual } from './consumables/ConsumableVisual';
 
 const STORAGE_PREFIX = 'golclub_mail_read_v1_';
 
@@ -52,16 +57,22 @@ interface ClubMailboxModalProps {
   busyAction?: string | null;
   onMarkRead: (ids: string[]) => void;
   onOpenPack?: (packId: string) => void;
+  onOpenConsumablePack?: (packId: string) => void;
   onClose: () => void;
 }
 
-type MailFilter = 'all' | 'retirement_notice' | 'youth_promotion';
+type MailFilter = 'all' | 'consumable_pack' | 'retirement_notice' | 'youth_promotion';
 
 const EMPTY_STATE_COPY: Record<MailFilter, { title: string; description: string }> = {
   all: {
     title: 'Buzón vacío',
     description:
-      'Aquí recibirás los comunicados oficiales de tu club: avisos de última temporada de tus veteranos e informes del Director de Cantera.',
+      'Aquí recibirás los comunicados oficiales de tu club: sobres de consumibles post-partido, avisos de última temporada de tus veteranos e informes del Director de Cantera.',
+  },
+  consumable_pack: {
+    title: 'Sin sobres de consumibles pendientes',
+    description:
+      'Al liquidar cada jornada disputada recibirás aquí tu Sobre de Consumibles post-partido (elección 1 de 3).',
   },
   retirement_notice: {
     title: 'Sin avisos de retiro',
@@ -143,6 +154,16 @@ function renderListCategoryPills(category: ClubMailCategory) {
       </div>
     );
   }
+  if (category === 'consumable_pack') {
+    return (
+      <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#DCFCE7] dark:bg-[#123022] border border-[#15803D]/40 dark:border-[#56D382]/45 text-[#15803D] dark:text-[#56D382] text-[10px] font-bold tracking-wide uppercase leading-none">
+          <Sparkles className="w-3 h-3" />
+          <span>Consumibles · 1 de 3</span>
+        </span>
+      </div>
+    );
+  }
   return (
     <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#F7F9F6] dark:bg-[#17281F] border border-[#CBD6CD] dark:border-[#254634] text-[#54665D] dark:text-[#8EA89A] text-[10px] font-semibold leading-none">
@@ -170,6 +191,14 @@ function renderLetterHeaderBadge(category: ClubMailCategory) {
       </span>
     );
   }
+  if (category === 'consumable_pack') {
+    return (
+      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#DCFCE7] dark:bg-[#123022] border border-[#15803D]/40 dark:border-[#56D382]/45 text-[#15803D] dark:text-[#56D382] text-[11px] font-bold tracking-wider uppercase leading-none">
+        <Sparkles className="w-3.5 h-3.5" />
+        <span>SOBRE DE CONSUMIBLES · 1 DE 3</span>
+      </span>
+    );
+  }
   return (
     <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#FFFFFF] dark:bg-[#111E17] border border-[#CBD6CD] dark:border-[#254634] text-[#54665D] dark:text-[#8EA89A] text-[11px] font-bold tracking-wider uppercase leading-none">
       <ClubNoticeScrollSprite size={15} />
@@ -185,6 +214,7 @@ export const ClubMailboxModal: React.FC<ClubMailboxModalProps> = ({
   busyAction,
   onMarkRead,
   onOpenPack,
+  onOpenConsumablePack,
   onClose,
 }) => {
   const messages = useMemo(
@@ -195,6 +225,10 @@ export const ClubMailboxModal: React.FC<ClubMailboxModalProps> = ({
   const [filter, setFilter] = useState<MailFilter>('all');
   const [selectedId, setSelectedId] = useState<string | null>(messages[0]?.id ?? null);
 
+  const consumableCount = useMemo(
+    () => messages.filter((m) => m.category === 'consumable_pack' || Boolean(m.consumablePackId)).length,
+    [messages]
+  );
   const retirementCount = useMemo(
     () => messages.filter((m) => m.category === 'retirement_notice').length,
     [messages]
@@ -206,6 +240,9 @@ export const ClubMailboxModal: React.FC<ClubMailboxModalProps> = ({
 
   const filteredMessages = useMemo(() => {
     if (filter === 'all') return messages;
+    if (filter === 'consumable_pack') {
+      return messages.filter((m) => m.category === 'consumable_pack' || Boolean(m.consumablePackId));
+    }
     return messages.filter((m) => m.category === filter);
   }, [filter, messages]);
 
@@ -247,6 +284,16 @@ export const ClubMailboxModal: React.FC<ClubMailboxModalProps> = ({
   }, [activeMessage, onMarkRead, readIds]);
 
   const renderSenderAvatar = (msg: ClubMailMessage, size: number) => {
+    if (msg.category === 'consumable_pack' || msg.consumablePackId) {
+      return (
+        <div
+          style={{ width: `${size}px`, height: `${size}px` }}
+          className="rounded-lg bg-[#EEF7F0] dark:bg-[#13291E] border-2 border-[#15803D]/55 dark:border-[#56D382]/55 flex items-center justify-center shrink-0 overflow-hidden"
+        >
+          <ClosedConsumablePackVisual height={Math.round(size * 0.86)} sheen={false} />
+        </div>
+      );
+    }
     if (msg.category === 'youth_promotion') {
       return <YouthDirectorAvatar primaryColor={club.primaryColor} size={size} />;
     }
@@ -343,10 +390,11 @@ export const ClubMailboxModal: React.FC<ClubMailboxModalProps> = ({
 
         {/* Toolbar & Filter Tabs */}
         <div className="shrink-0 px-4 sm:px-6 py-2.5 bg-[#F7F9F6]/60 dark:bg-[#111E17] border-b border-[#E6EBE5] dark:border-[#1F382B] flex flex-wrap items-center justify-between gap-2.5">
-          <div className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-[#FFFFFF] dark:bg-[#17281F] border border-[#E6EBE5] dark:border-[#1F382B]">
+          <div className="inline-flex flex-wrap items-center gap-1 p-0.5 rounded-lg bg-[#FFFFFF] dark:bg-[#17281F] border border-[#E6EBE5] dark:border-[#1F382B]">
             {(
               [
                 ['all', `Todos (${messages.length})`],
+                ['consumable_pack', `Consumibles (${consumableCount})`],
                 ['retirement_notice', `Retiros (${retirementCount})`],
                 ['youth_promotion', `Cantera (${youthCount})`],
               ] as const
@@ -554,6 +602,61 @@ export const ClubMailboxModal: React.FC<ClubMailboxModalProps> = ({
                         );
                       }
                       return null;
+                    })()}
+
+                    {/* Linked Post-Match Consumable Pack Attachment (1-of-3 Choice, auto-cleaned on completion) */}
+                    {activeMessage.consumablePackId && (() => {
+                      const linkedConsumablePack = (club.pendingConsumablePacks ?? []).find(
+                        (pk) => pk.id === activeMessage.consumablePackId
+                      );
+                      if (!linkedConsumablePack || !onOpenConsumablePack) return null;
+                      const alreadyRevealed =
+                        Array.isArray(linkedConsumablePack.revealedChoices) &&
+                        linkedConsumablePack.revealedChoices.length === 3;
+                      const isOpening = busyAction === 'open_consumable_pack';
+                      const lockerCount = (club.consumables ?? []).length;
+
+                      return (
+                        <div className="mt-4 p-3.5 rounded-lg bg-[#EEF7F0] dark:bg-[#13291E] border border-[#15803D]/35 dark:border-[#56D382]/35 flex flex-wrap items-center justify-between gap-3">
+                          <div className="flex items-center gap-3 min-w-0">
+                            <ClosedConsumablePackVisual
+                              height={76}
+                              floating={false}
+                              sheen={false}
+                            />
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold uppercase tracking-wider text-[#15803D] dark:text-[#56D382]">
+                                Sobre de Consumibles · Jornada {linkedConsumablePack.matchday}
+                              </div>
+                              <div className="text-xs text-[#54665D] dark:text-[#8EA89A] mt-0.5 leading-snug">
+                                {RESULT_CONTEXT_LABELS[linkedConsumablePack.resultContext]} ·{' '}
+                                {alreadyRevealed
+                                  ? 'Sobre abierto · elige 1 de tus 3 cartas guardadas'
+                                  : 'Elige 1 de 3 consumibles tácticos para tu Taquilla'}{' '}
+                                ({lockerCount}/{CONSUMABLE_LOCKER_LIMIT})
+                              </div>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={Boolean(busyAction)}
+                            onClick={() => onOpenConsumablePack(linkedConsumablePack.id)}
+                            data-testid={`open-consumable-pack-${linkedConsumablePack.id}`}
+                            className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-bold whitespace-nowrap transition-colors shrink-0 ${
+                              busyAction
+                                ? 'bg-[#15803D]/55 text-white/80 cursor-not-allowed'
+                                : 'bg-[#15803D] hover:bg-[#166534] dark:bg-[#3E8E52] dark:hover:bg-[#4DA864] text-white cursor-pointer shadow-sm'
+                            }`}
+                          >
+                            <Sparkles className="w-3.5 h-3.5" />
+                            {isOpening
+                              ? 'Abriendo...'
+                              : alreadyRevealed
+                                ? 'Elegir consumible (1 de 3)'
+                                : 'Abrir Sobre'}
+                          </button>
+                        </div>
+                      );
                     })()}
 
                     <footer className="mt-5 pt-3 border-t border-[#E6EBE5] dark:border-[#1F382B] text-xs flex flex-wrap items-center gap-1.5">

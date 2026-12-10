@@ -1,13 +1,15 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowLeftRight, Ban, ChevronDown, ChevronUp, Users, X } from 'lucide-react';
-import type { Club, Player, Position, PositionLine } from '../types/game';
+import type { ActiveConsumableEffect, Club, Player, Position, PositionLine } from '../types/game';
 import {
   getEffectiveOvr,
   getOutOfPositionTooltip,
+  getPlayerActiveConsumableEffects,
   getPositionCompatibility,
   getPositionFullName,
   getPositionLine,
   getTierLabel,
+  hasActiveRoleFit,
   isPlayerAvailableForMatch,
   isPlayerKnocked,
   type PositionCompatibility,
@@ -22,6 +24,10 @@ import {
 } from './PlayerAvatar';
 import { PlayerProgressionBadge } from './PlayerProgressionBadge';
 import { PlayerStatusBadges } from './PlayerStatusBadges';
+import {
+  ConsumableCardsIcon,
+  ConsumableEffectMicroBadge,
+} from './consumables/ConsumableVisual';
 
 export interface EvaluatedSubstitute {
   player: Player;
@@ -84,7 +90,8 @@ function compareEvaluatedSubstitutes(
 export function getOrderedBenchSubstitutesForSlot(
   bench: Player[],
   slotPosition: Position,
-  starterEffectiveOvr: number
+  starterEffectiveOvr: number,
+  activeEffects?: readonly ActiveConsumableEffect[]
 ): GroupedBenchSubstitutes {
   const slotLine = getPositionLine(slotPosition);
   const exactPosition: EvaluatedSubstitute[] = [];
@@ -92,8 +99,9 @@ export function getOrderedBenchSubstitutesForSlot(
   const otherPositions: EvaluatedSubstitute[] = [];
 
   for (const player of bench) {
-    const compat = getPositionCompatibility(player.position, slotPosition);
-    const effectiveOvr = getEffectiveOvr(player, slotPosition);
+    const roleFit = hasActiveRoleFit(player.id, activeEffects);
+    const compat = getPositionCompatibility(player.position, slotPosition, roleFit);
+    const effectiveOvr = getEffectiveOvr(player, slotPosition, activeEffects);
     const isExactPosition = player.position === slotPosition;
     const isSameLine = !isExactPosition && getPositionLine(player.position) === slotLine;
 
@@ -127,7 +135,9 @@ interface StarterSubstituteModalProps {
   starter: Player;
   slotPosition: Position;
   bench: Player[];
-  club: Pick<Club, 'primaryColor' | 'secondaryColor'>;
+  club: Pick<Club, 'primaryColor' | 'secondaryColor' | 'activeConsumableEffects'>;
+  eligibleConsumablesCount?: number;
+  onOpenConsumables?: () => void;
   onSelectSubstitute: (substituteId: string) => void;
   onClose: () => void;
 }
@@ -137,16 +147,27 @@ export const StarterSubstituteModal: React.FC<StarterSubstituteModalProps> = ({
   slotPosition,
   bench,
   club,
+  eligibleConsumablesCount = 0,
+  onOpenConsumables,
   onSelectSubstitute,
   onClose,
 }) => {
+  const starterActiveEffects = useMemo(
+    () => getPlayerActiveConsumableEffects(starter.id, club.activeConsumableEffects),
+    [starter.id, club.activeConsumableEffects]
+  );
   const starterEffOvr = useMemo(
-    () => getEffectiveOvr(starter, slotPosition),
-    [starter, slotPosition]
+    () => getEffectiveOvr(starter, slotPosition, club.activeConsumableEffects),
+    [starter, slotPosition, club.activeConsumableEffects]
   );
   const starterCompat = useMemo(
-    () => getPositionCompatibility(starter.position, slotPosition),
-    [starter.position, slotPosition]
+    () =>
+      getPositionCompatibility(
+        starter.position,
+        slotPosition,
+        hasActiveRoleFit(starter.id, club.activeConsumableEffects)
+      ),
+    [starter.id, starter.position, slotPosition, club.activeConsumableEffects]
   );
   const starterTier = getTierFromOvr(starter.ovr);
   const starterTierTheme = TIER_STYLES[starterTier];
@@ -154,8 +175,14 @@ export const StarterSubstituteModal: React.FC<StarterSubstituteModalProps> = ({
   const starterUnavailable = !isPlayerAvailableForMatch(starter);
 
   const grouped = useMemo(
-    () => getOrderedBenchSubstitutesForSlot(bench, slotPosition, starterEffOvr),
-    [bench, slotPosition, starterEffOvr]
+    () =>
+      getOrderedBenchSubstitutesForSlot(
+        bench,
+        slotPosition,
+        starterEffOvr,
+        club.activeConsumableEffects
+      ),
+    [bench, slotPosition, starterEffOvr, club.activeConsumableEffects]
   );
 
   const hasRecommendedSubs =
@@ -295,7 +322,7 @@ export const StarterSubstituteModal: React.FC<StarterSubstituteModalProps> = ({
                     : undefined
                 }
               >
-                · {player.stamina}%
+                · {Math.round(player.stamina)}%
               </span>
             </div>
           </div>
@@ -396,6 +423,9 @@ export const StarterSubstituteModal: React.FC<StarterSubstituteModalProps> = ({
                   <CountryFlag code={starter.nationality} size={15} />
                   <span className="truncate">{starter.name}</span>
                   <PlayerStatusBadges player={starter} compact />
+                  {starterActiveEffects.map((eff) => (
+                    <ConsumableEffectMicroBadge key={eff.id} effect={eff} size={18} />
+                  ))}
                 </div>
                 <div className="text-xs text-[var(--text-secondary)] font-mono tabular-nums flex flex-wrap items-center gap-x-1.5">
                   <span className="font-bold text-[var(--text-primary)]">
@@ -419,7 +449,7 @@ export const StarterSubstituteModal: React.FC<StarterSubstituteModalProps> = ({
                         : undefined
                     }
                   >
-                    · {starter.stamina}%
+                    · {Math.round(starter.stamina)}%
                   </span>
                 </div>
               </div>
@@ -441,6 +471,34 @@ export const StarterSubstituteModal: React.FC<StarterSubstituteModalProps> = ({
               )}
             </div>
           </div>
+
+          {onOpenConsumables && (
+            <div className="mt-2.5 pt-2.5 border-t border-[var(--border-inner)] flex items-center justify-between gap-2">
+              <span className="text-[11px] text-[var(--text-secondary)]">
+                {eligibleConsumablesCount > 0
+                  ? `${eligibleConsumablesCount} ${eligibleConsumablesCount === 1 ? 'consumible disponible' : 'consumibles disponibles'} para este titular`
+                  : 'Sin consumibles aplicables en tu Taquilla'}
+              </span>
+              <button
+                type="button"
+                data-testid="starter-modal-apply-consumable-btn"
+                onClick={onOpenConsumables}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer shrink-0 ${
+                  eligibleConsumablesCount > 0
+                    ? 'bg-[#15803D] hover:bg-[#166534] dark:bg-[#3E8E52] dark:hover:bg-[#4DA864] text-white shadow-2xs'
+                    : 'bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <ConsumableCardsIcon className="w-3.5 h-3.5" />
+                <span>Aplicar consumible</span>
+                {eligibleConsumablesCount > 0 && (
+                  <span className="px-1.5 py-[1px] rounded-full bg-white/20 font-mono text-[10px] font-bold tabular-nums">
+                    {eligibleConsumablesCount}
+                  </span>
+                )}
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Substitutes List */}

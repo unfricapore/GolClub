@@ -1,8 +1,11 @@
 import type {
+  ActiveConsumableEffect,
   ArcadeRoundPhase,
   Club,
   ClubCrestConfig,
   ClubMailMessage,
+  ConsumableItem,
+  ConsumableResultContext,
   CrestPattern,
   CrestShape,
   FeedEvent,
@@ -14,10 +17,12 @@ import type {
   MinigameType,
   PackRewardItem,
   PackType,
+  PendingConsumablePack,
   PendingPack,
   Player,
   Position,
   SponsorContract,
+  StatKey,
   TicketPriceLevel,
   TransferBidSummary,
   TransferHistoryEntry,
@@ -25,12 +30,18 @@ import type {
 } from '../types/game';
 import {
   agePlayerForNewSeason,
+  applyBalancedOvrJump,
+  applyStatDeltaWithSpillover,
   applyTrainingDeltaToPlayer,
   calculateAttendanceAndGateReceipts,
   calculateDailyTrainingRanking,
+  calculateMarketValue,
   calculateMaxSponsorSlots,
+  calculatePlayerOvr,
+  calculatePlayerTier,
   calculateProratedSalaryExpense,
   calculateProratedSponsorIncome,
+  calculateSeasonSalary,
   calculateStadiumUpgradeCost,
   calculateTopScorers,
   clearPlayerMedicalAndDisciplineForNewSeason,
@@ -40,13 +51,22 @@ import {
   generateCpuOffer,
   getClubAvailableBidBudget,
   getEffectiveOvr,
+  getPlayerHealthStatus,
+  getPlayerInjuryRounds,
+  getPlayerSuspensionRounds,
+  getPlayerYellowCards,
   getPositionLine,
   getTierFromOvr,
   getTrainingRoundKey,
+  hasActiveDoubleProgression,
+  hasActiveMasterPlan,
+  hasActivePerformanceBoost,
+  hasActiveRoleFit,
   isClubCrestConfigEqual,
   LINE_SUBPOSITIONS,
   MINIGAME_META,
   normalizeClubShortName,
+  pruneClubMailbox,
   recordPlayerProgression,
   resolveClubCrestConfig,
   sanitizeClubCrestConfig,
@@ -69,16 +89,26 @@ import {
 } from './generators';
 import {
   applyAgeWeightedStatGain,
-  CLUB_MAILBOX_MAX_MESSAGES,
+  ENERGY_BALANCE,
   getRetirementNoticeProbability,
   YOUTH_ACADEMY_CONFIG,
 } from '../config/careerBalance';
+import {
+  CONSUMABLE_DEF_MAP,
+  CONSUMABLE_LOCKER_LIMIT,
+  getConsumableEnergyGainPct,
+  getPermanentConversionTargets,
+  MASTER_PLAN_BALANCED_ERROR,
+  MAX_TEMP_CONSUMABLES_PER_MATCH,
+  rollConsumablePackChoices,
+} from '../config/consumableBalance';
 import {
   PACK_DEFINITIONS,
   PACK_FEED_MIN_GOLD_OVR,
   SEASON_PODIUM_PACK_REWARDS,
 } from '../config/packBalance';
 import {
+  buildConsumablePackMail,
   buildFranchisePackMail,
   buildRetirementNoticeMail,
   buildSeasonPodiumPackMail,
@@ -207,8 +237,31 @@ function appendClubMail(club: Club, messages: ClubMailMessage[]): Club {
   const existing = Array.isArray(club.mailbox) ? club.mailbox : [];
   return {
     ...club,
-    mailbox: [...messages, ...existing].slice(0, CLUB_MAILBOX_MAX_MESSAGES),
+    mailbox: pruneClubMailbox([...messages, ...existing]),
   };
+}
+
+function stripPlayerConsumableEffects(club: Club, playerId: string): Club {
+  if (!club.activeConsumableEffects || club.activeConsumableEffects.length === 0) return club;
+  const filtered = club.activeConsumableEffects.filter(
+    (eff) => eff.kind === 'master_plan' || eff.playerId !== playerId
+  );
+  if (filtered.length === club.activeConsumableEffects.length) return club;
+  const next: Club = { ...club };
+  if (filtered.length > 0) next.activeConsumableEffects = filtered;
+  else delete next.activeConsumableEffects;
+  return next;
+}
+
+function clearClubConsumablesForBot(club: Club): Club {
+  const next: Club = {
+    ...club,
+    mailbox: (club.mailbox ?? []).filter((m) => !m.consumablePackId),
+  };
+  delete next.consumables;
+  delete next.pendingConsumablePacks;
+  delete next.activeConsumableEffects;
+  return next;
 }
 
 function pickNeededYouthPosition(squad: Player[], rng: () => number): Position {
@@ -644,12 +697,12 @@ export function rejectOrRemoveMember(league: LeagueState, clubId: string): Leagu
       ...league,
       clubs: league.clubs.map((c) =>
         c.id === clubId
-          ? {
-            ...c,
-            isBot: true,
-            userId: null,
-            managerName: 'IA Bot',
-          }
+          ? clearClubConsumablesForBot({
+              ...c,
+              isBot: true,
+              userId: null,
+              managerName: 'IA Bot',
+            })
           : c
       ),
       arcadeReadyClubIds: (league.arcadeReadyClubIds ?? []).filter((id) => id !== clubId),
@@ -913,12 +966,12 @@ export function leaveLeague(
       ...workingLeague,
       clubs: workingLeague.clubs.map((c) =>
         c.id === userClub.id
-          ? {
-            ...c,
-            isBot: true,
-            userId: null,
-            managerName: 'IA Bot',
-          }
+          ? clearClubConsumablesForBot({
+              ...c,
+              isBot: true,
+              userId: null,
+              managerName: 'IA Bot',
+            })
           : c
       ),
       arcadeReadyClubIds: (workingLeague.arcadeReadyClubIds ?? []).filter(
@@ -1169,7 +1222,9 @@ export function openPendingClubPack(
     `${league.id}_${club.id}_${targetPack.id}`,
     usedNames
   );
-  const addedPlayers = rewards.map((r) => r.player);
+  const addedPlayers = rewards
+    .filter((r): r is Extract<PackRewardItem, { kind: 'player' }> => r.kind === 'player')
+    .map((r) => r.player);
   const leadPlayer = addedPlayers[0];
   if (!leadPlayer) return { league, pack: null, rewards: [] };
 
@@ -1395,6 +1450,7 @@ export function resolveRoundTraining(
   let players = [...league.players];
   const types: MinigameType[] = ['regate', 'ataque', 'defensa', 'pases', 'porteria'];
   const winnerDisciplinesByManager = new Map<string, string[]>();
+  const doubleProgTriggeredIds = new Set<string>();
 
   for (const type of types) {
     const ranking = calculateDailyTrainingRanking(humanIds, league.minigameScores, roundKey, type);
@@ -1402,11 +1458,26 @@ export function resolveRoundTraining(
 
     for (const entry of ranking) {
       if (entry.mainDelta > 0) {
+        const ownerClub = clubById.get(entry.clubId);
         players = players.map((p) => {
           if (p.ownerClubId !== entry.clubId) return p;
           if (!meta.mainPositions.includes(getPositionLine(p.position))) return p;
           const ageRng = createSeededRng(`trn_age_${league.id}_${roundKey}_${type}_${p.id}`);
-          const weightedDelta = applyAgeWeightedStatGain(entry.mainDelta, p.age, ageRng);
+          const useDoubleProg =
+            !doubleProgTriggeredIds.has(p.id) &&
+            hasActiveDoubleProgression(p.id, ownerClub?.activeConsumableEffects);
+
+          let weightedDelta: number;
+          if (useDoubleProg) {
+            doubleProgTriggeredIds.add(p.id);
+            const baseWeighted =
+              p.age >= 30
+                ? entry.mainDelta
+                : applyAgeWeightedStatGain(entry.mainDelta, p.age, ageRng);
+            weightedDelta = baseWeighted + 1;
+          } else {
+            weightedDelta = applyAgeWeightedStatGain(entry.mainDelta, p.age, ageRng);
+          }
           if (weightedDelta <= 0) return p;
           const updated = applyTrainingDeltaToPlayer(p, type, weightedDelta, 0);
           return recordPlayerProgression(p, updated, {
@@ -2049,15 +2120,18 @@ export function respondCpuOffer(
     ...league,
     clubs: league.clubs.map((c) =>
       c.id === clubId
-        ? {
-          ...c,
-          budget: c.budget + salePrice,
-          tactics: {
-            ...c.tactics,
-            starterIds: autoLineup.starterIds,
-            benchIds: autoLineup.benchIds,
-          },
-        }
+        ? stripPlayerConsumableEffects(
+            {
+              ...c,
+              budget: c.budget + salePrice,
+              tactics: {
+                ...c.tactics,
+                starterIds: autoLineup.starterIds,
+                benchIds: autoLineup.benchIds,
+              },
+            },
+            playerId
+          )
         : c
     ),
     players: league.players.filter((p) => p.id !== playerId),
@@ -2226,15 +2300,18 @@ export function respondDirectTransferOffer(
         };
       }
       if (c.id === toClub.id) {
-        return {
-          ...c,
-          budget: c.budget + offer.amount,
-          tactics: {
-            ...c.tactics,
-            starterIds: sellerLineup.starterIds,
-            benchIds: sellerLineup.benchIds,
+        return stripPlayerConsumableEffects(
+          {
+            ...c,
+            budget: c.budget + offer.amount,
+            tactics: {
+              ...c.tactics,
+              starterIds: sellerLineup.starterIds,
+              benchIds: sellerLineup.benchIds,
+            },
           },
-        };
+          player.id
+        );
       }
       return c;
     }),
@@ -2439,6 +2516,12 @@ export function completeCurrentRound(league: LeagueState): LeagueState {
   const newFeeds: FeedEvent[] = [];
   const allPerfChanges: MatchPerformanceChange[] = [];
   const allIncidents: MatchSettlementIncident[] = [];
+  const settledClubsMeta = new Map<
+    string,
+    { resultContext: ConsumableResultContext; scoreSummary: string }
+  >();
+  const clubIsBotById = new Map(clubs.map((c) => [c.id, c.isBot]));
+  const clubShortById = new Map(clubs.map((c) => [c.id, c.shortName]));
 
   const updatedMatches = league.matches.map((m) => {
     if (m.season !== league.currentSeason || m.round !== round || m.status === 'finished') {
@@ -2470,6 +2553,31 @@ export function completeCurrentRound(league: LeagueState): LeagueState {
     if (settled.incidents.length > 0) {
       allIncidents.push(...settled.incidents);
     }
+
+    // Record matchday result context for human post-match consumable pack delivery
+    const fm = settled.updatedMatch;
+    const doubleForfeit = Boolean(fm.forfeit?.homeForfeit && fm.forfeit?.awayForfeit);
+    const homeShort = clubShortById.get(fm.homeClubId) ?? 'LOC';
+    const awayShort = clubShortById.get(fm.awayClubId) ?? 'VIS';
+    const scoreSummary = `${homeShort} ${fm.homeScore}-${fm.awayScore} ${awayShort}`;
+    const resolveContext = (
+      gf: number,
+      ga: number,
+      oppIsBot: boolean
+    ): ConsumableResultContext => {
+      if (doubleForfeit || gf < ga) return 'loss';
+      if (gf === ga) return 'draw';
+      return oppIsBot ? 'win_bot' : 'win_human';
+    };
+    settledClubsMeta.set(fm.homeClubId, {
+      resultContext: resolveContext(fm.homeScore, fm.awayScore, Boolean(clubIsBotById.get(fm.awayClubId))),
+      scoreSummary,
+    });
+    settledClubsMeta.set(fm.awayClubId, {
+      resultContext: resolveContext(fm.awayScore, fm.homeScore, Boolean(clubIsBotById.get(fm.homeClubId))),
+      scoreSummary,
+    });
+
     return settled.updatedMatch;
   });
 
@@ -2578,8 +2686,73 @@ export function completeCurrentRound(league: LeagueState): LeagueState {
   players = afterTraining.players;
   const feedAfterTraining = afterTraining.feed;
 
+  // Post-match consumables lifecycle (AFTER match simulation & round training):
+  // 1) Decrement remainingMatches on activeConsumableEffects (-1) and remove expired (<= 0).
+  // 2) Deliver 1 PendingConsumablePack + 1 mailbox letter strictly to human clubs that played (NEVER AI Bots).
+  const packDeliverNow = Date.now();
+  clubs = clubs.map((club, cIdx) => {
+    const matchMeta = settledClubsMeta.get(club.id);
+    let nextClub: Club = club;
+
+    if (matchMeta && club.activeConsumableEffects && club.activeConsumableEffects.length > 0) {
+      const remaining = club.activeConsumableEffects
+        .map((eff) => ({ ...eff, remainingMatches: eff.remainingMatches - 1 }))
+        .filter((eff) => eff.remainingMatches > 0);
+      nextClub = { ...nextClub };
+      if (remaining.length > 0) nextClub.activeConsumableEffects = remaining;
+      else delete nextClub.activeConsumableEffects;
+    }
+
+    if (matchMeta && !club.isBot && club.status === 'approved') {
+      const packId = `cpk_s${league.currentSeason}_r${round}_${club.id}`;
+      const existingPacks = nextClub.pendingConsumablePacks ?? [];
+      if (!existingPacks.some((pk) => pk.id === packId)) {
+        const pendingPack: PendingConsumablePack = {
+          id: packId,
+          season: league.currentSeason,
+          matchday: round,
+          resultContext: matchMeta.resultContext,
+        };
+        const draft = buildConsumablePackMail(
+          nextClub,
+          round,
+          matchMeta.resultContext,
+          matchMeta.scoreSummary
+        );
+        const mail: ClubMailMessage = {
+          id: `mail_${packId}`,
+          category: 'consumable_pack',
+          season: league.currentSeason,
+          round,
+          senderName: 'Cuerpo Técnico',
+          senderRole: `Preparación · ${nextClub.clubName}`,
+          subject: draft.subject,
+          body: draft.body,
+          createdAt: packDeliverNow + cIdx,
+          consumablePackId: packId,
+        };
+        nextClub = appendClubMail(
+          {
+            ...nextClub,
+            pendingConsumablePacks: [pendingPack, ...existingPacks],
+          },
+          [mail]
+        );
+      }
+    }
+
+    return nextClub;
+  });
+
   // Check if Season Completed
   if (isFinalRound) {
+    // In offseason, Locker consumables and pending packs are preserved intact, while any active temporary match effects expire.
+    clubs = clubs.map((club) => {
+      if (!club.activeConsumableEffects || club.activeConsumableEffects.length === 0) return club;
+      const next: Club = { ...club };
+      delete next.activeConsumableEffects;
+      return next;
+    });
     const standings = sortStandings(clubs);
     const champion = standings[0];
     const prizeMap = new Map<string, number>();
@@ -2730,4 +2903,918 @@ export function completeCurrentRound(league: LeagueState): LeagueState {
   };
   // Classic Mode: 1 round settled = 1 market close & rotation in the same atomic transaction
   return arcadeMode ? nextRoundState : resolveDailyMarketAndRotate(nextRoundState);
+}
+
+// ============================================================================
+// POST-MATCH CONSUMABLES — ATOMIC ANTI-REROLL 1-OF-3 FLOW & APPLICATION ENGINE
+// ============================================================================
+
+/**
+ * Step 1 of Anti-Reroll Consumable Pack opening:
+ * - If `pack.revealedChoices` already exists (user closed/reloaded after opening), returns it
+ *   immediately with `didMutate: false` (0 Firestore writes, 0 re-rolls!).
+ * - Otherwise generates 3 distinct-defId consumables deterministically and persists them in
+ *   `pack.revealedChoices` inside a single atomic mutation.
+ */
+export function revealPendingConsumablePack(
+  league: LeagueState,
+  clubId: string,
+  packId: string
+): { league: LeagueState; pack: PendingConsumablePack | null; didMutate: boolean } {
+  const club = league.clubs.find((c) => c.id === clubId && !c.isBot);
+  if (!club) return { league, pack: null, didMutate: false };
+  const packs = club.pendingConsumablePacks ?? [];
+  const target = packs.find((pk) => pk.id === packId);
+  if (!target) return { league, pack: null, didMutate: false };
+
+  if (Array.isArray(target.revealedChoices) && target.revealedChoices.length === 3) {
+    return { league, pack: target, didMutate: false };
+  }
+
+  const rng = createSeededRng(
+    `cpk_roll_${league.id}_${club.id}_${target.id}_s${target.season}_m${target.matchday}`
+  );
+  const choices = rollConsumablePackChoices(
+    target.resultContext,
+    target.id,
+    target.matchday,
+    rng
+  );
+  const revealedPack: PendingConsumablePack = {
+    ...target,
+    revealedChoices: choices,
+  };
+
+  const nextLeague: LeagueState = {
+    ...league,
+    clubs: league.clubs.map((c) => {
+      if (c.id !== club.id) return c;
+      return {
+        ...c,
+        pendingConsumablePacks: (c.pendingConsumablePacks ?? []).map((pk) =>
+          pk.id === packId ? revealedPack : pk
+        ),
+      };
+    }),
+  };
+
+  return { league: nextLeague, pack: revealedPack, didMutate: true };
+}
+
+/**
+ * Step 2 of Anti-Reroll Consumable Pack flow (1 atomic write):
+ * - If `choiceId === null`: discards all 3 choices, deletes the pending pack, and auto-deletes the mailbox letter.
+ * - If locker `< CONSUMABLE_LOCKER_LIMIT` (10): validates `choiceId` in `pack.revealedChoices`,
+ *   adds chosen card to `club.consumables`, deletes pending pack, and auto-deletes the mailbox letter.
+ * - If locker is full (`>= 10`): requires valid `replaceConsumableId` currently in `club.consumables`,
+ *   replaces it with the chosen card, deletes pending pack, and auto-deletes the mailbox letter.
+ */
+export function claimConsumablePackChoice(
+  league: LeagueState,
+  clubId: string,
+  packId: string,
+  choiceId: string | null,
+  replaceConsumableId?: string
+): { league: LeagueState; ok: boolean; errorMessage?: string } {
+  const club = league.clubs.find((c) => c.id === clubId && !c.isBot);
+  if (!club) return { league, ok: false, errorMessage: 'Club no válido.' };
+
+  const targetPack = (club.pendingConsumablePacks ?? []).find((pk) => pk.id === packId);
+  if (!targetPack) {
+    return { league, ok: false, errorMessage: 'Este sobre ya fue reclamado.' };
+  }
+  const choices = targetPack.revealedChoices ?? [];
+  if (choices.length === 0) {
+    return { league, ok: false, errorMessage: 'Primero debes abrir el sobre.' };
+  }
+
+  const currentLocker = club.consumables ?? [];
+  let nextLocker: ConsumableItem[];
+
+  if (choiceId === null) {
+    nextLocker = currentLocker;
+  } else {
+    const chosen = choices.find((c) => c.id === choiceId);
+    if (!chosen) {
+      return { league, ok: false, errorMessage: 'La carta elegida no pertenece a este sobre.' };
+    }
+    if (currentLocker.length < CONSUMABLE_LOCKER_LIMIT) {
+      nextLocker = [...currentLocker, chosen];
+    } else {
+      if (!replaceConsumableId) {
+        return {
+          league,
+          ok: false,
+          errorMessage: 'Taquilla llena (10/10): selecciona qué consumible quieres sustituir.',
+        };
+      }
+      const idx = currentLocker.findIndex((c) => c.id === replaceConsumableId);
+      if (idx < 0) {
+        return {
+          league,
+          ok: false,
+          errorMessage: 'El consumible seleccionado para sustituir ya no está en tu taquilla.',
+        };
+      }
+      nextLocker = currentLocker.map((c, i) => (i === idx ? chosen : c));
+    }
+  }
+
+  const nextLeague: LeagueState = {
+    ...league,
+    clubs: league.clubs.map((c) => {
+      if (c.id !== club.id) return c;
+      const remainingPacks = (c.pendingConsumablePacks ?? []).filter((pk) => pk.id !== packId);
+      const cleanedMailbox = (c.mailbox ?? []).filter((m) => m.consumablePackId !== packId);
+      const updatedClub: Club = {
+        ...c,
+        mailbox: cleanedMailbox,
+      };
+      if (nextLocker.length > 0) updatedClub.consumables = nextLocker;
+      else delete updatedClub.consumables;
+      if (remainingPacks.length > 0) updatedClub.pendingConsumablePacks = remainingPacks;
+      else delete updatedClub.pendingConsumablePacks;
+      return updatedClub;
+    }),
+  };
+
+  return { league: nextLeague, ok: true };
+}
+
+/**
+ * Discards a consumable item directly from the club's Locker (`Plantilla -> Consumibles`).
+ */
+export function discardClubConsumable(
+  league: LeagueState,
+  clubId: string,
+  consumableId: string
+): { league: LeagueState; ok: boolean } {
+  const club = league.clubs.find((c) => c.id === clubId && !c.isBot);
+  if (!club) return { league, ok: false };
+  const current = club.consumables ?? [];
+  if (!current.some((c) => c.id === consumableId)) {
+    return { league, ok: false };
+  }
+  const remaining = current.filter((c) => c.id !== consumableId);
+  return {
+    ok: true,
+    league: {
+      ...league,
+      clubs: league.clubs.map((c) => {
+        if (c.id !== club.id) return c;
+        const nextClub: Club = { ...c };
+        if (remaining.length > 0) nextClub.consumables = remaining;
+        else delete nextClub.consumables;
+        return nextClub;
+      }),
+    },
+  };
+}
+
+function areAllStatsMaxed(player: Pick<Player, 'stats'>): boolean {
+  return (
+    player.stats.atk >= 99 &&
+    player.stats.def >= 99 &&
+    player.stats.gk >= 99 &&
+    player.stats.pas >= 99 &&
+    player.stats.dri >= 99
+  );
+}
+
+/**
+ * Pure filter returning ONLY the eligible players in `clubPlayers` for a player-targeted consumable.
+ * Ordered logically for the UI selector (e.g. lowest energy first for energy, longest injury first for medical,
+ * suspended ahead of yellow-carded for Indulto Total, OVR descending otherwise).
+ */
+export function getEligiblePlayersForConsumable(
+  club: Club,
+  clubPlayers: Player[],
+  item: ConsumableItem
+): Player[] {
+  const def = CONSUMABLE_DEF_MAP[item.defId];
+  if (!def || def.targetScope !== 'player') return [];
+  const activeEffects = club.activeConsumableEffects ?? [];
+
+  let eligible: Player[] = [];
+
+  switch (item.defId) {
+    case 'perf_stat_bronze': {
+      const stat = item.targetStat ?? 'atk';
+      eligible = clubPlayers.filter((p) => {
+        if (stat === 'gk' ? p.position !== 'POR' : p.position === 'POR') return false;
+        return !hasActivePerformanceBoost(p.id, activeEffects);
+      });
+      return eligible.sort((a, b) => b.ovr - a.ovr);
+    }
+    case 'perf_ovr_silver':
+    case 'spec_double_prog_gold': {
+      eligible = clubPlayers.filter((p) => !hasActivePerformanceBoost(p.id, activeEffects));
+      return eligible.sort((a, b) => b.ovr - a.ovr);
+    }
+    case 'perf_perm_stat_gold': {
+      const stat = item.targetStat ?? 'atk';
+      eligible = clubPlayers.filter((p) => {
+        if (stat === 'gk' ? p.position !== 'POR' : p.position === 'POR') return false;
+        return !areAllStatsMaxed(p);
+      });
+      return eligible.sort((a, b) => b.ovr - a.ovr);
+    }
+    case 'perf_perm_ovr_diamond': {
+      eligible = clubPlayers.filter((p) => p.ovr < 99 && !areAllStatsMaxed(p));
+      return eligible.sort((a, b) => b.ovr - a.ovr);
+    }
+    case 'ene1_bronze':
+    case 'ene1_silver':
+    case 'ene1_gold': {
+      eligible = clubPlayers.filter((p) => p.stamina < ENERGY_BALANCE.maxStamina);
+      return eligible.sort((a, b) => a.stamina - b.stamina || b.ovr - a.ovr);
+    }
+    case 'med_knock_bronze': {
+      eligible = clubPlayers.filter((p) => getPlayerHealthStatus(p) === 'knock');
+      return eligible.sort((a, b) => b.ovr - a.ovr);
+    }
+    case 'med_physio_silver':
+    case 'med_specialist_gold':
+    case 'med_miracle_diamond': {
+      eligible = clubPlayers.filter((p) => getPlayerHealthStatus(p) === 'injured');
+      return eligible.sort(
+        (a, b) => getPlayerInjuryRounds(b) - getPlayerInjuryRounds(a) || b.ovr - a.ovr
+      );
+    }
+    case 'disc_yellows_bronze': {
+      eligible = clubPlayers.filter((p) => getPlayerYellowCards(p) > 0);
+      return eligible.sort(
+        (a, b) => getPlayerYellowCards(b) - getPlayerYellowCards(a) || b.ovr - a.ovr
+      );
+    }
+    case 'disc_appeal_silver':
+    case 'disc_partial_pardon_gold': {
+      eligible = clubPlayers.filter((p) => getPlayerSuspensionRounds(p) > 0);
+      return eligible.sort(
+        (a, b) => getPlayerSuspensionRounds(b) - getPlayerSuspensionRounds(a) || b.ovr - a.ovr
+      );
+    }
+    case 'disc_full_pardon_diamond': {
+      eligible = clubPlayers.filter(
+        (p) => getPlayerSuspensionRounds(p) > 0 || getPlayerYellowCards(p) > 0
+      );
+      return eligible.sort(
+        (a, b) =>
+          getPlayerSuspensionRounds(b) - getPlayerSuspensionRounds(a) ||
+          getPlayerYellowCards(b) - getPlayerYellowCards(a) ||
+          b.ovr - a.ovr
+      );
+    }
+    case 'pos_role_1p_bronze':
+    case 'pos_role_3p_silver': {
+      eligible = clubPlayers.filter(
+        (p) => p.position !== 'POR' && !hasActiveRoleFit(p.id, activeEffects)
+      );
+      return eligible.sort((a, b) => b.ovr - a.ovr);
+    }
+    case 'pos_perm_diamond': {
+      eligible = clubPlayers.filter((p) => getPermanentConversionTargets(p.position).length > 0);
+      return eligible.sort((a, b) => b.ovr - a.ovr);
+    }
+    default:
+      return [];
+  }
+}
+
+const RARITY_SORT_RANK: Record<ConsumableItem['rarity'], number> = {
+  diamond: 4,
+  gold: 3,
+  silver: 2,
+  bronze: 1,
+};
+
+/**
+ * Pure filter returning ONLY the Locker consumables currently eligible for a specific `player`,
+ * ordered by contextual urgency (medical for injured/knocked, discipline for suspended/carded,
+ * energy for fatigued, then highest rarity first).
+ */
+export function getEligibleConsumablesForPlayer(
+  club: Club,
+  player: Player
+): ConsumableItem[] {
+  const locker = club.consumables ?? [];
+  if (locker.length === 0) return [];
+  const eligible = locker.filter(
+    (item) => getEligiblePlayersForConsumable(club, [player], item).length > 0
+  );
+  if (eligible.length <= 1) return eligible;
+
+  const isInjuredOrKnocked = getPlayerHealthStatus(player) !== 'healthy';
+  const hasDisciplineIssue =
+    getPlayerSuspensionRounds(player) > 0 || getPlayerYellowCards(player) > 0;
+  const isLowEnergy = player.stamina < 75;
+
+  const priorityOf = (item: ConsumableItem): number => {
+    if (isInjuredOrKnocked && item.category === 'medical') return 40;
+    if (hasDisciplineIssue && item.category === 'discipline') return 35;
+    if (isLowEnergy && item.category === 'energy_single') return 30;
+    if (item.category === 'performance') return 20;
+    if (item.category === 'special') return 18;
+    if (item.category === 'position') return 15;
+    return 10;
+  };
+
+  return [...eligible].sort(
+    (a, b) =>
+      priorityOf(b) - priorityOf(a) ||
+      RARITY_SORT_RANK[b.rarity] - RARITY_SORT_RANK[a.rarity]
+  );
+}
+
+export interface ConsumableApplicationPreview {
+  valid: boolean;
+  errorMessage?: string;
+  beforeAfterLines: string[];
+  spilloverNotice?: string;
+  affectedCount?: number;
+}
+
+/**
+ * Pure Before -> After preview generator shared between `ApplyConsumableModal` and validation tests.
+ */
+export function previewConsumableApplication(
+  club: Club,
+  clubPlayers: Player[],
+  item: ConsumableItem,
+  target?: { playerId?: string; targetPosition?: Position }
+): ConsumableApplicationPreview {
+  const def = CONSUMABLE_DEF_MAP[item.defId];
+  if (!def) {
+    return { valid: false, errorMessage: 'Consumible no reconocido.', beforeAfterLines: [] };
+  }
+
+  const activeEffects = club.activeConsumableEffects ?? [];
+
+  if (def.isTemporary && activeEffects.length >= MAX_TEMP_CONSUMABLES_PER_MATCH) {
+    return {
+      valid: false,
+      errorMessage: `Ya tienes el máximo de ${MAX_TEMP_CONSUMABLES_PER_MATCH} potenciadores activos para el próximo partido.`,
+      beforeAfterLines: [],
+    };
+  }
+
+  // Team-scope consumables
+  if (def.targetScope === 'team') {
+    if (item.defId === 'spec_tactic_silver') {
+      if (hasActiveMasterPlan(activeEffects)) {
+        return {
+          valid: false,
+          errorMessage: 'Ya tienes un Plan Maestro activo para el próximo partido.',
+          beforeAfterLines: [],
+        };
+      }
+      if (club.tactics.mentality === 'balanced') {
+        return {
+          valid: false,
+          errorMessage: MASTER_PLAN_BALANCED_ERROR,
+          beforeAfterLines: [],
+        };
+      }
+      const line =
+        club.tactics.mentality === 'offensive'
+          ? 'Mentalidad Ofensiva: +9% ATQ / -8% DEF → +9% ATQ / 0% DEF (1 partido)'
+          : 'Mentalidad Defensiva: +9% DEF / -9% ATQ → +9% DEF / 0% ATQ (1 partido)';
+      return { valid: true, beforeAfterLines: [line], affectedCount: clubPlayers.length };
+    }
+
+    const needingEnergy = clubPlayers.filter((p) => p.stamina < ENERGY_BALANCE.maxStamina);
+    if (needingEnergy.length === 0) {
+      return {
+        valid: false,
+        errorMessage: 'Toda tu plantilla ya está al 100% de energía.',
+        beforeAfterLines: [],
+      };
+    }
+
+    if (item.defId === 'enesq_full_diamond') {
+      const minStamina = Math.round(Math.min(...needingEnergy.map((p) => p.stamina)));
+      return {
+        valid: true,
+        affectedCount: needingEnergy.length,
+        beforeAfterLines: [
+          `${needingEnergy.length} jugadores restauran su energía al 100% (mínimo actual: ${minStamina}% → 100%)`,
+          'Restauración instantánea al 100% (no otorga 0% desgaste en el próximo partido).',
+        ],
+      };
+    }
+
+    const gain = getConsumableEnergyGainPct(def.energyDrainMultiplier ?? 1);
+    const avgBefore = Math.round(
+      clubPlayers.reduce((acc, p) => acc + p.stamina, 0) / Math.max(1, clubPlayers.length)
+    );
+    const avgAfter = Math.round(
+      clubPlayers.reduce(
+        (acc, p) => acc + Math.min(ENERGY_BALANCE.maxStamina, p.stamina + gain),
+        0
+      ) / Math.max(1, clubPlayers.length)
+    );
+    return {
+      valid: true,
+      affectedCount: needingEnergy.length,
+      beforeAfterLines: [
+        `+${gain}% energía a ${needingEnergy.length} jugadores (media plantilla: ${avgBefore}% → ${avgAfter}%)`,
+      ],
+    };
+  }
+
+  // Player-scope consumables
+  const player = clubPlayers.find((p) => p.id === target?.playerId);
+  if (!player) {
+    return { valid: false, errorMessage: 'Selecciona un futbolista elegible.', beforeAfterLines: [] };
+  }
+
+  const eligibleIds = new Set(getEligiblePlayersForConsumable(club, clubPlayers, item).map((p) => p.id));
+  if (!eligibleIds.has(player.id)) {
+    return {
+      valid: false,
+      errorMessage: `${player.name} no es elegible para este consumible.`,
+      beforeAfterLines: [],
+    };
+  }
+
+  switch (item.defId) {
+    case 'perf_stat_bronze': {
+      const stat: StatKey = item.targetStat ?? 'atk';
+      const curVal = player.stats[stat];
+      const nextVal = Math.min(99, curVal + 3);
+      const nextStats = { ...player.stats, [stat]: nextVal };
+      const nextOvr = Math.max(player.ovr, calculatePlayerOvr(player.position, nextStats));
+      const lines = [`${STAT_SHORT_LABELS[stat]}: ${curVal} → ${nextVal} (1 partido)`];
+      if (nextOvr > player.ovr) {
+        lines.push(`OVR efectivo base: ${player.ovr} → ${nextOvr}`);
+      }
+      return { valid: true, beforeAfterLines: lines };
+    }
+    case 'perf_ovr_silver': {
+      const nextOvr = Math.min(99, player.ovr + 2);
+      return {
+        valid: true,
+        beforeAfterLines: [
+          `OVR base: ${player.ovr} → ${nextOvr} (+2 en todas las stats · 1 partido)`,
+        ],
+      };
+    }
+    case 'perf_perm_stat_gold': {
+      const stat: StatKey = item.targetStat ?? 'atk';
+      const { updatedStats, appliedChanges } = applyStatDeltaWithSpillover(
+        player.stats,
+        player.position,
+        stat,
+        1
+      );
+      if (appliedChanges.length === 0) {
+        return {
+          valid: false,
+          errorMessage: `${player.name} ya tiene todas las estadísticas al máximo (99).`,
+          beforeAfterLines: [],
+        };
+      }
+      const applied = appliedChanges[0];
+      const nextOvr = calculatePlayerOvr(player.position, updatedStats);
+      const spilloverNotice =
+        applied.statKey !== stat
+          ? `Desbordamiento >99: ${STAT_SHORT_LABELS[stat]} ya está en 99, el +1 pasa a ${STAT_SHORT_LABELS[applied.statKey]}.`
+          : undefined;
+      const lines = [
+        `${STAT_SHORT_LABELS[applied.statKey]}: ${player.stats[applied.statKey]} → ${updatedStats[applied.statKey]} (Permanente)`,
+      ];
+      if (nextOvr !== player.ovr) {
+        lines.push(`OVR: ${player.ovr} → ${nextOvr}`);
+      }
+      return { valid: true, beforeAfterLines: lines, spilloverNotice };
+    }
+    case 'perf_perm_ovr_diamond': {
+      const jump = applyBalancedOvrJump(player);
+      if (jump.appliedChanges.length === 0 || jump.ovrAfter <= player.ovr) {
+        return {
+          valid: false,
+          errorMessage: `${player.name} ya está en 99 OVR.`,
+          beforeAfterLines: [],
+        };
+      }
+      const statSummary = jump.appliedChanges
+        .map((ch) => `${STAT_SHORT_LABELS[ch.statKey]} +${ch.delta}`)
+        .join(', ');
+      return {
+        valid: true,
+        beforeAfterLines: [
+          `OVR: ${player.ovr} → ${jump.ovrAfter} (Permanente)`,
+          `Reparto de stats clave: ${statSummary}`,
+        ],
+      };
+    }
+    case 'ene1_bronze':
+    case 'ene1_silver':
+    case 'ene1_gold': {
+      const gain = getConsumableEnergyGainPct(def.energyDrainMultiplier ?? 1);
+      const nextStamina = Math.min(
+        ENERGY_BALANCE.maxStamina,
+        Math.round((player.stamina + gain) * 2) / 2
+      );
+      return {
+        valid: true,
+        beforeAfterLines: [
+          `Energía: ${Math.round(player.stamina)}% → ${Math.round(nextStamina)}% (+${gain}% máx.)`,
+        ],
+      };
+    }
+    case 'med_knock_bronze': {
+      return {
+        valid: true,
+        beforeAfterLines: ['Estado físico: Tocado (-12% OVR) → Sano'],
+      };
+    }
+    case 'med_physio_silver':
+    case 'med_specialist_gold':
+    case 'med_miracle_diamond': {
+      const curRounds = getPlayerInjuryRounds(player);
+      const nextRounds =
+        item.defId === 'med_miracle_diamond' ? 0 : Math.max(0, curRounds - (def.amount ?? 1));
+      return {
+        valid: true,
+        beforeAfterLines: [
+          `Lesión: ${curRounds} jor. → ${
+            nextRounds === 0 ? 'Sano (disponible)' : `${nextRounds} jor.`
+          }`,
+        ],
+      };
+    }
+    case 'disc_yellows_bronze': {
+      const curYellows = getPlayerYellowCards(player);
+      const nextYellows = Math.max(0, curYellows - 2);
+      return {
+        valid: true,
+        beforeAfterLines: [`Amarillas: ${curYellows} → ${nextYellows}`],
+      };
+    }
+    case 'disc_appeal_silver':
+    case 'disc_partial_pardon_gold': {
+      const curSusp = getPlayerSuspensionRounds(player);
+      const nextSusp = Math.max(0, curSusp - (def.amount ?? 1));
+      return {
+        valid: true,
+        beforeAfterLines: [
+          `Sanción: ${curSusp} jor. → ${nextSusp === 0 ? 'Disponible' : `${nextSusp} jor.`}`,
+        ],
+      };
+    }
+    case 'disc_full_pardon_diamond': {
+      const curSusp = getPlayerSuspensionRounds(player);
+      const curYellows = getPlayerYellowCards(player);
+      const lines: string[] = [];
+      if (curSusp > 0) lines.push(`Sanción: ${curSusp} jor. → Disponible (0 jor.)`);
+      if (curYellows > 0) lines.push(`Amarillas: ${curYellows} → 0`);
+      return { valid: true, beforeAfterLines: lines };
+    }
+    case 'pos_role_1p_bronze':
+    case 'pos_role_3p_silver': {
+      const dur = def.durationMatches ?? 1;
+      return {
+        valid: true,
+        beforeAfterLines: [
+          `Anula la penalización -5% (misma línea ${getPositionLine(player.position)}) durante ${dur} ${
+            dur === 1 ? 'partido' : 'partidos'
+          }`,
+        ],
+      };
+    }
+    case 'pos_perm_diamond': {
+      const targets = getPermanentConversionTargets(player.position);
+      const resolvedTarget =
+        target?.targetPosition ?? (targets.length === 1 ? targets[0] : undefined);
+      if (!resolvedTarget || !targets.includes(resolvedTarget)) {
+        return {
+          valid: false,
+          errorMessage: `Elige una posición destino válida (${targets.join(' / ')}).`,
+          beforeAfterLines: [],
+        };
+      }
+      const nextOvr = calculatePlayerOvr(resolvedTarget, player.stats);
+      const lines = [`Posición natural: ${player.position} → ${resolvedTarget} (Permanente)`];
+      if (nextOvr !== player.ovr) {
+        lines.push(`OVR recalculado por rol: ${player.ovr} → ${nextOvr}`);
+      }
+      return { valid: true, beforeAfterLines: lines };
+    }
+    case 'spec_double_prog_gold': {
+      return {
+        valid: true,
+        beforeAfterLines: [
+          'Próxima jornada: si sube stat (partido o entreno), ignora penalización 30+ y suma +1 adicional garantizado.',
+        ],
+      };
+    }
+    default:
+      return { valid: false, errorMessage: 'Consumible no soportado.', beforeAfterLines: [] };
+  }
+}
+
+/**
+ * Applies a consumable from `club.consumables` in 1 atomic state transition,
+ * enforcing every eligibility, cap (3 temporary per match, 1 performance/progression per player),
+ * and edge-case rule.
+ */
+export function applyClubConsumable(
+  league: LeagueState,
+  clubId: string,
+  consumableId: string,
+  target?: { playerId?: string; targetPosition?: Position }
+): { league: LeagueState; ok: boolean; errorMessage?: string; summary?: string } {
+  const club = league.clubs.find((c) => c.id === clubId && !c.isBot);
+  if (!club) return { league, ok: false, errorMessage: 'Club no válido.' };
+
+  const locker = club.consumables ?? [];
+  const item = locker.find((c) => c.id === consumableId);
+  if (!item) {
+    return { league, ok: false, errorMessage: 'Este consumible ya no está en tu taquilla.' };
+  }
+
+  const def = CONSUMABLE_DEF_MAP[item.defId];
+  const clubPlayers = league.players.filter((p) => p.ownerClubId === club.id);
+  const preview = previewConsumableApplication(club, clubPlayers, item, target);
+  if (!preview.valid) {
+    return { league, ok: false, errorMessage: preview.errorMessage ?? 'No se puede aplicar.' };
+  }
+
+  const remainingLocker = locker.filter((c) => c.id !== consumableId);
+  const existingEffects = club.activeConsumableEffects ?? [];
+  let nextEffects: ActiveConsumableEffect[] = [...existingEffects];
+  let nextPlayers: Player[] = league.players;
+  let summary = `${def.name} aplicado.`;
+
+  const effectId = `eff_${item.id}_${Date.now().toString(36)}`;
+
+  if (def.targetScope === 'team') {
+    if (item.defId === 'spec_tactic_silver') {
+      nextEffects = [
+        ...existingEffects,
+        {
+          id: effectId,
+          defId: item.defId,
+          kind: 'master_plan',
+          remainingMatches: 1,
+        },
+      ];
+      summary = 'Plan Maestro activado para el próximo partido.';
+    } else if (item.defId === 'enesq_full_diamond') {
+      nextPlayers = league.players.map((p) =>
+        p.ownerClubId === club.id ? { ...p, stamina: ENERGY_BALANCE.maxStamina } : p
+      );
+      summary = 'Puesta a Punto Total aplicada: toda la plantilla al 100% de energía.';
+    } else {
+      const gain = getConsumableEnergyGainPct(def.energyDrainMultiplier ?? 1);
+      nextPlayers = league.players.map((p) =>
+        p.ownerClubId === club.id
+          ? {
+              ...p,
+              stamina: Math.min(
+                ENERGY_BALANCE.maxStamina,
+                Math.round((p.stamina + gain) * 2) / 2
+              ),
+            }
+          : p
+      );
+      summary = `${def.name} aplicado (+${gain}% energía a toda la plantilla).`;
+    }
+  } else {
+    const player = clubPlayers.find((p) => p.id === target?.playerId)!;
+    switch (item.defId) {
+      case 'perf_stat_bronze': {
+        const stat: StatKey = item.targetStat ?? 'atk';
+        nextEffects = [
+          ...existingEffects,
+          {
+            id: effectId,
+            defId: item.defId,
+            kind: 'stat_boost',
+            playerId: player.id,
+            targetStat: stat,
+            amount: 3,
+            remainingMatches: 1,
+          },
+        ];
+        summary = `Chispa de Stat (+3 ${STAT_SHORT_LABELS[stat]}) activada en ${player.name}.`;
+        break;
+      }
+      case 'perf_ovr_silver': {
+        nextEffects = [
+          ...existingEffects,
+          {
+            id: effectId,
+            defId: item.defId,
+            kind: 'ovr_boost',
+            playerId: player.id,
+            amount: 2,
+            remainingMatches: 1,
+          },
+        ];
+        summary = `Estado de Gracia (+2 OVR) activado en ${player.name}.`;
+        break;
+      }
+      case 'pos_role_1p_bronze':
+      case 'pos_role_3p_silver': {
+        const dur = def.durationMatches ?? 1;
+        nextEffects = [
+          ...existingEffects,
+          {
+            id: effectId,
+            defId: item.defId,
+            kind: 'role_fit',
+            playerId: player.id,
+            remainingMatches: dur,
+          },
+        ];
+        summary = `Ajuste de Rol (${dur}p) activado en ${player.name}.`;
+        break;
+      }
+      case 'spec_double_prog_gold': {
+        nextEffects = [
+          ...existingEffects,
+          {
+            id: effectId,
+            defId: item.defId,
+            kind: 'double_progression',
+            playerId: player.id,
+            remainingMatches: 1,
+          },
+        ];
+        summary = `Doble Progresión activada en ${player.name} para la próxima jornada.`;
+        break;
+      }
+      case 'perf_perm_stat_gold': {
+        const stat: StatKey = item.targetStat ?? 'atk';
+        const { updatedStats, appliedChanges } = applyStatDeltaWithSpillover(
+          player.stats,
+          player.position,
+          stat,
+          1
+        );
+        const appliedKey = appliedChanges[0]?.statKey ?? stat;
+        const ovr = calculatePlayerOvr(player.position, updatedStats);
+        const upgradedRaw: Player = {
+          ...player,
+          stats: updatedStats,
+          ovr,
+          tier: calculatePlayerTier(ovr),
+          marketValue: calculateMarketValue(ovr),
+          seasonSalary: calculateSeasonSalary(ovr),
+        };
+        const upgraded = recordPlayerProgression(player, upgradedRaw, {
+          season: league.currentSeason,
+          round: league.currentRound || 1,
+          source: 'consumable',
+          statKey: appliedKey,
+        });
+        nextPlayers = league.players.map((p) => (p.id === player.id ? upgraded : p));
+        summary = `Sesión Magistral aplicada: ${player.name} +1 ${STAT_SHORT_LABELS[appliedKey]} permanente.`;
+        break;
+      }
+      case 'perf_perm_ovr_diamond': {
+        const jump = applyBalancedOvrJump(player);
+        const upgradedRaw: Player = {
+          ...player,
+          stats: jump.updatedStats,
+          ovr: jump.ovrAfter,
+          tier: calculatePlayerTier(jump.ovrAfter),
+          marketValue: calculateMarketValue(jump.ovrAfter),
+          seasonSalary: calculateSeasonSalary(jump.ovrAfter),
+        };
+        const upgraded = recordPlayerProgression(player, upgradedRaw, {
+          season: league.currentSeason,
+          round: league.currentRound || 1,
+          source: 'consumable',
+        });
+        nextPlayers = league.players.map((p) => (p.id === player.id ? upgraded : p));
+        summary = `Salto de Calidad aplicado: ${player.name} sube permanentemente a ${jump.ovrAfter} OVR.`;
+        break;
+      }
+      case 'ene1_bronze':
+      case 'ene1_silver':
+      case 'ene1_gold': {
+        const gain = getConsumableEnergyGainPct(def.energyDrainMultiplier ?? 1);
+        const nextStamina = Math.min(
+          ENERGY_BALANCE.maxStamina,
+          Math.round((player.stamina + gain) * 2) / 2
+        );
+        nextPlayers = league.players.map((p) =>
+          p.id === player.id ? { ...p, stamina: nextStamina } : p
+        );
+        summary = `${def.name} aplicada en ${player.name} (${Math.round(nextStamina)}% energía).`;
+        break;
+      }
+      case 'med_knock_bronze': {
+        nextPlayers = league.players.map((p) => {
+          if (p.id !== player.id) return p;
+          const nextP: Player = { ...p, healthStatus: 'healthy', injuryRoundsRemaining: 0 };
+          delete nextP.injuryType;
+          return nextP;
+        });
+        summary = `Vendaje Rápido aplicado: ${player.name} ya está sano.`;
+        break;
+      }
+      case 'med_physio_silver':
+      case 'med_specialist_gold':
+      case 'med_miracle_diamond': {
+        const curRounds = getPlayerInjuryRounds(player);
+        const nextRounds =
+          item.defId === 'med_miracle_diamond' ? 0 : Math.max(0, curRounds - (def.amount ?? 1));
+        nextPlayers = league.players.map((p) => {
+          if (p.id !== player.id) return p;
+          if (nextRounds <= 0) {
+            const nextP: Player = { ...p, healthStatus: 'healthy', injuryRoundsRemaining: 0 };
+            delete nextP.injuryType;
+            return nextP;
+          }
+          return { ...p, healthStatus: 'injured', injuryRoundsRemaining: nextRounds };
+        });
+        summary =
+          nextRounds <= 0
+            ? `${def.name} aplicada: ${player.name} ha recibido el alta médica.`
+            : `${def.name} aplicada: ${player.name} queda en ${nextRounds} jor. de lesión.`;
+        break;
+      }
+      case 'disc_yellows_bronze': {
+        const nextYellows = Math.max(0, getPlayerYellowCards(player) - 2);
+        nextPlayers = league.players.map((p) =>
+          p.id === player.id ? { ...p, yellowCardsSeason: nextYellows } : p
+        );
+        summary = `Recurso Menor aplicado: ${player.name} queda con ${nextYellows} amarillas.`;
+        break;
+      }
+      case 'disc_appeal_silver':
+      case 'disc_partial_pardon_gold': {
+        const curSusp = getPlayerSuspensionRounds(player);
+        const nextSusp = Math.max(0, curSusp - (def.amount ?? 1));
+        nextPlayers = league.players.map((p) => {
+          if (p.id !== player.id) return p;
+          const nextP: Player = { ...p, suspensionRoundsRemaining: nextSusp };
+          if (nextSusp <= 0) delete nextP.suspensionReason;
+          return nextP;
+        });
+        summary =
+          nextSusp <= 0
+            ? `${def.name} aplicada: ${player.name} queda disponible.`
+            : `${def.name} aplicada: ${player.name} queda con ${nextSusp} jor. de sanción.`;
+        break;
+      }
+      case 'disc_full_pardon_diamond': {
+        nextPlayers = league.players.map((p) => {
+          if (p.id !== player.id) return p;
+          const nextP: Player = {
+            ...p,
+            suspensionRoundsRemaining: 0,
+            yellowCardsSeason: 0,
+          };
+          delete nextP.suspensionReason;
+          return nextP;
+        });
+        summary = `Indulto Total aplicado: ${player.name} sin sanción y con 0 amarillas.`;
+        break;
+      }
+      case 'pos_perm_diamond': {
+        const targets = getPermanentConversionTargets(player.position);
+        const resolvedPos = target?.targetPosition ?? targets[0];
+        const nextOvr = calculatePlayerOvr(resolvedPos, player.stats);
+        nextPlayers = league.players.map((p) =>
+          p.id === player.id
+            ? {
+                ...p,
+                position: resolvedPos,
+                ovr: nextOvr,
+                tier: calculatePlayerTier(nextOvr),
+                marketValue: calculateMarketValue(nextOvr),
+                seasonSalary: calculateSeasonSalary(nextOvr),
+              }
+            : p
+        );
+        summary = `Reconversión Permanente: ${player.name} ahora es ${resolvedPos} (${nextOvr} OVR).`;
+        break;
+      }
+    }
+  }
+
+  const nextClubs = league.clubs.map((c) => {
+    if (c.id !== club.id) return c;
+    const nextClub: Club = { ...c };
+    if (remainingLocker.length > 0) nextClub.consumables = remainingLocker;
+    else delete nextClub.consumables;
+    if (nextEffects.length > 0) nextClub.activeConsumableEffects = nextEffects;
+    else delete nextClub.activeConsumableEffects;
+    return nextClub;
+  });
+
+  return {
+    ok: true,
+    summary,
+    league: {
+      ...league,
+      clubs: nextClubs,
+      players: nextPlayers,
+    },
+  };
 }

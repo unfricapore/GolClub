@@ -1,10 +1,16 @@
 import type {
+  ActiveConsumableEffect,
   Club,
   ClubCrestConfig,
+  ClubMailMessage,
+  ConsumableDefId,
+  ConsumableItem,
+  ConsumableResultContext,
   CountryCode,
   LeagueState,
   MatchEvent,
   MatchRecord,
+  PendingConsumablePack,
   Player,
   PlayerHealthStatus,
   PlayerProgression,
@@ -12,6 +18,7 @@ import type {
   PlayerProgressionSource,
   PlayerStats,
   Position,
+  StatKey,
   SuspensionReason,
 } from '../types/game';
 import {
@@ -21,8 +28,11 @@ import {
   compactLeagueForStorage,
   DEFAULT_CLUB_CREST_CONFIG,
   migrateLeagueState,
+  pruneClubMailbox,
   resolveClubCrestConfig,
 } from './calculations';
+import { CONSUMABLE_DEF_MAP } from '../config/consumableBalance';
+import { buildConsumablePackMail } from '../config/clubMailTemplates';
 
 export interface PackedStateSnapshotV2 {
   v: 2 | 3 | 4;
@@ -78,7 +88,7 @@ type CompactProgressionTuple = [
   CompactProgEventTuple[],
 ];
 
-const PROG_SOURCES: PlayerProgressionSource[] = ['match', 'training', 'age'];
+const PROG_SOURCES: PlayerProgressionSource[] = ['match', 'training', 'age', 'consumable'];
 const PROG_STAT_KEYS: (keyof PlayerStats)[] = ['atk', 'def', 'gk', 'pas', 'dri'];
 
 function encodeProgression(prog: PlayerProgression): CompactProgressionTuple {
@@ -578,7 +588,186 @@ function decodeMatch(
  * - Encodes players (including nationality & age) and scheduled/old-finished matches as compact
  *   tuples without derived fields, keeping a 10-team league well below 80 KiB and 20x38 below 220 KiB.
  */
-function compactClubForWire(club: Club): Club {
+// Compact consumable wire tuples (completely omitted when empty => 0 extra bytes for Bots or empty lockers)
+// ConsumableItem: [id, defId] | [id, defId, targetStat] | [id, defId, targetStat | '', createdMatchday]
+type CompactConsumableTuple =
+  | [string, ConsumableDefId]
+  | [string, ConsumableDefId, StatKey | '']
+  | [string, ConsumableDefId, StatKey | '', number];
+
+// PendingConsumablePack (+ optional folded paired consumable_pack mail):
+// [idOrEmpty, season, matchday, resultContextCode]
+//   | [..., revealedChoicesOrZero]
+//   | [..., revealedChoicesOrZero, mailState (0=none, 1=unread, 2=read)]
+type CompactPendingConsumablePackTuple =
+  | [string, number, number, 0 | 1 | 2 | 3]
+  | [string, number, number, 0 | 1 | 2 | 3, CompactConsumableTuple[] | 0]
+  | [string, number, number, 0 | 1 | 2 | 3, CompactConsumableTuple[] | 0, 0 | 1 | 2];
+
+// ActiveConsumableEffect:
+// Team: [id, defId, 4, remainingMatches]
+// Player: [id, defId, kindCode (0..3), remainingMatches, playerId, targetStat?, amount?]
+type CompactActiveConsumableEffectTuple =
+  | [string, ConsumableDefId, 4, number]
+  | [string, ConsumableDefId, 0 | 1 | 2 | 3, number, string]
+  | [string, ConsumableDefId, 0 | 1 | 2 | 3, number, string, StatKey | '', number];
+
+const RESULT_CONTEXT_CODES: readonly ConsumableResultContext[] = [
+  'loss',
+  'draw',
+  'win_bot',
+  'win_human',
+];
+const EFFECT_KIND_CODES: readonly ActiveConsumableEffect['kind'][] = [
+  'stat_boost',
+  'ovr_boost',
+  'role_fit',
+  'double_progression',
+  'master_plan',
+];
+
+function encodeConsumableItem(item: ConsumableItem): CompactConsumableTuple {
+  const st = item.targetStat ?? '';
+  if (typeof item.createdMatchday === 'number') {
+    return [item.id, item.defId, st, item.createdMatchday];
+  }
+  if (st) {
+    return [item.id, item.defId, st];
+  }
+  return [item.id, item.defId];
+}
+
+function decodeConsumableItem(raw: CompactConsumableTuple): ConsumableItem | null {
+  const def = CONSUMABLE_DEF_MAP[raw[1]];
+  if (!def) return null;
+  const targetStat = raw.length > 2 && raw[2] ? (raw[2] as StatKey) : undefined;
+  const createdMatchday = raw.length > 3 && typeof raw[3] === 'number' ? raw[3] : undefined;
+  return {
+    id: raw[0],
+    defId: def.defId,
+    rarity: def.rarity,
+    category: def.category,
+    ...(targetStat ? { targetStat } : {}),
+    ...(typeof createdMatchday === 'number' ? { createdMatchday } : {}),
+  };
+}
+
+function defaultConsumablePackId(season: number, matchday: number, clubId: string): string {
+  return `cpk_s${season}_r${matchday}_${clubId}`;
+}
+
+function encodePendingConsumablePack(
+  pk: PendingConsumablePack,
+  clubId: string,
+  pairedMailState: 0 | 1 | 2,
+  clubHasFoldedMailBase: boolean
+): CompactPendingConsumablePackTuple {
+  const rcIdx = Math.max(0, RESULT_CONTEXT_CODES.indexOf(pk.resultContext)) as 0 | 1 | 2 | 3;
+  const idToken = pk.id === defaultConsumablePackId(pk.season, pk.matchday, clubId) ? '' : pk.id;
+  const encodedChoices =
+    Array.isArray(pk.revealedChoices) && pk.revealedChoices.length > 0
+      ? pk.revealedChoices.map(encodeConsumableItem)
+      : null;
+
+  // Default mail state when omitted: 1 (unread) if club has `_ct`, else 0 (no mail)
+  const defaultMailState: 0 | 1 | 2 = clubHasFoldedMailBase ? 1 : 0;
+  if (pairedMailState !== defaultMailState) {
+    return [idToken, pk.season, pk.matchday, rcIdx, encodedChoices ?? 0, pairedMailState];
+  }
+  if (encodedChoices) {
+    return [idToken, pk.season, pk.matchday, rcIdx, encodedChoices];
+  }
+  return [idToken, pk.season, pk.matchday, rcIdx];
+}
+
+function decodePendingConsumablePack(
+  raw: CompactPendingConsumablePackTuple,
+  clubId: string,
+  clubHasFoldedMailBase: boolean
+): { pack: PendingConsumablePack; mailState: 0 | 1 | 2 } {
+  const season = raw[1];
+  const matchday = raw[2];
+  const id = raw[0] || defaultConsumablePackId(season, matchday, clubId);
+  const revealed =
+    raw.length > 4 && Array.isArray(raw[4])
+      ? raw[4]
+          .map(decodeConsumableItem)
+          .filter((x): x is ConsumableItem => x !== null)
+      : undefined;
+  const defaultMailState: 0 | 1 | 2 = clubHasFoldedMailBase ? 1 : 0;
+  const mailState: 0 | 1 | 2 =
+    raw.length > 5 && (raw[5] === 0 || raw[5] === 1 || raw[5] === 2)
+      ? raw[5]
+      : defaultMailState;
+  return {
+    pack: {
+      id,
+      season,
+      matchday,
+      resultContext: RESULT_CONTEXT_CODES[raw[3]] ?? 'loss',
+      ...(revealed && revealed.length > 0 ? { revealedChoices: revealed } : {}),
+    },
+    mailState,
+  };
+}
+
+function encodeActiveConsumableEffect(
+  eff: ActiveConsumableEffect
+): CompactActiveConsumableEffectTuple {
+  if (eff.kind === 'master_plan') {
+    return [eff.id, eff.defId, 4, eff.remainingMatches];
+  }
+  const kindCode = Math.max(0, EFFECT_KIND_CODES.indexOf(eff.kind)) as 0 | 1 | 2 | 3;
+  if (eff.targetStat || typeof eff.amount === 'number') {
+    return [
+      eff.id,
+      eff.defId,
+      kindCode,
+      eff.remainingMatches,
+      eff.playerId,
+      eff.targetStat ?? '',
+      eff.amount ?? 0,
+    ];
+  }
+  return [eff.id, eff.defId, kindCode, eff.remainingMatches, eff.playerId];
+}
+
+function decodeActiveConsumableEffect(
+  raw: CompactActiveConsumableEffectTuple
+): ActiveConsumableEffect | null {
+  const kind = EFFECT_KIND_CODES[raw[2]];
+  if (!kind) return null;
+  if (kind === 'master_plan') {
+    return {
+      id: raw[0],
+      defId: raw[1],
+      kind: 'master_plan',
+      remainingMatches: raw[3],
+    };
+  }
+  const playerId = raw.length > 4 ? (raw[4] as string) : '';
+  if (!playerId) return null;
+  const targetStat = raw.length > 5 && raw[5] ? (raw[5] as StatKey) : undefined;
+  const amount = raw.length > 6 && typeof raw[6] === 'number' && raw[6] > 0 ? raw[6] : undefined;
+  return {
+    id: raw[0],
+    defId: raw[1],
+    kind,
+    playerId,
+    remainingMatches: raw[3],
+    ...(targetStat ? { targetStat } : {}),
+    ...(typeof amount === 'number' ? { amount } : {}),
+  };
+}
+
+interface CompactWireClub extends Club {
+  _ci?: CompactConsumableTuple[];
+  _cp?: CompactPendingConsumablePackTuple[];
+  _ce?: CompactActiveConsumableEffectTuple[];
+  _ct?: number; // base unix seconds for folded consumable_pack mails
+}
+
+function compactClubForWire(club: Club): CompactWireClub {
   const resolved = resolveClubCrestConfig(club);
   const sparseCrest: Partial<ClubCrestConfig> = {};
   if (resolved.shape !== DEFAULT_CLUB_CREST_CONFIG.shape) sparseCrest.shape = resolved.shape;
@@ -594,15 +783,125 @@ function compactClubForWire(club: Club): Club {
     sparseCrest.textBanner = resolved.textBanner;
   if (resolved.emblem !== DEFAULT_CLUB_CREST_CONFIG.emblem) sparseCrest.emblem = resolved.emblem;
 
-  const { crestShape: _s, crestPattern: _p, crest: _c, mailbox, ...baseClub } = club;
-  const compactedClub: Club =
+  const {
+    crestShape: _s,
+    crestPattern: _p,
+    crest: _c,
+    mailbox,
+    consumables,
+    pendingConsumablePacks,
+    activeConsumableEffects,
+    ...baseClub
+  } = club;
+  const compactedClub: CompactWireClub =
     Object.keys(sparseCrest).length > 0
       ? { ...baseClub, crest: sparseCrest as ClubCrestConfig }
       : baseClub;
-  if (Array.isArray(mailbox) && mailbox.length > 0) {
-    compactedClub.mailbox = mailbox.slice(0, 25);
+
+  const prunedMailbox = pruneClubMailbox(mailbox);
+
+  if (!club.isBot) {
+    if (Array.isArray(consumables) && consumables.length > 0) {
+      compactedClub._ci = consumables.map(encodeConsumableItem);
+    }
+
+    // Fold standard post-match consumable_pack mails into `_cp` tuples (~12B vs ~620B raw mail)
+    const pendingList = Array.isArray(pendingConsumablePacks) ? pendingConsumablePacks : [];
+    const pendingById = new Set(pendingList.map((pk) => pk.id));
+    const foldedMailByPackId = new Map<string, ClubMailMessage>();
+    const keptMailbox: ClubMailMessage[] = [];
+
+    for (const msg of prunedMailbox) {
+      if (
+        msg.category === 'consumable_pack' &&
+        msg.consumablePackId &&
+        pendingById.has(msg.consumablePackId) &&
+        msg.id === `mail_${msg.consumablePackId}` &&
+        !foldedMailByPackId.has(msg.consumablePackId)
+      ) {
+        foldedMailByPackId.set(msg.consumablePackId, msg);
+      } else {
+        keptMailbox.push(msg);
+      }
+    }
+
+    if (keptMailbox.length > 0) {
+      compactedClub.mailbox = keptMailbox;
+    }
+
+    if (pendingList.length > 0) {
+      let baseMailTsSec: number | undefined;
+      if (foldedMailByPackId.size > 0) {
+        let maxCreatedAt = 0;
+        for (const msg of foldedMailByPackId.values()) {
+          if (msg.createdAt > maxCreatedAt) maxCreatedAt = msg.createdAt;
+        }
+        baseMailTsSec = Math.floor(maxCreatedAt / 1000);
+        compactedClub._ct = baseMailTsSec;
+      }
+      const hasFoldedBase = typeof baseMailTsSec === 'number';
+      compactedClub._cp = pendingList.map((pk) => {
+        const paired = foldedMailByPackId.get(pk.id);
+        const mailState: 0 | 1 | 2 = paired ? 1 : 0;
+        return encodePendingConsumablePack(pk, club.id, mailState, hasFoldedBase);
+      });
+    }
+
+    if (Array.isArray(activeConsumableEffects) && activeConsumableEffects.length > 0) {
+      compactedClub._ce = activeConsumableEffects.map(encodeActiveConsumableEffect);
+    }
+  } else if (prunedMailbox.length > 0) {
+    compactedClub.mailbox = prunedMailbox;
   }
   return compactedClub;
+}
+
+function inflateClubFromWire(raw: CompactWireClub): Club {
+  const { _ci, _cp, _ce, _ct, ...baseClub } = raw;
+  const club: Club = { ...baseClub };
+  if (Array.isArray(_ci) && _ci.length > 0) {
+    club.consumables = _ci
+      .map(decodeConsumableItem)
+      .filter((x): x is ConsumableItem => x !== null);
+  }
+  if (Array.isArray(_cp) && _cp.length > 0) {
+    const hasFoldedBase = typeof _ct === 'number' && Number.isFinite(_ct);
+    const decoded = _cp.map((t) => decodePendingConsumablePack(t, club.id, hasFoldedBase));
+    club.pendingConsumablePacks = decoded.map((d) => d.pack);
+
+    const reconstructedMails: ClubMailMessage[] = [];
+    const baseMs = hasFoldedBase ? _ct! * 1000 : Date.now();
+    const maxSortKey = decoded.reduce(
+      (acc, d) => Math.max(acc, d.pack.season * 1000 + d.pack.matchday),
+      0
+    );
+    for (const { pack, mailState } of decoded) {
+      if (mailState === 0) continue;
+      const draft = buildConsumablePackMail(club, pack.matchday, pack.resultContext);
+      const sortKey = pack.season * 1000 + pack.matchday;
+      reconstructedMails.push({
+        id: `mail_${pack.id}`,
+        category: 'consumable_pack',
+        season: pack.season,
+        round: pack.matchday,
+        senderName: 'Cuerpo Técnico',
+        senderRole: `Preparación · ${club.clubName}`,
+        subject: draft.subject,
+        body: draft.body,
+        createdAt: baseMs - (maxSortKey - sortKey) * 1000,
+        consumablePackId: pack.id,
+      });
+    }
+    if (reconstructedMails.length > 0) {
+      club.mailbox = pruneClubMailbox([...reconstructedMails, ...(club.mailbox ?? [])]);
+    }
+  }
+  if (Array.isArray(_ce) && _ce.length > 0) {
+    club.activeConsumableEffects = _ce
+      .map(decodeActiveConsumableEffect)
+      .filter((x): x is ActiveConsumableEffect => x !== null);
+  }
+  return club;
 }
 
 export function packStateSnapshot(league: LeagueState): PackedStateSnapshotV2 {
@@ -660,6 +959,9 @@ export function unpackStateSnapshot(raw: unknown): LeagueState | null {
       const playerNameById = new Map(decodedPlayers.map((p) => [p.id, p.name]));
       const inflated: LeagueState = {
         ...rest,
+        clubs: Array.isArray(rest.clubs)
+          ? (rest.clubs as CompactWireClub[]).map(inflateClubFromWire)
+          : [],
         players: decodedPlayers,
         matches: Array.isArray(_m) ? _m.map((m) => decodeMatch(m, playerNameById)) : [],
       };

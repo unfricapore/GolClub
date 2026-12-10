@@ -13,6 +13,27 @@ import {
 import { filterAndSortBenchPlayers } from '../views/SquadTab';
 import { ClosedPackVisual, RevealedPlayerCard } from '../components/packs/PackVisual';
 import { PackOpeningModal } from '../components/packs/PackOpeningModal';
+import {
+  ClosedConsumablePackVisual,
+  ConsumableCard,
+  ConsumableEffectMicroBadge,
+} from '../components/consumables/ConsumableVisual';
+import { ConsumablePackModal } from '../components/consumables/ConsumablePackModal';
+import { ApplyConsumableModal } from '../components/consumables/ApplyConsumableModal';
+import { PlayerConsumableModal } from '../components/consumables/PlayerConsumableModal';
+import {
+  CONSUMABLE_CATALOG,
+  CONSUMABLE_LOCKER_LIMIT,
+  CONSUMABLE_PACK_CHOICES,
+  CONSUMABLE_RARITY_ODDS,
+  CONSUMABLES_BY_RARITY,
+  getConsumableDisplayLabels,
+  getConsumableEnergyGainPct,
+  MASTER_PLAN_BALANCED_ERROR,
+  MAX_TEMP_CONSUMABLES_PER_MATCH,
+  PERMANENT_POSITION_CONVERSION_MAP,
+  rollConsumablePackChoices,
+} from '../config/consumableBalance';
 import { PACK_SFX_SAMPLE_URLS } from '../utils/packAudio';
 import { buildPlayerAvatarRenderData } from '../components/PlayerAvatar';
 import {
@@ -112,13 +133,18 @@ import {
 } from './generators';
 import {
   advanceArcadePhase,
+  applyClubConsumable,
   approvePendingMember,
   cancelDirectTransferOffer,
+  claimConsumablePackChoice,
   completeCurrentRound,
   countHumanManagers,
   createNewLeagueLobby,
+  discardClubConsumable,
   getArcadeRequiredReadyClubs,
   getArcadeRoundPhase,
+  getEligibleConsumablesForPlayer,
+  getEligiblePlayersForConsumable,
   leaveLeague,
   openPendingClubPack,
   placeBlindMarketBid,
@@ -130,6 +156,7 @@ import {
   resolveManualMarketAndRotate,
   resolveRoundTraining,
   respondCpuOffer,
+  revealPendingConsumablePack,
   sendDirectTransferOffer,
   setLeagueFranchisePlayerEnabled,
   setLeagueGameMode,
@@ -145,6 +172,7 @@ import {
   applyMatchSettlement,
   ARCADE_MATCH_DURATION_MS,
   computeTeamRatings,
+  getMentalityMods,
   getSynchronizedMatchMinute,
   pickBestInjurySubstitute,
   REAL_MATCH_DURATION_MS,
@@ -163,7 +191,7 @@ import {
   WriteCircuitBreakerError,
   WriteRateCircuitBreaker,
 } from './syncCodec';
-import type { LeagueState, Player, Position } from '../types/game';
+import type { ConsumableItem, LeagueState, Player, Position } from '../types/game';
 
 test('Player tier classification strictly matches PRD thresholds', () => {
   assert.equal(calculatePlayerTier(0), 'bronze');
@@ -3011,16 +3039,14 @@ test('Bug fixes & balance: 16/20-club AI bot fill with unique bots, exact market
   assert.ok(placed, 'Bid strictly equal to player.marketValue must be accepted');
   assert.equal(placed.amount, target.marketValue);
 
-  // 4. Centralized ENERGY_BALANCE: gentler ~6-7% drain per 90', +16..18% bench recovery, steep low-energy OVR penalty
-  assert.ok(
-    ENERGY_BALANCE.fullMatchDrain >= 6 && ENERGY_BALANCE.fullMatchDrain <= 7,
-    `fullMatchDrain should be 6..7%, got ${ENERGY_BALANCE.fullMatchDrain}`
-  );
+  // 4. Centralized ENERGY_BALANCE: halved ~3.5% drain per 90', +16..18% bench recovery, steep low-energy OVR penalty
+  assert.equal(ENERGY_BALANCE.FULL_MATCH_ENERGY_DRAIN, 3.5);
+  assert.equal(ENERGY_BALANCE.fullMatchDrain, 3.5);
   assert.ok(
     ENERGY_BALANCE.benchRecovery >= 16 && ENERGY_BALANCE.benchRecovery <= 18,
     `benchRecovery should be 16..18%, got ${ENERGY_BALANCE.benchRecovery}`
   );
-  assert.equal(computeMatchStaminaDelta(90), -ENERGY_BALANCE.fullMatchDrain);
+  assert.equal(computeMatchStaminaDelta(90), -ENERGY_BALANCE.FULL_MATCH_ENERGY_DRAIN);
   assert.equal(computeMatchStaminaDelta(0), ENERGY_BALANCE.benchRecovery);
   assert.ok(
     Math.abs(computeMatchStaminaDelta(45)) < Math.abs(computeMatchStaminaDelta(90)),
@@ -3129,6 +3155,7 @@ test('Player Packs & Franchise Star: odds/bounds, T1 delivery (humans + Bots), a
   const franchisePackId = myClubBefore.pendingPacks![0].id;
   const openRes = openPendingClubPack(active, myClubBefore.id, franchisePackId);
   assert.ok(openRes.pack && openRes.rewards.length === 1);
+  assert.equal(openRes.rewards[0].kind, 'player');
   const pulledStar = openRes.rewards[0].player;
   assert.equal(pulledStar.isFranchisePlayer, true);
   assert.ok(pulledStar.ovr >= 82 && pulledStar.ovr <= 86);
@@ -3508,4 +3535,754 @@ test('filterAndSortBenchPlayers filters bench by POR/DEF/MED/DEL line and sorts 
     filterAndSortBenchPlayers([...bench, suspendedTop], 'DEF').map((p) => p.id),
     ['def-high', 'def-low', 'def-susp']
   );
+});
+
+// ============================================================================
+// CONSUMABLES SYSTEM (1-OF-3 POST-MATCH PACKS, LOCKER 10/10, 23 CONSUMABLES)
+// ============================================================================
+
+test('Consumables: halved energy drain (3.5%), dynamic energy scaling, 23-item catalog, weights & odds', () => {
+  // 1. Halved energy drain & dynamic energy coupling from FULL_MATCH_ENERGY_DRAIN
+  assert.equal(ENERGY_BALANCE.FULL_MATCH_ENERGY_DRAIN, 3.5);
+  assert.equal(computeMatchStaminaDelta(90), -3.5);
+  assert.equal(getConsumableEnergyGainPct(0.5), 2);
+  assert.equal(getConsumableEnergyGainPct(1), 4);
+  assert.equal(getConsumableEnergyGainPct(2), 7);
+  assert.equal(getConsumableEnergyGainPct(4), 14);
+
+  // Dynamic pills match FULL_MATCH_ENERGY_DRAIN multipliers
+  assert.equal(
+    getConsumableDisplayLabels({ defId: 'ene1_bronze' }).effectPill,
+    `+${getConsumableEnergyGainPct(1)}% ENERGÍA (1J)`
+  );
+  assert.equal(
+    getConsumableDisplayLabels({ defId: 'ene1_silver' }).effectPill,
+    `+${getConsumableEnergyGainPct(2)}% ENERGÍA (1J)`
+  );
+  assert.equal(
+    getConsumableDisplayLabels({ defId: 'ene1_gold' }).effectPill,
+    `+${getConsumableEnergyGainPct(4)}% ENERGÍA (1J)`
+  );
+  assert.equal(
+    getConsumableDisplayLabels({ defId: 'enesq_silver' }).effectPill,
+    `+${getConsumableEnergyGainPct(0.5)}% PLANTILLA`
+  );
+  assert.equal(
+    getConsumableDisplayLabels({ defId: 'enesq_gold' }).effectPill,
+    `+${getConsumableEnergyGainPct(1)}% PLANTILLA`
+  );
+
+  // 2. Catalog has exactly 23 consumables, 7 categories, no money effects, tier weights sum to 100
+  assert.equal(CONSUMABLE_CATALOG.length, 23);
+  assert.equal(new Set(CONSUMABLE_CATALOG.map((d) => d.category)).size, 7);
+  for (const rarity of ['bronze', 'silver', 'gold', 'diamond'] as const) {
+    const sum = CONSUMABLES_BY_RARITY[rarity].reduce((acc, d) => acc + d.tierWeight, 0);
+    assert.equal(sum, 100, `Tier ${rarity} internal weights must sum to 100, got ${sum}`);
+  }
+  const permPosDef = CONSUMABLES_BY_RARITY.diamond.find((d) => d.defId === 'pos_perm_diamond');
+  assert.equal(permPosDef?.tierWeight, 10, 'Reconversión Perm. must have 10% weight inside Diamond');
+
+  // 3. Result context odds sum to 100 and increase Diamond/Gold odds from loss -> win_human
+  for (const ctx of ['loss', 'draw', 'win_bot', 'win_human'] as const) {
+    const o = CONSUMABLE_RARITY_ODDS[ctx];
+    assert.equal(o.bronze + o.silver + o.gold + o.diamond, 100);
+  }
+  assert.ok(CONSUMABLE_RARITY_ODDS.win_human.diamond > CONSUMABLE_RARITY_ODDS.loss.diamond);
+
+  // 4. Monte Carlo anti-duplicate check & statistical alignment (3 distinct defIds every single pack)
+  const rng = createSeededRng('consumables_mc_odds_v1');
+  let diamondTotal = 0;
+  let diamondPermPos = 0;
+  const totalPacks = 4000;
+  for (let i = 0; i < totalPacks; i++) {
+    const choices = rollConsumablePackChoices('win_human', `p_${i}`, 1, rng);
+    assert.equal(choices.length, CONSUMABLE_PACK_CHOICES);
+    assert.equal(
+      new Set(choices.map((c) => c.defId)).size,
+      3,
+      'Each 1-of-3 pack must always contain 3 distinct defIds'
+    );
+    for (const c of choices) {
+      if (c.rarity === 'diamond') {
+        diamondTotal++;
+        if (c.defId === 'pos_perm_diamond') diamondPermPos++;
+      }
+    }
+  }
+  const permPosShare = diamondPermPos / Math.max(1, diamondTotal);
+  assert.ok(
+    permPosShare > 0.05 && permPosShare < 0.16,
+    `Expected ~10% share of pos_perm_diamond within Diamond, got ${(permPosShare * 100).toFixed(1)}%`
+  );
+});
+
+test('Consumables: human-only post-match delivery, anti-reroll 1-of-3, mailbox auto-cleanup, permanent mail protection & Locker Full 10/10', () => {
+  const base = createDemoLeagueState('u_cons_1', 'Míster Cons', 'cons_flow_seed');
+  const humanClub = base.clubs.find((c) => !c.isBot && c.userId === 'u_cons_1')!;
+  const botClub = base.clubs.find((c) => c.isBot)!;
+
+  // Fill human club mailbox with 25 permanent letters first to verify unopened consumable packs NEVER evict permanent history
+  const seededPermanentMails = Array.from({ length: 25 }, (_, i) => ({
+    id: `perm_mail_${i + 1}`,
+    category: 'system' as const,
+    season: 1,
+    round: 1,
+    senderName: 'Presidente del Club',
+    senderRole: 'Presidencia',
+    subject: `Carta permanente #${i + 1}`,
+    body: 'Historial permanente protegido.',
+    createdAt: 1000 + i,
+  }));
+  const withMails: LeagueState = {
+    ...base,
+    clubs: base.clubs.map((c) => (c.id === humanClub.id ? { ...c, mailbox: seededPermanentMails } : c)),
+  };
+
+  // Settle round 1
+  const settled = completeCurrentRound(withMails);
+  const settledHuman = settled.clubs.find((c) => c.id === humanClub.id)!;
+  const settledBot = settled.clubs.find((c) => c.id === botClub.id)!;
+
+  // AI Bot NEVER receives consumable packs, mails, or locker items
+  assert.equal(settledBot.pendingConsumablePacks?.length ?? 0, 0);
+  assert.equal(settledBot.consumables?.length ?? 0, 0);
+  assert.equal(
+    (settledBot.mailbox ?? []).filter((m) => Boolean(m.consumablePackId)).length,
+    0
+  );
+
+  // Human club receives 1 pending pack + 1 mailbox letter, AND keeps all 25 permanent letters intact
+  assert.equal(settledHuman.pendingConsumablePacks?.length, 1);
+  const pack = settledHuman.pendingConsumablePacks![0];
+  assert.equal(pack.revealedChoices, undefined);
+  const packMails = (settledHuman.mailbox ?? []).filter((m) => m.consumablePackId === pack.id);
+  assert.equal(packMails.length, 1);
+  assert.equal(packMails[0].subject, 'Sobre de Consumibles · Jornada 1');
+  const permanentRemaining = (settledHuman.mailbox ?? []).filter((m) => !m.consumablePackId);
+  assert.equal(permanentRemaining.length, 25, 'All 25 permanent letters must remain protected');
+
+  // Step 1 Anti-Reroll: first reveal generates & persists 3 distinct choices
+  const firstReveal = revealPendingConsumablePack(settled, humanClub.id, pack.id);
+  assert.equal(firstReveal.didMutate, true);
+  assert.equal(firstReveal.pack?.revealedChoices?.length, 3);
+  const lockedIds = firstReveal.pack!.revealedChoices!.map((c) => `${c.id}:${c.defId}:${c.targetStat ?? ''}`);
+
+  // Reopening the same pack performs 0 mutations and returns the EXACT same 3 choices (no reroll!)
+  const secondReveal = revealPendingConsumablePack(firstReveal.league, humanClub.id, pack.id);
+  assert.equal(secondReveal.didMutate, false);
+  assert.equal(secondReveal.league, firstReveal.league);
+  assert.deepEqual(
+    secondReveal.pack!.revealedChoices!.map((c) => `${c.id}:${c.defId}:${c.targetStat ?? ''}`),
+    lockedIds
+  );
+
+  // Step 2 Claim with open locker (< 10): stores chosen card, removes pack, auto-deletes mailbox letter
+  const chosenId = firstReveal.pack!.revealedChoices![1].id;
+  const claimed = claimConsumablePackChoice(firstReveal.league, humanClub.id, pack.id, chosenId);
+  assert.equal(claimed.ok, true);
+  const afterClaimClub = claimed.league.clubs.find((c) => c.id === humanClub.id)!;
+  assert.equal(afterClaimClub.consumables?.length, 1);
+  assert.equal(afterClaimClub.consumables![0].id, chosenId);
+  assert.equal(afterClaimClub.pendingConsumablePacks?.length ?? 0, 0);
+  assert.equal(
+    (afterClaimClub.mailbox ?? []).some((m) => m.consumablePackId === pack.id),
+    false,
+    'Consumable pack mail must be auto-deleted upon completing choice'
+  );
+
+  // Step 3 Locker Full (10/10): requires replacement target OR discarding all 3
+  const fullLocker: ConsumableItem[] = Array.from({ length: CONSUMABLE_LOCKER_LIMIT }, (_, idx) => ({
+    id: `full_item_${idx + 1}`,
+    defId: 'ene1_bronze',
+    rarity: 'bronze',
+    category: 'energy_single',
+    createdMatchday: 1,
+  }));
+  const fullPackId = 'cpk_s1_r2_full';
+  const fullChoices: ConsumableItem[] = [
+    { id: 'c_new_1', defId: 'perf_ovr_silver', rarity: 'silver', category: 'performance', createdMatchday: 2 },
+    { id: 'c_new_2', defId: 'med_miracle_diamond', rarity: 'diamond', category: 'medical', createdMatchday: 2 },
+    { id: 'c_new_3', defId: 'disc_appeal_silver', rarity: 'silver', category: 'discipline', createdMatchday: 2 },
+  ];
+  const fullState: LeagueState = {
+    ...claimed.league,
+    clubs: claimed.league.clubs.map((c) =>
+      c.id === humanClub.id
+        ? {
+            ...c,
+            consumables: fullLocker,
+            pendingConsumablePacks: [
+              { id: fullPackId, season: 1, matchday: 2, resultContext: 'win_human', revealedChoices: fullChoices },
+            ],
+            mailbox: [
+              {
+                id: `mail_${fullPackId}`,
+                category: 'consumable_pack',
+                season: 1,
+                round: 2,
+                senderName: 'Cuerpo Técnico',
+                senderRole: 'Preparación',
+                subject: 'Sobre de Consumibles · Jornada 2',
+                body: 'Test',
+                createdAt: Date.now(),
+                consumablePackId: fullPackId,
+              },
+              ...(c.mailbox ?? []),
+            ],
+          }
+        : c
+    ),
+  };
+
+  // Without replaceConsumableId -> rejected
+  const rejectedNoReplace = claimConsumablePackChoice(fullState, humanClub.id, fullPackId, 'c_new_2');
+  assert.equal(rejectedNoReplace.ok, false);
+
+  // With valid replaceConsumableId -> replaces exactly that item & cleans mail
+  const replaced = claimConsumablePackChoice(
+    fullState,
+    humanClub.id,
+    fullPackId,
+    'c_new_2',
+    'full_item_3'
+  );
+  assert.equal(replaced.ok, true);
+  const replacedClub = replaced.league.clubs.find((c) => c.id === humanClub.id)!;
+  assert.equal(replacedClub.consumables?.length, CONSUMABLE_LOCKER_LIMIT);
+  assert.equal(replacedClub.consumables![2].id, 'c_new_2');
+  assert.equal(replacedClub.pendingConsumablePacks?.length ?? 0, 0);
+  assert.equal((replacedClub.mailbox ?? []).some((m) => m.consumablePackId === fullPackId), false);
+
+  // Discarding all 3 when locker is full -> keeps existing 10 items, removes pack & auto-cleans mail
+  const discardedAll = claimConsumablePackChoice(fullState, humanClub.id, fullPackId, null);
+  assert.equal(discardedAll.ok, true);
+  const discardedClub = discardedAll.league.clubs.find((c) => c.id === humanClub.id)!;
+  assert.equal(discardedClub.consumables?.length, CONSUMABLE_LOCKER_LIMIT);
+  assert.equal(discardedClub.pendingConsumablePacks?.length ?? 0, 0);
+  assert.equal((discardedClub.mailbox ?? []).some((m) => m.consumablePackId === fullPackId), false);
+});
+
+test('Consumables: limits (3 temp/match, 1 perf/player, instant exempt) & all 23 mechanics including Role Fit, Perm Pos, Master Plan, Double Prog (Arcade & Classic), Spillover, OVR Jump, Medical/Discipline & Offseason', () => {
+  const base = createDemoLeagueState('u_cons_mech', 'Míster Mech', 'cons_mech_seed');
+  const myClub = base.clubs.find((c) => !c.isBot && c.userId === 'u_cons_mech')!;
+  const squad = base.players.filter((p) => p.ownerClubId === myClub.id);
+  const gk = squad.find((p) => p.position === 'POR')!;
+  const outfield = squad.filter((p) => p.position !== 'POR');
+  const p1 = outfield[0];
+  const p2 = outfield[1];
+  const p3 = outfield[2];
+  const p4 = outfield[3];
+
+  const giveItem = (lg: LeagueState, item: ConsumableItem): LeagueState => ({
+    ...lg,
+    clubs: lg.clubs.map((c) =>
+      c.id === myClub.id ? { ...c, consumables: [...(c.consumables ?? []), item] } : c
+    ),
+  });
+
+  // 1. Caps: max 1 perf/prog boost per player, role_fit can coexist, max 3 temp per match, instant exempt
+  let state = giveItem(base, {
+    id: 'i_spark',
+    defId: 'perf_stat_bronze',
+    rarity: 'bronze',
+    category: 'performance',
+    targetStat: 'atk',
+  });
+  state = giveItem(state, {
+    id: 'i_grace',
+    defId: 'perf_ovr_silver',
+    rarity: 'silver',
+    category: 'performance',
+  });
+  state = giveItem(state, {
+    id: 'i_role',
+    defId: 'pos_role_3p_silver',
+    rarity: 'silver',
+    category: 'position',
+  });
+  state = giveItem(state, {
+    id: 'i_dprog',
+    defId: 'spec_double_prog_gold',
+    rarity: 'gold',
+    category: 'special',
+  });
+  state = giveItem(state, {
+    id: 'i_spark2',
+    defId: 'perf_stat_bronze',
+    rarity: 'bronze',
+    category: 'performance',
+    targetStat: 'def',
+  });
+  state = giveItem(state, {
+    id: 'i_ene1',
+    defId: 'ene1_bronze',
+    rarity: 'bronze',
+    category: 'energy_single',
+  });
+
+  // Apply Chispa de Stat (+3 ATQ) to p1 -> ok (1/3)
+  let res = applyClubConsumable(state, myClub.id, 'i_spark', { playerId: p1.id });
+  assert.equal(res.ok, true);
+  state = res.league;
+
+  // Attempt stacking Estado de Gracia on same p1 -> BLOCKED (max 1 perf/prog per player)
+  res = applyClubConsumable(state, myClub.id, 'i_grace', { playerId: p1.id });
+  assert.equal(res.ok, false);
+
+  // Apply Ajuste de Rol (3p) to SAME p1 -> ALLOWED (coexists with perf boost! 2/3)
+  res = applyClubConsumable(state, myClub.id, 'i_role', { playerId: p1.id });
+  assert.equal(res.ok, true);
+  state = res.league;
+
+  // Apply Doble Progresión to p2 -> ok (3/3 temp slots full!)
+  res = applyClubConsumable(state, myClub.id, 'i_dprog', { playerId: p2.id });
+  assert.equal(res.ok, true);
+  state = res.league;
+
+  // 4th temporary boost on p3 -> BLOCKED (3/3 temp slots full)
+  res = applyClubConsumable(state, myClub.id, 'i_spark2', { playerId: p3.id });
+  assert.equal(res.ok, false);
+
+  // Instant consumable (Recarga Rápida) STILL works even with 3/3 temp slots full!
+  state = {
+    ...state,
+    players: state.players.map((p) => (p.id === p3.id ? { ...p, stamina: 70 } : p)),
+  };
+  res = applyClubConsumable(state, myClub.id, 'i_ene1', { playerId: p3.id });
+  assert.equal(res.ok, true);
+  state = res.league;
+  assert.equal(
+    state.players.find((p) => p.id === p3.id)!.stamina,
+    70 + getConsumableEnergyGainPct(1)
+  );
+
+  // 2. Ajuste de Rol: cancels ONLY -5% (same line), NEVER -10%, -30%, -50%
+  const clubEffects = state.clubs.find((c) => c.id === myClub.id)!.activeConsumableEffects!;
+  const p1AsMd: Player = { ...p1, position: 'MD', ovr: 80, stamina: 100 };
+  const p1RoleOnly = clubEffects.filter((e) => e.kind === 'role_fit');
+  assert.equal(getPositionCompatibility('MD', 'MI', true).penaltyPct, 0);
+  assert.equal(getEffectiveOvr(p1AsMd, 'MI', p1RoleOnly), 80, 'Same-line -5% cancelled by role_fit');
+  assert.equal(getPositionCompatibility('MD', 'ED', true).penaltyPct, 10, '-10% NOT cancelled');
+  assert.equal(getPositionCompatibility('DFC', 'DC', true).penaltyPct, 30, '-30% NOT cancelled');
+  assert.equal(getPositionCompatibility('MD', 'POR', true).penaltyPct, 50, '-50% NOT cancelled');
+
+  // 3. Plan Maestro: blocked on Equilibrada, cancels penalty on Ofensiva/Defensiva
+  let mpState = giveItem(base, {
+    id: 'i_mp',
+    defId: 'spec_tactic_silver',
+    rarity: 'silver',
+    category: 'special',
+  });
+  const mpBalanced = applyClubConsumable(mpState, myClub.id, 'i_mp');
+  assert.equal(mpBalanced.ok, false);
+  assert.equal(mpBalanced.errorMessage, MASTER_PLAN_BALANCED_ERROR);
+
+  mpState = {
+    ...mpState,
+    clubs: mpState.clubs.map((c) =>
+      c.id === myClub.id ? { ...c, tactics: { ...c.tactics, mentality: 'offensive' } } : c
+    ),
+  };
+  const mpOffensive = applyClubConsumable(mpState, myClub.id, 'i_mp');
+  assert.equal(mpOffensive.ok, true);
+  assert.deepEqual(getMentalityMods('offensive', true), { atk: 1.09, def: 1.0 });
+  assert.deepEqual(getMentalityMods('defensive', true), { atk: 1.0, def: 1.09 });
+
+  // 4. Reconversión Permanente: strictly closed bidirectional map
+  assert.deepEqual(PERMANENT_POSITION_CONVERSION_MAP.MC, ['MCD', 'MCO']);
+  assert.equal(PERMANENT_POSITION_CONVERSION_MAP.POR, undefined);
+  assert.equal(PERMANENT_POSITION_CONVERSION_MAP.DFC, undefined);
+  assert.equal(PERMANENT_POSITION_CONVERSION_MAP.DC, undefined);
+
+  let posState: LeagueState = {
+    ...base,
+    players: base.players.map((p) =>
+      p.id === p1.id ? { ...p, position: 'MC' } : p.id === p2.id ? { ...p, position: 'DC' } : p
+    ),
+  };
+  posState = giveItem(posState, {
+    id: 'i_pos_perm',
+    defId: 'pos_perm_diamond',
+    rarity: 'diamond',
+    category: 'position',
+  });
+  // DC is NOT eligible
+  const dcAttempt = applyClubConsumable(posState, myClub.id, 'i_pos_perm', {
+    playerId: p2.id,
+    targetPosition: 'ED',
+  });
+  assert.equal(dcAttempt.ok, false);
+  // MC without targetPosition -> rejected (must choose MCD or MCO)
+  const mcNoChoice = applyClubConsumable(posState, myClub.id, 'i_pos_perm', { playerId: p1.id });
+  assert.equal(mcNoChoice.ok, false);
+  // MC -> MCO -> succeeds permanently
+  const mcToMco = applyClubConsumable(posState, myClub.id, 'i_pos_perm', {
+    playerId: p1.id,
+    targetPosition: 'MCO',
+  });
+  assert.equal(mcToMco.ok, true);
+  assert.equal(mcToMco.league.players.find((p) => p.id === p1.id)!.position, 'MCO');
+
+  // 5. Sesión Magistral (>99 spillover + POR/outfield filter) & Salto de Calidad (+1 OVR real, blocked at 99)
+  let perfPermState: LeagueState = {
+    ...base,
+    players: base.players.map((p) => {
+      if (p.id === p1.id) {
+        const stats = { atk: 99, def: 65, gk: 20, pas: 75, dri: 82 };
+        return { ...p, position: 'DC', stats, ovr: calculatePlayerOvr('DC', stats) };
+      }
+      if (p.id === p2.id) {
+        const stats = { atk: 78, def: 60, gk: 20, pas: 72, dri: 74 };
+        return { ...p, position: 'DC', stats, ovr: calculatePlayerOvr('DC', stats) };
+      }
+      if (p.id === p3.id) {
+        const stats = { atk: 99, def: 99, gk: 99, pas: 99, dri: 99 };
+        return { ...p, position: 'DC', stats, ovr: 99 };
+      }
+      return p;
+    }),
+  };
+  perfPermState = giveItem(perfPermState, {
+    id: 'i_sess_atk',
+    defId: 'perf_perm_stat_gold',
+    rarity: 'gold',
+    category: 'performance',
+    targetStat: 'atk',
+  });
+  perfPermState = giveItem(perfPermState, {
+    id: 'i_ovr_jump',
+    defId: 'perf_perm_ovr_diamond',
+    rarity: 'diamond',
+    category: 'performance',
+  });
+
+  // GK ineligible for ATQ Sesión Magistral
+  const gkEligible = getEligiblePlayersForConsumable(
+    perfPermState.clubs.find((c) => c.id === myClub.id)!,
+    perfPermState.players.filter((p) => p.ownerClubId === myClub.id),
+    { id: 'x', defId: 'perf_perm_stat_gold', rarity: 'gold', category: 'performance', targetStat: 'atk' }
+  );
+  assert.equal(gkEligible.some((p) => p.id === gk.id), false);
+  assert.equal(gkEligible.some((p) => p.id === p3.id), false, 'All-99 player excluded');
+
+  // p1 has atk=99, DC next priority is dri -> +1 spills over to dri!
+  const spillRes = applyClubConsumable(perfPermState, myClub.id, 'i_sess_atk', { playerId: p1.id });
+  assert.equal(spillRes.ok, true);
+  const p1AfterSpill = spillRes.league.players.find((p) => p.id === p1.id)!;
+  assert.equal(p1AfterSpill.stats.atk, 99);
+  assert.equal(p1AfterSpill.stats.dri, 83, 'Excess >99 must spill over into next priority stat (dri)');
+
+  // Salto de Calidad blocked at 99 OVR (p3), succeeds with EXACT +1 OVR on p2
+  const ovr99Attempt = applyClubConsumable(spillRes.league, myClub.id, 'i_ovr_jump', {
+    playerId: p3.id,
+  });
+  assert.equal(ovr99Attempt.ok, false);
+  const p2BeforeOvr = spillRes.league.players.find((p) => p.id === p2.id)!.ovr;
+  const ovrJumpRes = applyClubConsumable(spillRes.league, myClub.id, 'i_ovr_jump', {
+    playerId: p2.id,
+  });
+  assert.equal(ovrJumpRes.ok, true);
+  assert.equal(ovrJumpRes.league.players.find((p) => p.id === p2.id)!.ovr, p2BeforeOvr + 1);
+
+  // 6. Medical & Discipline consumables
+  let medDiscState: LeagueState = {
+    ...base,
+    players: base.players.map((p) => {
+      if (p.id === p1.id) return { ...p, healthStatus: 'knock', injuryType: 'Contusión', injuryRoundsRemaining: 0 };
+      if (p.id === p2.id) return { ...p, healthStatus: 'injured', injuryType: 'Rotura cruzado', injuryRoundsRemaining: 12 };
+      if (p.id === p3.id) return { ...p, yellowCardsSeason: 1, suspensionRoundsRemaining: 3, suspensionReason: 'red_direct' };
+      if (p.id === p4.id) return { ...p, yellowCardsSeason: 4, suspensionRoundsRemaining: 2, suspensionReason: 'red_direct' };
+      return p;
+    }),
+  };
+  for (const it of [
+    { id: 'm1', defId: 'med_knock_bronze', rarity: 'bronze', category: 'medical' },
+    { id: 'm2', defId: 'med_specialist_gold', rarity: 'gold', category: 'medical' },
+    { id: 'm3', defId: 'med_miracle_diamond', rarity: 'diamond', category: 'medical' },
+    { id: 'd1', defId: 'disc_yellows_bronze', rarity: 'bronze', category: 'discipline' },
+    { id: 'd2', defId: 'disc_full_pardon_diamond', rarity: 'diamond', category: 'discipline' },
+  ] as ConsumableItem[]) {
+    medDiscState = giveItem(medDiscState, it);
+  }
+  medDiscState = applyClubConsumable(medDiscState, myClub.id, 'm1', { playerId: p1.id }).league;
+  assert.equal(medDiscState.players.find((p) => p.id === p1.id)!.healthStatus, 'healthy');
+
+  medDiscState = applyClubConsumable(medDiscState, myClub.id, 'm2', { playerId: p2.id }).league;
+  assert.equal(medDiscState.players.find((p) => p.id === p2.id)!.injuryRoundsRemaining, 9);
+
+  medDiscState = applyClubConsumable(medDiscState, myClub.id, 'm3', { playerId: p2.id }).league;
+  assert.equal(medDiscState.players.find((p) => p.id === p2.id)!.healthStatus, 'healthy');
+  assert.equal(medDiscState.players.find((p) => p.id === p2.id)!.injuryRoundsRemaining, 0);
+
+  // Recurso Menor: 1 yellow - 2 -> clamped at 0
+  medDiscState = applyClubConsumable(medDiscState, myClub.id, 'd1', { playerId: p3.id }).league;
+  assert.equal(medDiscState.players.find((p) => p.id === p3.id)!.yellowCardsSeason, 0);
+
+  // Indulto Total: clears both suspension & yellows to 0
+  medDiscState = applyClubConsumable(medDiscState, myClub.id, 'd2', { playerId: p4.id }).league;
+  const p4Clean = medDiscState.players.find((p) => p.id === p4.id)!;
+  assert.equal(p4Clean.suspensionRoundsRemaining, 0);
+  assert.equal(p4Clean.yellowCardsSeason, 0);
+
+  // 7. Doble Progresión in Classic Mode (38yo veteran bypasses 30+ penalty AND earns +2 = 1 base + 1 extra!)
+  let classicState: LeagueState = {
+    ...base,
+    gameMode: 'classic',
+    clubs: base.clubs.map((c) =>
+      c.id === myClub.id
+        ? {
+            ...c,
+            activeConsumableEffects: [
+              { id: 'dp_classic', defId: 'spec_double_prog_gold', kind: 'double_progression', playerId: p1.id, remainingMatches: 1 },
+            ],
+          }
+        : c
+    ),
+    players: base.players.map((p) =>
+      p.id === p1.id ? { ...p, position: 'DC', age: 38, stats: { atk: 70, def: 45, gk: 20, pas: 60, dri: 65 }, ovr: calculatePlayerOvr('DC', { atk: 70, def: 45, gk: 20, pas: 60, dri: 65 }) } : p
+    ),
+  };
+  classicState = recordMinigameAttempt(classicState, myClub.id, 'ataque', 9999);
+  const afterClassicTraining = resolveRoundTraining(classicState, classicState.currentSeason, classicState.currentRound);
+  const p1ClassicAfter = afterClassicTraining.players.find((p) => p.id === p1.id)!;
+  assert.equal(p1ClassicAfter.stats.atk, 72, '38yo DC with Doble Progresión must bypass 30+ penalty and gain +2 ATQ (1 + 1 extra)');
+
+  // 8. Doble Progresión in Arcade Mode (38yo veteran with 8.0 rating earns +2 = 1 base + 1 extra!)
+  const firstMatch = base.matches.find(
+    (m) => m.season === base.currentSeason && m.round === base.currentRound && (m.homeClubId === myClub.id || m.awayClubId === myClub.id)
+  )!;
+  const arcadeClubs = base.clubs.map((c) =>
+    c.id === myClub.id
+      ? {
+          ...c,
+          activeConsumableEffects: [
+            { id: 'dp_arcade', defId: 'spec_double_prog_gold' as const, kind: 'double_progression' as const, playerId: p1.id, remainingMatches: 1 },
+          ],
+        }
+      : c
+  );
+  const arcadePlayers = base.players.map((p) =>
+    p.id === p1.id
+      ? { ...p, position: 'DC' as Position, age: 38, stats: { atk: 70, def: 45, gk: 20, pas: 60, dri: 65 }, ovr: calculatePlayerOvr('DC', { atk: 70, def: 45, gk: 20, pas: 60, dri: 65 }) }
+      : p
+  );
+  const syntheticMatch = {
+    ...firstMatch,
+    status: 'live' as const,
+    homeScore: 2,
+    awayScore: 0,
+    timeline: [],
+    analytics: {
+      homeStats: { possessionPct: 55, shots: 10, shotsOnTarget: 5, fouls: 6, yellowCards: 1, redCards: 0, penaltiesWon: 0, penaltiesScored: 0, saves: 2 },
+      awayStats: { possessionPct: 45, shots: 4, shotsOnTarget: 2, fouls: 8, yellowCards: 2, redCards: 0, penaltiesWon: 0, penaltiesScored: 0, saves: 3 },
+      playerRatings: [
+        {
+          playerId: p1.id,
+          clubId: myClub.id,
+          name: p1.name,
+          position: 'DC' as Position,
+          avatarSeed: p1.avatarSeed,
+          ovr: 70,
+          tier: 'silver' as const,
+          goals: 1,
+          assists: 0,
+          saves: 0,
+          yellowCards: 0,
+          redCard: false,
+          injured: false,
+          penaltyMissed: false,
+          minutesPlayed: 90,
+          rating: 7.8,
+        },
+      ],
+      mvpPlayerId: 'other_id',
+    },
+  };
+  const settledArcade = applyMatchSettlement(syntheticMatch, arcadeClubs, arcadePlayers, base.totalRounds, {
+    applyPerformanceStats: true,
+  });
+  const p1ArcadeAfter = settledArcade.updatedPlayers.find((p) => p.id === p1.id)!;
+  assert.equal(p1ArcadeAfter.stats.atk, 72, 'Arcade 38yo DC with 7.8 rating (+1 base) + Doble Progresión must gain +2 ATQ');
+
+  // 9. Round settlement decrements remainingMatches & Offseason preserves Locker while expiring active effects
+  const roundDecState: LeagueState = {
+    ...base,
+    clubs: base.clubs.map((c) =>
+      c.id === myClub.id
+        ? {
+            ...c,
+            consumables: [{ id: 'keep_me', defId: 'med_miracle_diamond', rarity: 'diamond', category: 'medical' }],
+            activeConsumableEffects: [
+              { id: 'e_1p', defId: 'spec_double_prog_gold', kind: 'double_progression', playerId: p1.id, remainingMatches: 1 },
+              { id: 'e_3p', defId: 'pos_role_3p_silver', kind: 'role_fit', playerId: p2.id, remainingMatches: 3 },
+            ],
+          }
+        : c
+    ),
+  };
+  const afterR1 = completeCurrentRound(roundDecState);
+  const clubAfterR1 = afterR1.clubs.find((c) => c.id === myClub.id)!;
+  assert.equal(clubAfterR1.activeConsumableEffects?.length, 1);
+  assert.equal(clubAfterR1.activeConsumableEffects![0].id, 'e_3p');
+  assert.equal(clubAfterR1.activeConsumableEffects![0].remainingMatches, 2);
+
+  // Final round -> offseason: preserves Locker intact, expires remaining activeConsumableEffects
+  const finalRoundState: LeagueState = {
+    ...afterR1,
+    currentRound: afterR1.totalRounds,
+    matches: afterR1.matches.map((m) =>
+      m.round === afterR1.totalRounds ? { ...m, status: 'scheduled' as const } : { ...m, status: 'finished' as const }
+    ),
+  };
+  const afterOffseason = completeCurrentRound(finalRoundState);
+  assert.equal(afterOffseason.status, 'offseason');
+  const clubOffseason = afterOffseason.clubs.find((c) => c.id === myClub.id)!;
+  assert.equal(clubOffseason.consumables?.some((c) => c.id === 'keep_me'), true, 'Locker must survive offseason');
+  assert.equal(clubOffseason.activeConsumableEffects?.length ?? 0, 0, 'Active match effects must expire in offseason');
+
+  // Discard from locker
+  const discarded = discardClubConsumable(afterOffseason, myClub.id, 'keep_me');
+  assert.equal(discarded.ok, true);
+  assert.equal(discarded.league.clubs.find((c) => c.id === myClub.id)!.consumables?.length ?? 0, 0);
+});
+
+test('Consumables: retrocompatible migration, compact syncCodec v4 round-trip (omitted when empty) & SSR visual smoke test', () => {
+  const base = createDemoLeagueState('u_cons_codec', 'Míster Codec', 'cons_codec_seed');
+  const myClub = base.clubs.find((c) => !c.isBot && c.userId === 'u_cons_codec')!;
+  const botClub = base.clubs.find((c) => c.isBot)!;
+  const squad = base.players.filter((p) => p.ownerClubId === myClub.id);
+
+  // 1. Legacy league without consumable fields migrates cleanly
+  const migratedLegacy = migrateLeagueState(base);
+  const legacyClub = migratedLegacy.clubs.find((c) => c.id === myClub.id)!;
+  assert.equal(legacyClub.consumables, undefined);
+  assert.equal(legacyClub.pendingConsumablePacks, undefined);
+  assert.equal(legacyClub.activeConsumableEffects, undefined);
+
+  // 2. Populated club packs compactly and round-trips losslessly; empty/Bot clubs omit fields completely
+  const populated: LeagueState = {
+    ...base,
+    clubs: base.clubs.map((c) =>
+      c.id === myClub.id
+        ? {
+            ...c,
+            consumables: [
+              { id: 'ci_1', defId: 'perf_stat_bronze', rarity: 'bronze', category: 'performance', targetStat: 'pas', createdMatchday: 3 },
+              { id: 'ci_2', defId: 'pos_perm_diamond', rarity: 'diamond', category: 'position', createdMatchday: 4 },
+            ],
+            pendingConsumablePacks: [
+              {
+                id: 'cpk_s1_r4',
+                season: 1,
+                matchday: 4,
+                resultContext: 'win_human',
+                revealedChoices: [
+                  { id: 'rc_1', defId: 'ene1_gold', rarity: 'gold', category: 'energy_single', createdMatchday: 4 },
+                  { id: 'rc_2', defId: 'med_physio_silver', rarity: 'silver', category: 'medical', createdMatchday: 4 },
+                  { id: 'rc_3', defId: 'spec_tactic_silver', rarity: 'silver', category: 'special', createdMatchday: 4 },
+                ],
+              },
+            ],
+            activeConsumableEffects: [
+              { id: 'ce_1', defId: 'pos_role_3p_silver', kind: 'role_fit', playerId: squad[1].id, remainingMatches: 2 },
+              { id: 'ce_2', defId: 'spec_tactic_silver', kind: 'master_plan', remainingMatches: 1 },
+            ],
+          }
+        : c
+    ),
+  };
+
+  const packed = packStateSnapshot(populated);
+  const wireParsed = JSON.parse(packed.json) as { clubs: Record<string, unknown>[] };
+  const wireBot = wireParsed.clubs.find((c) => c.id === botClub.id)!;
+  assert.equal('_ci' in wireBot, false, 'Empty consumables must be omitted from wire JSON');
+  assert.equal('_cp' in wireBot, false, 'Empty pendingConsumablePacks must be omitted from wire JSON');
+  assert.equal('_ce' in wireBot, false, 'Empty activeConsumableEffects must be omitted from wire JSON');
+
+  const unpacked = unpackStateSnapshot(packed)!;
+  const restored = unpacked.clubs.find((c) => c.id === myClub.id)!;
+  assert.equal(restored.consumables?.length, 2);
+  assert.equal(restored.consumables![0].targetStat, 'pas');
+  assert.equal(restored.consumables![1].defId, 'pos_perm_diamond');
+  assert.equal(restored.pendingConsumablePacks?.length, 1);
+  assert.equal(restored.pendingConsumablePacks![0].revealedChoices?.length, 3);
+  assert.equal(restored.pendingConsumablePacks![0].resultContext, 'win_human');
+  assert.equal(restored.activeConsumableEffects?.length, 2);
+  assert.equal(restored.activeConsumableEffects![1].kind, 'master_plan');
+
+  // 3. SSR smoke test of ConsumableVisual, ConsumablePackModal, ApplyConsumableModal & ClubMailboxModal
+  const packHtml = renderToStaticMarkup(React.createElement(ClosedConsumablePackVisual, { height: 140 }));
+  assert.ok(packHtml.includes('CONSUMIBLES'));
+  assert.ok(packHtml.includes('/consumables/pack-consumable-closed.webp'));
+
+  const cardHtml = renderToStaticMarkup(
+    React.createElement(ConsumableCard, { consumable: restored.consumables![0], showAura: true })
+  );
+  assert.ok(cardHtml.includes('Chispa de Stat'));
+  assert.ok(cardHtml.includes('+3 PAS'));
+  assert.ok(cardHtml.includes('/consumables/consumable-frame-bronze.webp'));
+  assert.ok(cardHtml.includes('/consumables/icon-perf-bronze.webp'));
+
+  const badgeHtml = renderToStaticMarkup(
+    React.createElement(ConsumableEffectMicroBadge, { effect: restored.activeConsumableEffects![0] })
+  );
+  assert.ok(badgeHtml.includes('/consumables/icon-pos-silver.webp'));
+
+  const modalHtml = renderToStaticMarkup(
+    React.createElement(ConsumablePackModal, {
+      pack: restored.pendingConsumablePacks![0],
+      club: restored,
+      skipOpeningAnimation: true,
+      onConfirmChoice: () => {},
+      onClose: () => {},
+    })
+  );
+  assert.ok(modalHtml.includes('Elige 1 de 3'));
+
+  const applyHtml = renderToStaticMarkup(
+    React.createElement(ApplyConsumableModal, {
+      consumable: restored.consumables![0],
+      club: restored,
+      clubPlayers: squad,
+      onConfirm: () => {},
+      onClose: () => {},
+    })
+  );
+  assert.ok(applyHtml.includes('Chispa de Stat'));
+
+  // 4. Player-first direct consumable picker (Plantilla -> Jugador -> Consumible)
+  const fieldPlayer = squad.find((p) => p.position !== 'POR')!;
+  const injuredFieldPlayer = {
+    ...fieldPlayer,
+    healthStatus: 'injured' as const,
+    injuryRoundsRemaining: 3,
+    stamina: 60,
+  };
+  const clubForPlayerPicker = {
+    ...restored,
+    activeConsumableEffects: [],
+    consumables: [
+      { id: 'c_perf', defId: 'perf_stat_bronze' as const, rarity: 'bronze' as const, category: 'performance' as const, targetStat: 'atk' as const },
+      { id: 'c_gk', defId: 'perf_stat_bronze' as const, rarity: 'bronze' as const, category: 'performance' as const, targetStat: 'gk' as const },
+      { id: 'c_team', defId: 'spec_tactic_silver' as const, rarity: 'silver' as const, category: 'special' as const },
+      { id: 'c_med', defId: 'med_physio_silver' as const, rarity: 'silver' as const, category: 'medical' as const },
+    ],
+  };
+  const eligibleForInjured = getEligibleConsumablesForPlayer(clubForPlayerPicker, injuredFieldPlayer);
+  assert.deepEqual(
+    eligibleForInjured.map((c) => c.id),
+    ['c_med', 'c_perf'],
+    'Must exclude GK-only & team consumables, and prioritize medical card first for an injured player'
+  );
+  const playerModalHtml = renderToStaticMarkup(
+    React.createElement(PlayerConsumableModal, {
+      player: injuredFieldPlayer,
+      club: clubForPlayerPicker,
+      clubPlayers: squad.map((p) => (p.id === injuredFieldPlayer.id ? injuredFieldPlayer : p)),
+      onApply: () => {},
+      onClose: () => {},
+    })
+  );
+  assert.ok(playerModalHtml.includes(injuredFieldPlayer.name));
+  assert.ok(playerModalHtml.includes('Fisioterapia'));
 });

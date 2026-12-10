@@ -202,8 +202,10 @@ export const CLUB_MAILBOX_MAX_MESSAGES = 25;
  * ============================================================================
  */
 export const ENERGY_BALANCE = {
-  /** Base stamina drained by playing a full 90-minute match (~6-7%, proportional to minutesPlayed / 90). */
-  fullMatchDrain: 7,
+  /** Base stamina drained by playing a full 90-minute match (~3.5%, proportional to minutesPlayed / 90). */
+  FULL_MATCH_ENERGY_DRAIN: 3.5,
+  /** Legacy alias kept in lockstep with FULL_MATCH_ENERGY_DRAIN. */
+  fullMatchDrain: 3.5,
   /** Stamina recovered when resting for 0 minutes played. */
   benchRecovery: 17,
   /** Minimum stamina floor. */
@@ -272,10 +274,11 @@ export function getEnergyPerformanceMultiplier(stamina?: number): number {
 
 /**
  * Computes proportional stamina delta after a match:
- * - minutesPlayed > 0: drains ~fullMatchDrain * (minutesPlayed / 90)
+ * - minutesPlayed > 0: drains ~FULL_MATCH_ENERGY_DRAIN * (minutesPlayed / 90) (0.5% precision)
  * - minutesPlayed === 0: recovers +benchRecovery
  */
 export function computeMatchStaminaDelta(minutesPlayed: number): number {
   if (minutesPlayed <= 0) return ENERGY_BALANCE.benchRecovery;
-  return -Math.max(1, Math.round(ENERGY_BALANCE.fullMatchDrain * (minutesPlayed / 90)));
+  const scaled = ENERGY_BALANCE.FULL_MATCH_ENERGY_DRAIN * (minutesPlayed / 90);
+  return -Math.max(0.5, Math.round(scaled * 2) / 2);
 }

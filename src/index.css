@@ -762,6 +762,40 @@
      0px    2px   2px rgba(11, 20, 15, 0.75);
 }
 
+@keyframes consumablePixelSparkle {
+  0%, 100% {
+    opacity: 0.25;
+    transform: translateY(0px) scale(0.8);
+  }
+  50% {
+    opacity: 1;
+    transform: translateY(-4px) scale(1.15);
+  }
+}
+
+@keyframes consumableCardPop {
+  0% {
+    opacity: 0;
+    transform: translateY(18px) scale(0.86);
+  }
+  65% {
+    opacity: 1;
+    transform: translateY(-4px) scale(1.03);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0px) scale(1);
+  }
+}
+
+.consumable-pixel-sparkle {
+  animation: consumablePixelSparkle 1.8s steps(3, end) infinite;
+}
+
+.consumable-card-pop {
+  animation: consumableCardPop 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .pack-float,
   .pack-sheen-bar,
@@ -770,7 +804,9 @@
   .pack-screen-shake-soft,
   .pack-screen-shake-hard,
   .pack-rays-spin,
-  .pack-ovr-pulse {
+  .pack-ovr-pulse,
+  .consumable-pixel-sparkle,
+  .consumable-card-pop {
     animation: none !important;
   }
 }

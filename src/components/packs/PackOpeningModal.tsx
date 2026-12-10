@@ -73,7 +73,8 @@ export const PackOpeningModal: React.FC<PackOpeningModalProps> = ({
   club,
   onComplete,
 }) => {
-  const player = rewards[0]?.player;
+  const firstReward = rewards[0];
+  const player = firstReward?.kind === 'player' ? firstReward.player : undefined;
   const reducedMotion =
     typeof window !== 'undefined' &&
     window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
