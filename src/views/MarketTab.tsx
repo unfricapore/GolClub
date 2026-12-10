@@ -60,7 +60,8 @@ interface MarketTabProps {
   isAdmin: boolean;
   isDemo: boolean;
   busyAction?: string | null;
-  navTarget?: { subTab: 'rivals'; rivalClubId: string; nonce: number } | null;
+  navTarget?: { subTab: MarketSubTab; rivalClubId?: string; nonce: number } | null;
+  onConsumeNavTarget?: () => void;
   onPlaceBid: (playerId: string, amount: number) => void;
   onCancelBid: (bidId: string) => void;
   onResolveMarket: () => Promise<boolean> | void;
@@ -108,6 +109,7 @@ export const MarketTab: React.FC<MarketTabProps> = ({
   isDemo,
   busyAction,
   navTarget,
+  onConsumeNavTarget,
   onPlaceBid,
   onCancelBid,
   onResolveMarket,
@@ -147,14 +149,15 @@ export const MarketTab: React.FC<MarketTabProps> = ({
     Record<string, { kind: 'ok' | 'err'; text: string }>
   >({});
 
-  // Sync external deep-link navigation (e.g. clicking a rival club in Standings)
+  // Sync one-shot external navigation (e.g. clicking a rival club in Standings or returning to Mercado Diario)
   useEffect(() => {
     if (!navTarget) return;
     setSubTab(navTarget.subTab);
     if (navTarget.rivalClubId) {
       setSelectedRivalId(navTarget.rivalClubId);
     }
-  }, [navTarget]);
+    onConsumeNavTarget?.();
+  }, [navTarget, onConsumeNavTarget]);
 
   const approvedClubs = useMemo(
     () => league.clubs.filter((c) => c.status === 'approved'),

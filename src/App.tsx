@@ -164,8 +164,8 @@ export default function App() {
   const [activeLeagueId, setActiveLeagueId] = useState<string>('');
   const [activeTab, setActiveTab] = useState<TabId>('dashboard');
   const [marketNavTarget, setMarketNavTarget] = useState<{
-    subTab: 'rivals';
-    rivalClubId: string;
+    subTab: 'daily' | 'rivals';
+    rivalClubId?: string;
     nonce: number;
   } | null>(null);
 
@@ -364,7 +364,16 @@ export default function App() {
     };
   }, [user, activeLeagueId, syncActiveLeagueFromServer]);
 
+  const clearMarketNavTarget = useCallback(() => {
+    setMarketNavTarget(null);
+  }, []);
+
   const handleTabChange = useCallback((nextTab: TabId) => {
+    if (nextTab === 'market') {
+      setMarketNavTarget({ subTab: 'daily', nonce: Date.now() });
+    } else {
+      setMarketNavTarget(null);
+    }
     setActiveTab(nextTab);
   }, []);
 
@@ -1993,6 +2002,7 @@ export default function App() {
             isDemo={user.isDemo}
             busyAction={busyAction}
             navTarget={marketNavTarget}
+            onConsumeNavTarget={clearMarketNavTarget}
             onPlaceBid={(playerId, amount) =>
               void mutateActiveLeague((lg) => placeBlindMarketBid(lg, myClub.id, playerId, amount), {
                 conflictMode: 'merge_retry',
