@@ -13,6 +13,7 @@ import type {
   LeagueEconomyModules,
   LeagueState,
   MarketBid,
+  MatchAnalytics,
   MatchAppealBreakdown,
   MatchAppealFactor,
   MatchAppealTier,
@@ -587,10 +588,193 @@ export function clearPlayerMedicalAndDisciplineForNewSeason(player: Player): Pla
   return next;
 }
 
+export interface EffectiveOvrBreakdownLine {
+  kind: 'base' | 'position' | 'fatigue' | 'knock' | 'consumable' | 'final';
+  label: string;
+  value: string;
+  tone: 'neutral' | 'positive' | 'warning' | 'danger';
+}
+
+export interface EffectiveOvrBreakdown {
+  baseOvr: number;
+  boostedBaseOvr: number;
+  consumableOvrDelta: number;
+  consumableDetails: string[];
+  naturalPos: Position;
+  slotPos: Position;
+  positionPenaltyPct: number;
+  positionRawPenaltyPct: number;
+  positionSeverity: PositionPenaltySeverity;
+  isOutOfPosition: boolean;
+  roleFitActive: boolean;
+  staminaPct: number | null;
+  fatiguePenaltyPct: number;
+  isKnocked: boolean;
+  knockPenaltyPct: number;
+  effectiveOvr: number;
+  hasAnyModifier: boolean;
+  lines: EffectiveOvrBreakdownLine[];
+}
+
+/**
+ * Pure line-by-line breakdown of a player's effective OVR in a tactical slot.
+ * Always keeps Position penalty, Fatigue penalty, Knock (-12%) and Active Consumables
+ * as strictly independent entries — never hiding or masking one behind another.
+ */
+export function getEffectiveOvrBreakdown(
+  player: Pick<Player, 'position' | 'ovr'> &
+    Partial<Pick<Player, 'id' | 'stats' | 'healthStatus' | 'injuryRoundsRemaining' | 'stamina'>>,
+  slotPos: Position,
+  activeEffects?: readonly ActiveConsumableEffect[],
+  assistantCoachLevel = 0
+): EffectiveOvrBreakdown {
+  const roleFit = hasActiveRoleFit(player.id, activeEffects);
+  const rawCompat = getPositionCompatibility(player.position, slotPos, false, assistantCoachLevel);
+  const compat = getPositionCompatibility(player.position, slotPos, roleFit, assistantCoachLevel);
+  const roleFitActive = roleFit && rawCompat.severity === 'minor';
+
+  const boostedBaseOvr = getBoostedPlayerBaseOvr(player, activeEffects);
+  const consumableOvrDelta = boostedBaseOvr - player.ovr;
+  const playerEffects = getPlayerActiveConsumableEffects(player.id, activeEffects);
+
+  const consumableDetails: string[] = [];
+  for (const eff of playerEffects) {
+    const defName = CONSUMABLE_DEF_MAP[eff.defId]?.name;
+    if (eff.kind === 'ovr_boost') {
+      const amt = eff.amount ?? 2;
+      consumableDetails.push(defName ? `+${amt} OVR · ${defName}` : `+${amt} OVR`);
+    } else if (eff.kind === 'stat_boost' && eff.targetStat) {
+      const amt = eff.amount ?? 3;
+      const statLbl = STAT_SHORT_LABELS[eff.targetStat];
+      consumableDetails.push(defName ? `+${amt} ${statLbl} · ${defName}` : `+${amt} ${statLbl}`);
+    }
+  }
+
+  const staminaPct =
+    player.stamina !== undefined && Number.isFinite(player.stamina)
+      ? Math.round(Math.max(0, Math.min(100, player.stamina)))
+      : null;
+  const fatiguePenaltyPct = getEnergyFatiguePenaltyPct(player.stamina);
+  const energyMult = getEnergyPerformanceMultiplier(player.stamina);
+
+  const isKnocked = getPlayerHealthStatus(player) === 'knock';
+  const knockPenaltyPct = isKnocked ? 12 : 0;
+  const knockMult = isKnocked ? KNOCK_OVR_MULTIPLIER : 1;
+
+  const totalMult = compat.multiplier * knockMult * energyMult;
+  const effectiveOvr =
+    totalMult === 1 ? boostedBaseOvr : Math.max(1, Math.round(boostedBaseOvr * totalMult));
+
+  const lines: EffectiveOvrBreakdownLine[] = [
+    {
+      kind: 'base',
+      label: 'OVR base',
+      value: String(player.ovr),
+      tone: 'neutral',
+    },
+  ];
+
+  if (compat.isOutOfPosition) {
+    lines.push({
+      kind: 'position',
+      label: 'Posición',
+      value: `-${compat.penaltyPct}% (${player.position} → ${slotPos})`,
+      tone:
+        compat.severity === 'severe' || compat.severity === 'critical' ? 'danger' : 'warning',
+    });
+  } else if (roleFitActive) {
+    lines.push({
+      kind: 'position',
+      label: 'Posición',
+      value: '0% · Ajuste de Rol',
+      tone: 'positive',
+    });
+  }
+
+  if (fatiguePenaltyPct > 0) {
+    lines.push({
+      kind: 'fatigue',
+      label: 'Fatiga',
+      value: `${staminaPct ?? 0}% energía · -${fatiguePenaltyPct}%`,
+      tone: (staminaPct ?? 100) < 30 ? 'danger' : 'warning',
+    });
+  }
+
+  if (isKnocked) {
+    lines.push({
+      kind: 'knock',
+      label: 'Estado Tocado',
+      value: '-12%',
+      tone: 'warning',
+    });
+  }
+
+  if (consumableDetails.length > 0 || consumableOvrDelta > 0) {
+    const value =
+      consumableOvrDelta > 0 && consumableDetails.length > 0
+        ? `+${consumableOvrDelta} OVR (${consumableDetails.join(', ')})`
+        : consumableOvrDelta > 0
+          ? `+${consumableOvrDelta} OVR`
+          : consumableDetails.join(', ');
+    lines.push({
+      kind: 'consumable',
+      label: 'Consumibles activos',
+      value,
+      tone: 'positive',
+    });
+  }
+
+  const finalTone: EffectiveOvrBreakdownLine['tone'] =
+    effectiveOvr > player.ovr
+      ? 'positive'
+      : effectiveOvr < player.ovr
+        ? compat.severity === 'severe' ||
+          compat.severity === 'critical' ||
+          (staminaPct !== null && staminaPct < 30)
+          ? 'danger'
+          : 'warning'
+        : 'neutral';
+
+  lines.push({
+    kind: 'final',
+    label: 'OVR efectivo final',
+    value: String(effectiveOvr),
+    tone: finalTone,
+  });
+
+  const hasAnyModifier =
+    compat.isOutOfPosition ||
+    roleFitActive ||
+    fatiguePenaltyPct > 0 ||
+    isKnocked ||
+    consumableDetails.length > 0 ||
+    consumableOvrDelta > 0;
+
+  return {
+    baseOvr: player.ovr,
+    boostedBaseOvr,
+    consumableOvrDelta,
+    consumableDetails,
+    naturalPos: player.position,
+    slotPos,
+    positionPenaltyPct: compat.penaltyPct,
+    positionRawPenaltyPct: rawCompat.penaltyPct,
+    positionSeverity: compat.severity,
+    isOutOfPosition: compat.isOutOfPosition,
+    roleFitActive,
+    staminaPct,
+    fatiguePenaltyPct,
+    isKnocked,
+    knockPenaltyPct,
+    effectiveOvr,
+    hasAnyModifier,
+    lines,
+  };
+}
+
 /**
  * Computes the effective OVR of a player when deployed in a given tactical slot.
- * Incorporates temporary match consumables (`stat_boost`, `ovr_boost`, `role_fit` cancelling -5%),
- * out-of-position penalty, -12% knock penalty ('Tocado'), and progressive low-energy fatigue penalty.
+ * Delegates directly to `getEffectiveOvrBreakdown` so both can never diverge.
  */
 export function getEffectiveOvr(
   player: Pick<Player, 'position' | 'ovr'> &
@@ -599,19 +783,7 @@ export function getEffectiveOvr(
   activeEffects?: readonly ActiveConsumableEffect[],
   assistantCoachLevel = 0
 ): number {
-  const roleFit = hasActiveRoleFit(player.id, activeEffects);
-  const { multiplier } = getPositionCompatibility(
-    player.position,
-    slotPos,
-    roleFit,
-    assistantCoachLevel
-  );
-  const baseOvr = getBoostedPlayerBaseOvr(player, activeEffects);
-  const knockMult = getPlayerHealthStatus(player) === 'knock' ? KNOCK_OVR_MULTIPLIER : 1;
-  const energyMult = getEnergyPerformanceMultiplier(player.stamina);
-  const totalMult = multiplier * knockMult * energyMult;
-  if (totalMult === 1) return baseOvr;
-  return Math.max(1, Math.round(baseOvr * totalMult));
+  return getEffectiveOvrBreakdown(player, slotPos, activeEffects, assistantCoachLevel).effectiveOvr;
 }
 
 /**
@@ -722,81 +894,81 @@ export const FORMATIONS: Record<
   '4-4-2': {
     label: '4-4-2 Clásico',
     slots: [
-      { position: 'POR', x: 50, y: 90 },
-      { position: 'LI', x: 15, y: 71 },
-      { position: 'DFC', x: 38, y: 73 },
-      { position: 'DFC', x: 62, y: 73 },
-      { position: 'LD', x: 85, y: 71 },
-      { position: 'MI', x: 15, y: 45 },
-      { position: 'MC', x: 38, y: 47 },
-      { position: 'MC', x: 62, y: 47 },
-      { position: 'MD', x: 85, y: 45 },
-      { position: 'DC', x: 35, y: 17 },
-      { position: 'DC', x: 65, y: 17 },
+      { position: 'POR', x: 50, y: 91 },
+      { position: 'LI', x: 15, y: 70 },
+      { position: 'DFC', x: 38, y: 72 },
+      { position: 'DFC', x: 62, y: 72 },
+      { position: 'LD', x: 85, y: 70 },
+      { position: 'MI', x: 15, y: 44 },
+      { position: 'MC', x: 38, y: 46 },
+      { position: 'MC', x: 62, y: 46 },
+      { position: 'MD', x: 85, y: 44 },
+      { position: 'DC', x: 35, y: 15 },
+      { position: 'DC', x: 65, y: 15 },
     ],
   },
   '4-3-3': {
     label: '4-3-3 Ofensivo',
     slots: [
-      { position: 'POR', x: 50, y: 90 },
-      { position: 'LI', x: 15, y: 71 },
-      { position: 'DFC', x: 38, y: 73 },
-      { position: 'DFC', x: 62, y: 73 },
-      { position: 'LD', x: 85, y: 71 },
-      { position: 'MC', x: 24, y: 46 },
-      { position: 'MC', x: 50, y: 49 },
-      { position: 'MC', x: 76, y: 46 },
-      { position: 'EI', x: 18, y: 20 },
-      { position: 'DC', x: 50, y: 14 },
-      { position: 'ED', x: 82, y: 20 },
+      { position: 'POR', x: 50, y: 91 },
+      { position: 'LI', x: 15, y: 70 },
+      { position: 'DFC', x: 38, y: 72 },
+      { position: 'DFC', x: 62, y: 72 },
+      { position: 'LD', x: 85, y: 70 },
+      { position: 'MC', x: 24, y: 44 },
+      { position: 'MC', x: 50, y: 47 },
+      { position: 'MC', x: 76, y: 44 },
+      { position: 'EI', x: 18, y: 18 },
+      { position: 'DC', x: 50, y: 13 },
+      { position: 'ED', x: 82, y: 18 },
     ],
   },
   '3-5-2': {
     label: '3-5-2 Control',
     slots: [
-      { position: 'POR', x: 50, y: 90 },
-      { position: 'DFC', x: 23, y: 72 },
-      { position: 'DFC', x: 50, y: 73 },
-      { position: 'DFC', x: 77, y: 72 },
-      { position: 'MI', x: 12, y: 47 },
-      { position: 'MC', x: 34, y: 53 },
-      { position: 'MC', x: 66, y: 53 },
+      { position: 'POR', x: 50, y: 91 },
+      { position: 'DFC', x: 23, y: 70 },
+      { position: 'DFC', x: 50, y: 70 },
+      { position: 'DFC', x: 77, y: 70 },
+      { position: 'MI', x: 12, y: 46 },
+      { position: 'MC', x: 33, y: 51 },
+      { position: 'MC', x: 67, y: 51 },
       { position: 'MCO', x: 50, y: 34 },
-      { position: 'MD', x: 88, y: 47 },
-      { position: 'DC', x: 35, y: 15 },
-      { position: 'DC', x: 65, y: 15 },
+      { position: 'MD', x: 88, y: 46 },
+      { position: 'DC', x: 35, y: 13 },
+      { position: 'DC', x: 65, y: 13 },
     ],
   },
   '5-3-2': {
     label: '5-3-2 Cerrojazo',
     slots: [
-      { position: 'POR', x: 50, y: 90 },
-      { position: 'LI', x: 11, y: 65 },
-      { position: 'DFC', x: 31, y: 73 },
-      { position: 'DFC', x: 50, y: 74 },
-      { position: 'DFC', x: 69, y: 73 },
-      { position: 'LD', x: 89, y: 65 },
-      { position: 'MCD', x: 50, y: 53 },
-      { position: 'MC', x: 26, y: 41 },
-      { position: 'MC', x: 74, y: 41 },
-      { position: 'DC', x: 35, y: 16 },
-      { position: 'DC', x: 65, y: 16 },
+      { position: 'POR', x: 50, y: 91 },
+      { position: 'LI', x: 11, y: 61 },
+      { position: 'DFC', x: 30, y: 69 },
+      { position: 'DFC', x: 50, y: 70 },
+      { position: 'DFC', x: 70, y: 69 },
+      { position: 'LD', x: 89, y: 61 },
+      { position: 'MCD', x: 50, y: 47 },
+      { position: 'MC', x: 25, y: 35 },
+      { position: 'MC', x: 75, y: 35 },
+      { position: 'DC', x: 35, y: 13 },
+      { position: 'DC', x: 65, y: 13 },
     ],
   },
   '4-2-3-1': {
     label: '4-2-3-1 Equilibrio',
     slots: [
-      { position: 'POR', x: 50, y: 90 },
+      { position: 'POR', x: 50, y: 91 },
       { position: 'LI', x: 15, y: 72 },
-      { position: 'DFC', x: 38, y: 74 },
-      { position: 'DFC', x: 62, y: 74 },
+      { position: 'DFC', x: 38, y: 73 },
+      { position: 'DFC', x: 62, y: 73 },
       { position: 'LD', x: 85, y: 72 },
-      { position: 'MCD', x: 34, y: 54 },
-      { position: 'MCD', x: 66, y: 54 },
-      { position: 'MI', x: 18, y: 34 },
+      { position: 'MCD', x: 34, y: 53 },
+      { position: 'MCD', x: 66, y: 53 },
+      { position: 'MI', x: 17, y: 33 },
       { position: 'MCO', x: 50, y: 33 },
-      { position: 'MD', x: 82, y: 34 },
-      { position: 'DC', x: 50, y: 14 },
+      { position: 'MD', x: 83, y: 33 },
+      { position: 'DC', x: 50, y: 12 },
     ],
   },
 };
@@ -2512,6 +2684,241 @@ export function calculateTopScorers(
   return Array.from(acc.values())
     .map((v) => v.entry)
     .sort((a, b) => b.goals - a.goals || b.ovr - a.ovr || a.playerName.localeCompare(b.playerName));
+}
+
+export interface PlayerSeasonStats {
+  playerId: string;
+  goals: number;
+  assists: number;
+  matchesPlayed: number;
+  averageRating: number | null;
+  ratingSum: number;
+  ratingCount: number;
+  saves: number;
+  cleanSheets: number;
+}
+
+/**
+ * Pure zero-write season statistics aggregator for every player in `clubId` during `season`.
+ * - Goals use the exact same event-resolution rules as `calculateTopScorers` (Pichichi).
+ * - Assists, appearances (PJ), average rating, saves and clean sheets match `MatchSummaryView`
+ *   ("Notas de Jugadores"), supporting both full persisted analytics and optional on-demand
+ *   reconstruction for compacted historical matches.
+ * - In preseason / before Round 1, returns clean 0 / null values with zero `NaN`.
+ */
+export function getSquadSeasonStats(
+  matches: readonly MatchRecord[],
+  _clubs: readonly Club[],
+  players: readonly Player[],
+  clubId: string,
+  season: number,
+  reconstructAnalytics?: (match: MatchRecord) => MatchAnalytics | null
+): Record<string, PlayerSeasonStats> {
+  const clubPlayers = players.filter((p) => p.ownerClubId === clubId);
+  const statsById: Record<string, PlayerSeasonStats> = {};
+  for (const p of clubPlayers) {
+    statsById[p.id] = {
+      playerId: p.id,
+      goals: 0,
+      assists: 0,
+      matchesPlayed: 0,
+      averageRating: null,
+      ratingSum: 0,
+      ratingCount: 0,
+      saves: 0,
+      cleanSheets: 0,
+    };
+  }
+
+  if (clubPlayers.length === 0 || matches.length === 0) {
+    return statsById;
+  }
+
+  const playerById = new Map(players.map((p) => [p.id, p]));
+  const playerByClubAndName = new Map<string, Player>();
+  for (const p of players) {
+    if (p.ownerClubId) {
+      playerByClubAndName.set(`${p.ownerClubId}__${p.name}`, p);
+    }
+  }
+
+  for (const m of matches) {
+    if (m.season !== season || m.status !== 'finished') continue;
+
+    const hasTimeline = Array.isArray(m.timeline) && m.timeline.length > 0;
+    if (hasTimeline) {
+      for (const ev of m.timeline) {
+        if ((ev.kind !== 'goal' && ev.kind !== 'penalty_goal') || ev.team === 'neutral') continue;
+        const evClubId = ev.team === 'home' ? m.homeClubId : m.awayClubId;
+
+        const scorer =
+          (ev.playerId ? playerById.get(ev.playerId) : undefined) ??
+          (ev.playerName ? playerByClubAndName.get(`${evClubId}__${ev.playerName}`) : undefined);
+        if (scorer && statsById[scorer.id]) {
+          statsById[scorer.id].goals += 1;
+        }
+
+        if (ev.kind === 'goal') {
+          const assister =
+            (ev.assistPlayerId ? playerById.get(ev.assistPlayerId) : undefined) ??
+            (ev.assistPlayerName
+              ? playerByClubAndName.get(`${evClubId}__${ev.assistPlayerName}`)
+              : undefined);
+          if (assister && statsById[assister.id]) {
+            statsById[assister.id].assists += 1;
+          }
+        }
+      }
+    }
+
+    if (m.forfeit) continue;
+
+    let ratings = m.analytics?.playerRatings;
+    const involvesClub = m.homeClubId === clubId || m.awayClubId === clubId;
+    if ((!ratings || ratings.length <= 1) && involvesClub && reconstructAnalytics) {
+      const rebuilt = reconstructAnalytics(m);
+      if (rebuilt && rebuilt.playerRatings.length > 0) {
+        ratings = rebuilt.playerRatings;
+      }
+    }
+
+    if (ratings && ratings.length > 0) {
+      const seenInMatch = new Set<string>();
+      for (const r of ratings) {
+        const entry = statsById[r.playerId];
+        if (!entry || seenInMatch.has(r.playerId)) continue;
+        if (typeof r.minutesPlayed === 'number' && r.minutesPlayed <= 0) continue;
+        seenInMatch.add(r.playerId);
+
+        entry.matchesPlayed += 1;
+        if (Number.isFinite(r.rating)) {
+          entry.ratingSum += r.rating;
+          entry.ratingCount += 1;
+        }
+        entry.saves += Math.max(0, r.saves ?? 0);
+        const conceded = r.clubId === m.homeClubId ? m.awayScore : m.homeScore;
+        if (conceded === 0) {
+          entry.cleanSheets += 1;
+        }
+        if (!hasTimeline) {
+          entry.goals += Math.max(0, r.goals ?? 0);
+          entry.assists += Math.max(0, r.assists ?? 0);
+        }
+      }
+    } else if (m.lineups && involvesClub) {
+      const sideLineup = m.homeClubId === clubId ? m.lineups.home : m.lineups.away;
+      const conceded = m.homeClubId === clubId ? m.awayScore : m.homeScore;
+      const seenInMatch = new Set<string>();
+      for (const pid of sideLineup) {
+        if (!pid || seenInMatch.has(pid)) continue;
+        const entry = statsById[pid];
+        if (!entry) continue;
+        seenInMatch.add(pid);
+        entry.matchesPlayed += 1;
+        if (conceded === 0) {
+          entry.cleanSheets += 1;
+        }
+      }
+    }
+  }
+
+  for (const entry of Object.values(statsById)) {
+    entry.averageRating =
+      entry.ratingCount > 0 ? Math.round((entry.ratingSum / entry.ratingCount) * 10) / 10 : null;
+  }
+
+  return statsById;
+}
+
+export interface PlayerSeasonProgressionSummary {
+  ovrDelta: number;
+  netStatSum: number;
+  statChips: { statKey: StatKey; label: string; delta: number }[];
+  hasSeasonChange: boolean;
+  hasCareerProgression: boolean;
+}
+
+const PROGRESSION_STAT_KEYS: readonly StatKey[] = ['atk', 'def', 'gk', 'pas', 'dri'];
+
+/**
+ * Computes inline season progression summary for `Vista Detallada` without opening popovers.
+ * Uses full cumulative deltas when all progression belongs to `season` (e.g. T1 or single-season),
+ * and filters by `season` events when multi-season history is present.
+ */
+export function getPlayerSeasonProgressionSummary(
+  player: Pick<Player, 'ovr' | 'progression'>,
+  season: number
+): PlayerSeasonProgressionSummary {
+  const prog = player.progression;
+  if (!prog) {
+    return {
+      ovrDelta: 0,
+      netStatSum: 0,
+      statChips: [],
+      hasSeasonChange: false,
+      hasCareerProgression: false,
+    };
+  }
+
+  const careerOvrDelta = player.ovr - prog.baseOvr;
+  const careerStatSum = PROGRESSION_STAT_KEYS.reduce((acc, k) => acc + (prog.statDeltas[k] ?? 0), 0);
+  const hasCareerProgression =
+    prog.events.length > 0 ||
+    careerOvrDelta !== 0 ||
+    PROGRESSION_STAT_KEYS.some((k) => (prog.statDeltas[k] ?? 0) !== 0);
+
+  if (!hasCareerProgression) {
+    return {
+      ovrDelta: 0,
+      netStatSum: 0,
+      statChips: [],
+      hasSeasonChange: false,
+      hasCareerProgression: false,
+    };
+  }
+
+  const hasEventsFromOtherSeason = prog.events.some((ev) => ev.season !== season);
+  if (!hasEventsFromOtherSeason && (season <= 1 || prog.events.length === 0 || prog.events.every((ev) => ev.season === season))) {
+    const statChips = PROGRESSION_STAT_KEYS.map((k) => ({
+      statKey: k,
+      label: STAT_SHORT_LABELS[k],
+      delta: prog.statDeltas[k] ?? 0,
+    }))
+      .filter((c) => c.delta !== 0)
+      .sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta));
+
+    return {
+      ovrDelta: careerOvrDelta,
+      netStatSum: careerStatSum,
+      statChips,
+      hasSeasonChange: careerOvrDelta !== 0 || statChips.length > 0,
+      hasCareerProgression: true,
+    };
+  }
+
+  const seasonEvents = prog.events.filter((ev) => ev.season === season);
+  const statMap: Record<StatKey, number> = { atk: 0, def: 0, gk: 0, pas: 0, dri: 0 };
+  let ovrDelta = 0;
+  for (const ev of seasonEvents) {
+    statMap[ev.statKey] += ev.delta;
+    ovrDelta += ev.ovrAfter - ev.ovrBefore;
+  }
+  const statChips = PROGRESSION_STAT_KEYS.map((k) => ({
+    statKey: k,
+    label: STAT_SHORT_LABELS[k],
+    delta: statMap[k],
+  }))
+    .filter((c) => c.delta !== 0)
+    .sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta));
+  const netStatSum = statChips.reduce((acc, c) => acc + c.delta, 0);
+
+  return {
+    ovrDelta,
+    netStatSum,
+    statChips,
+    hasSeasonChange: ovrDelta !== 0 || statChips.length > 0,
+    hasCareerProgression: true,
+  };
 }
 
 

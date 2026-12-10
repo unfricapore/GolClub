@@ -10,7 +10,10 @@ import {
   getOrderedBenchSubstitutesForSlot,
   StarterSubstituteModal,
 } from '../components/StarterSubstituteModal';
-import { filterAndSortBenchPlayers } from '../views/SquadTab';
+import { filterAndSortBenchPlayers, SquadTab } from '../views/SquadTab';
+import { EnergyBar } from '../components/EnergyBar';
+import { EffectiveOvrBreakdownCard } from '../components/EffectiveOvrBadge';
+import { SquadDetailedView } from '../components/SquadDetailedView';
 import { ClosedPackVisual, RevealedPlayerCard } from '../components/packs/PackVisual';
 import { PackOpeningModal } from '../components/packs/PackOpeningModal';
 import {
@@ -74,6 +77,7 @@ import {
   computeMatchStaminaDelta,
   ENERGY_BALANCE,
   getAgeStatGainWeights,
+  getEnergyBandInfo,
   getEnergyFatiguePenaltyPct,
   getRetirementNoticeProbability,
   getSeasonNaturalDecline,
@@ -121,13 +125,16 @@ import {
   getClubCommittedFunds,
   getClubMinBidAmount,
   getEffectiveOvr,
+  getEffectiveOvrBreakdown,
   getEffectiveTeamOvr,
   getFeaturedMatchTvBonus,
   getMatchPerformanceStatChange,
   getOutOfPositionTooltip,
   getPlayerAgeStage,
+  getPlayerSeasonProgressionSummary,
   getPositionCompatibility,
   getPositionLine,
+  getSquadSeasonStats,
   getTrainingRoundKey,
   isValidCrestPattern,
   isValidCrestShape,
@@ -241,7 +248,14 @@ import {
   WriteCircuitBreakerError,
   WriteRateCircuitBreaker,
 } from './syncCodec';
-import type { ConsumableItem, LeagueState, Player, Position } from '../types/game';
+import type {
+  ActiveConsumableEffect,
+  ConsumableItem,
+  LeagueState,
+  MatchRecord,
+  Player,
+  Position,
+} from '../types/game';
 
 test('Player tier classification strictly matches PRD thresholds', () => {
   assert.equal(calculatePlayerTier(0), 'bronze');
@@ -5116,4 +5130,495 @@ test('Compact v4 syncCodec round-trip (economy fields + folded dilemmas + negoti
   assert.ok(summaryHtml.includes('Merchandising'));
   assert.ok(summaryHtml.includes('Cuota Crédito'));
   assert.ok(summaryHtml.includes('Prima misión'));
+});
+
+test('getSquadSeasonStats matches Pichichi scorers, computes assists/PJ/ratings/GK stats and stays clean in preseason', () => {
+  const league = createDemoLeagueState('u_stats', 'Míster Test', 'squad_stats_seed');
+  const myClub = league.clubs[0];
+  const oppClub = league.clubs[1];
+  const myPlayers = league.players.filter((p) => p.ownerClubId === myClub.id);
+  const gk = myPlayers.find((p) => p.position === 'POR') ?? myPlayers[0];
+  const striker = myPlayers.find((p) => p.position === 'DC') ?? myPlayers[1];
+  const creator = myPlayers.find((p) => p.position !== 'POR' && p.id !== striker.id) ?? myPlayers[2];
+
+  // 1) Preseason (no finished matches): clean 0 / null values, zero NaN
+  const preseasonStats = getSquadSeasonStats(
+    league.matches.map((m) => ({ ...m, status: 'scheduled' as const })),
+    league.clubs,
+    league.players,
+    myClub.id,
+    league.currentSeason
+  );
+  assert.equal(Object.keys(preseasonStats).length, myPlayers.length);
+  for (const st of Object.values(preseasonStats)) {
+    assert.equal(st.goals, 0);
+    assert.equal(st.assists, 0);
+    assert.equal(st.matchesPlayed, 0);
+    assert.equal(st.averageRating, null);
+    assert.equal(st.saves, 0);
+    assert.equal(st.cleanSheets, 0);
+    assert.equal(Number.isNaN(st.goals), false);
+    assert.equal(Number.isNaN(st.assists), false);
+  }
+
+  // 2) Settled finished matches in current season + 1 older season match (must be excluded)
+  const finishedMatch1: MatchRecord = {
+    id: 'm_stats_1',
+    season: league.currentSeason,
+    round: 1,
+    homeClubId: myClub.id,
+    awayClubId: oppClub.id,
+    scheduledAt: Date.now() - 10_000,
+    status: 'finished',
+    homeScore: 2,
+    awayScore: 0,
+    timeline: [
+      {
+        minute: 22,
+        kind: 'goal',
+        team: 'home',
+        ballZone: 1,
+        ballY: 0.5,
+        playerId: striker.id,
+        playerName: striker.name,
+        assistPlayerId: creator.id,
+        assistPlayerName: creator.name,
+        text: 'Gol',
+        homeScore: 1,
+        awayScore: 0,
+      },
+      {
+        minute: 68,
+        kind: 'penalty_goal',
+        team: 'home',
+        ballZone: 1,
+        ballY: 0.5,
+        playerId: striker.id,
+        playerName: striker.name,
+        isPenalty: true,
+        text: 'Gol de penalti',
+        homeScore: 2,
+        awayScore: 0,
+      },
+    ],
+    analytics: {
+      homeStats: {
+        possessionPct: 55,
+        shots: 10,
+        shotsOnTarget: 6,
+        fouls: 8,
+        yellowCards: 1,
+        redCards: 0,
+        penaltiesWon: 1,
+        penaltiesScored: 1,
+        saves: 4,
+      },
+      awayStats: {
+        possessionPct: 45,
+        shots: 6,
+        shotsOnTarget: 4,
+        fouls: 10,
+        yellowCards: 2,
+        redCards: 0,
+        penaltiesWon: 0,
+        penaltiesScored: 0,
+        saves: 4,
+      },
+      mvpPlayerId: striker.id,
+      playerRatings: [
+        {
+          playerId: gk.id,
+          clubId: myClub.id,
+          name: gk.name,
+          position: gk.position,
+          avatarSeed: gk.avatarSeed,
+          ovr: gk.ovr,
+          tier: gk.tier,
+          goals: 0,
+          assists: 0,
+          saves: 4,
+          yellowCards: 0,
+          redCard: false,
+          injured: false,
+          penaltyMissed: false,
+          minutesPlayed: 90,
+          rating: 7.8,
+        },
+        {
+          playerId: striker.id,
+          clubId: myClub.id,
+          name: striker.name,
+          position: striker.position,
+          avatarSeed: striker.avatarSeed,
+          ovr: striker.ovr,
+          tier: striker.tier,
+          goals: 2,
+          assists: 0,
+          saves: 0,
+          yellowCards: 0,
+          redCard: false,
+          injured: false,
+          penaltyMissed: false,
+          minutesPlayed: 90,
+          rating: 9.0,
+        },
+        {
+          playerId: creator.id,
+          clubId: myClub.id,
+          name: creator.name,
+          position: creator.position,
+          avatarSeed: creator.avatarSeed,
+          ovr: creator.ovr,
+          tier: creator.tier,
+          goals: 0,
+          assists: 1,
+          saves: 0,
+          yellowCards: 0,
+          redCard: false,
+          injured: false,
+          penaltyMissed: false,
+          minutesPlayed: 90,
+          rating: 7.4,
+        },
+      ],
+    },
+  };
+
+  const finishedMatch2: MatchRecord = {
+    id: 'm_stats_2',
+    season: league.currentSeason,
+    round: 2,
+    homeClubId: oppClub.id,
+    awayClubId: myClub.id,
+    scheduledAt: Date.now() - 5_000,
+    status: 'finished',
+    homeScore: 1,
+    awayScore: 1,
+    timeline: [
+      {
+        minute: 41,
+        kind: 'goal',
+        team: 'away',
+        ballZone: 1,
+        ballY: 0.5,
+        playerId: striker.id,
+        playerName: striker.name,
+        assistPlayerId: creator.id,
+        assistPlayerName: creator.name,
+        text: 'Gol visitante',
+        homeScore: 0,
+        awayScore: 1,
+      },
+    ],
+    analytics: {
+      homeStats: finishedMatch1.analytics!.homeStats,
+      awayStats: finishedMatch1.analytics!.awayStats,
+      mvpPlayerId: striker.id,
+      playerRatings: [
+        {
+          playerId: gk.id,
+          clubId: myClub.id,
+          name: gk.name,
+          position: gk.position,
+          avatarSeed: gk.avatarSeed,
+          ovr: gk.ovr,
+          tier: gk.tier,
+          goals: 0,
+          assists: 0,
+          saves: 3,
+          yellowCards: 0,
+          redCard: false,
+          injured: false,
+          penaltyMissed: false,
+          minutesPlayed: 90,
+          rating: 6.6,
+        },
+        {
+          playerId: striker.id,
+          clubId: myClub.id,
+          name: striker.name,
+          position: striker.position,
+          avatarSeed: striker.avatarSeed,
+          ovr: striker.ovr,
+          tier: striker.tier,
+          goals: 1,
+          assists: 0,
+          saves: 0,
+          yellowCards: 0,
+          redCard: false,
+          injured: false,
+          penaltyMissed: false,
+          minutesPlayed: 90,
+          rating: 8.0,
+        },
+        {
+          playerId: creator.id,
+          clubId: myClub.id,
+          name: creator.name,
+          position: creator.position,
+          avatarSeed: creator.avatarSeed,
+          ovr: creator.ovr,
+          tier: creator.tier,
+          goals: 0,
+          assists: 1,
+          saves: 0,
+          yellowCards: 0,
+          redCard: false,
+          injured: false,
+          penaltyMissed: false,
+          minutesPlayed: 90,
+          rating: 7.2,
+        },
+      ],
+    },
+  };
+
+  const prevSeasonMatch: MatchRecord = {
+    ...finishedMatch1,
+    id: 'm_stats_prev_season',
+    season: league.currentSeason + 1,
+  };
+
+  const sampleMatches = [finishedMatch1, finishedMatch2, prevSeasonMatch];
+  const squadStats = getSquadSeasonStats(
+    sampleMatches,
+    league.clubs,
+    league.players,
+    myClub.id,
+    league.currentSeason
+  );
+  const pichichi = calculateTopScorers(
+    sampleMatches,
+    league.clubs,
+    league.players,
+    league.currentSeason
+  );
+
+  // Exact match with calculateTopScorers (Pichichi)
+  const strikerPichichi = pichichi.find((e) => e.playerId === striker.id);
+  assert.ok(strikerPichichi);
+  assert.equal(squadStats[striker.id].goals, strikerPichichi.goals);
+  assert.equal(squadStats[striker.id].goals, 3);
+  assert.equal(squadStats[striker.id].matchesPlayed, 2);
+  assert.equal(squadStats[striker.id].averageRating, 8.5);
+
+  assert.equal(squadStats[creator.id].assists, 2);
+  assert.equal(squadStats[creator.id].matchesPlayed, 2);
+  assert.equal(squadStats[creator.id].averageRating, 7.3);
+
+  assert.equal(squadStats[gk.id].matchesPlayed, 2);
+  assert.equal(squadStats[gk.id].saves, 7);
+  assert.equal(squadStats[gk.id].cleanSheets, 1);
+  assert.equal(squadStats[gk.id].averageRating, 7.2);
+
+  // SquadDetailedView SSR smoke test with inline progression & boot icon
+  const detailedHtml = renderToStaticMarkup(
+    React.createElement(SquadDetailedView, {
+      league: { ...league, matches: sampleMatches },
+      myClub,
+      myPlayers,
+      draftStarterIds: myClub.tactics.starterIds,
+      draftFormation: myClub.tactics.formation,
+    })
+  );
+  assert.ok(detailedHtml.includes(`Temporada actual · T${league.currentSeason}`));
+  assert.ok(detailedHtml.includes('Pichichi del club'));
+  assert.ok(detailedHtml.includes('Máximo asistente'));
+  assert.ok(detailedHtml.includes('Mayor progreso'));
+  assert.ok(detailedHtml.includes('Energía media XI'));
+});
+
+test('getEffectiveOvrBreakdown exposes out-of-position, fatigue, knock and consumables independently and matches getEffectiveOvr', () => {
+  const player: Player = {
+    id: 'p_breakdown_1',
+    ownerClubId: 'club_1',
+    name: 'Carlos Soler',
+    nationality: 'ES',
+    age: 26,
+    position: 'DFC',
+    avatarSeed: 'seed_bd_1',
+    stats: { atk: 60, def: 82, gk: 20, pas: 74, dri: 70 },
+    ovr: 80,
+    tier: 'gold',
+    marketValue: 5_000_000,
+    seasonSalary: 900_000,
+    stamina: 45, // 30-49% band -> moderate fatigue penalty
+    isForSale: false,
+    cpuOfferAmount: null,
+    healthStatus: 'knock', // -12% Tocado
+  };
+
+  const activeEffects: ActiveConsumableEffect[] = [
+    {
+      id: 'eff_ovr_1',
+      defId: 'perf_ovr_silver',
+      kind: 'ovr_boost',
+      playerId: player.id,
+      amount: 2,
+      remainingMatches: 1,
+    },
+  ];
+
+  // DFC deployed as MC -> -10% (1 line away), stamina 45% -> fatigue penalty, Tocado -> -12%, +2 OVR consumable
+  const breakdown = getEffectiveOvrBreakdown(player, 'MC', activeEffects);
+  const directEffOvr = getEffectiveOvr(player, 'MC', activeEffects);
+
+  assert.equal(breakdown.effectiveOvr, directEffOvr);
+  assert.equal(breakdown.baseOvr, 80);
+  assert.equal(breakdown.positionPenaltyPct, 10);
+  assert.equal(breakdown.fatiguePenaltyPct, getEnergyFatiguePenaltyPct(45));
+  assert.ok(breakdown.fatiguePenaltyPct >= 10 && breakdown.fatiguePenaltyPct <= 18);
+  assert.equal(breakdown.isKnocked, true);
+  assert.equal(breakdown.knockPenaltyPct, 12);
+  assert.equal(breakdown.consumableOvrDelta, 2);
+
+  // Every single modifier must appear as its own independent line (never hidden/masked)
+  const kinds = breakdown.lines.map((l) => l.kind);
+  assert.deepEqual(kinds, ['base', 'position', 'fatigue', 'knock', 'consumable', 'final']);
+
+  // Also test Ajuste de Rol cancelling -5% same-line penalty while fatigue STILL appears independently
+  const roleFitEffects: ActiveConsumableEffect[] = [
+    {
+      id: 'eff_rf_1',
+      defId: 'pos_role_1p_bronze',
+      kind: 'role_fit',
+      playerId: player.id,
+      remainingMatches: 1,
+    },
+  ];
+  const roleFitBreakdown = getEffectiveOvrBreakdown(
+    { ...player, healthStatus: 'healthy' },
+    'LD', // same line as DFC -> -5% cancelled by Ajuste de Rol
+    roleFitEffects
+  );
+  assert.equal(
+    roleFitBreakdown.effectiveOvr,
+    getEffectiveOvr({ ...player, healthStatus: 'healthy' }, 'LD', roleFitEffects)
+  );
+  assert.equal(roleFitBreakdown.roleFitActive, true);
+  assert.equal(roleFitBreakdown.positionPenaltyPct, 0);
+  const posLine = roleFitBreakdown.lines.find((l) => l.kind === 'position');
+  const fatLine = roleFitBreakdown.lines.find((l) => l.kind === 'fatigue');
+  assert.ok(posLine && posLine.value.includes('Ajuste de Rol'));
+  assert.ok(fatLine && fatLine.value.includes('45%'));
+
+  // Breakdown card SSR check
+  const cardHtml = renderToStaticMarkup(
+    React.createElement(EffectiveOvrBreakdownCard, {
+      breakdown,
+      playerName: player.name,
+      forceDark: true,
+    })
+  );
+  assert.ok(cardHtml.includes('OVR base'));
+  assert.ok(cardHtml.includes('Posición'));
+  assert.ok(cardHtml.includes('Fatiga'));
+  assert.ok(cardHtml.includes('Estado Tocado'));
+  assert.ok(cardHtml.includes('Consumibles activos'));
+  assert.ok(cardHtml.includes('OVR efectivo final'));
+});
+
+test('getEnergyBandInfo and EnergyBar map exactly to the 4 ENERGY_BALANCE bands without inline %', () => {
+  // 1) 70-100%: fresh (0% penalty)
+  const fresh70 = getEnergyBandInfo(ENERGY_BALANCE.freshThreshold);
+  const fresh92 = getEnergyBandInfo(92);
+  assert.equal(fresh70.band, 'fresh');
+  assert.equal(fresh70.penaltyPct, 0);
+  assert.equal(fresh92.band, 'fresh');
+  assert.equal(fresh92.isCritical, false);
+  assert.ok(fresh92.tooltipText.includes('Energía: 92% · Rendimiento pleno'));
+
+  // 2) 50-69%: mild (-4% to -8% OVR)
+  const mild50 = getEnergyBandInfo(ENERGY_BALANCE.fatigueBands.mild.minStamina);
+  const mild69 = getEnergyBandInfo(ENERGY_BALANCE.fatigueBands.mild.maxStamina);
+  assert.equal(mild50.band, 'mild');
+  assert.equal(mild69.band, 'mild');
+  assert.equal(mild50.penaltyPct, ENERGY_BALANCE.fatigueBands.mild.maxPenaltyPct);
+  assert.equal(mild69.penaltyPct, ENERGY_BALANCE.fatigueBands.mild.minPenaltyPct);
+  assert.equal(mild50.injuryRiskLabel, null);
+
+  // 3) 30-49%: moderate (-10% to -18% OVR + moderate injury risk)
+  const mod30 = getEnergyBandInfo(ENERGY_BALANCE.fatigueBands.moderate.minStamina);
+  const mod49 = getEnergyBandInfo(ENERGY_BALANCE.fatigueBands.moderate.maxStamina);
+  assert.equal(mod30.band, 'moderate');
+  assert.equal(mod49.band, 'moderate');
+  assert.equal(mod30.penaltyPct, ENERGY_BALANCE.fatigueBands.moderate.maxPenaltyPct);
+  assert.equal(mod49.penaltyPct, ENERGY_BALANCE.fatigueBands.moderate.minPenaltyPct);
+  assert.equal(mod30.injuryRiskLabel, 'riesgo moderado de lesión');
+
+  // 4) <30%: severe (-22% to -32% OVR + high injury risk + critical flag)
+  const sev18 = getEnergyBandInfo(18);
+  const sev29 = getEnergyBandInfo(ENERGY_BALANCE.fatigueBands.severe.maxStamina);
+  assert.equal(sev18.band, 'severe');
+  assert.equal(sev29.band, 'severe');
+  assert.equal(sev18.isCritical, true);
+  assert.equal(sev18.injuryRiskLabel, 'riesgo alto de lesión');
+  assert.ok(sev18.tooltipText.includes('Agotado'));
+
+  // EnergyBar SSR check: correct band attribute, aria-label, exact colors, zero inline `%` visible text
+  const freshHtml = renderToStaticMarkup(
+    React.createElement(EnergyBar, { stamina: 92, variant: 'table' })
+  );
+  assert.ok(freshHtml.includes('data-energy-band="fresh"'));
+  assert.ok(freshHtml.includes('#56D382'));
+  assert.ok(freshHtml.includes('#15803D'));
+  assert.ok(freshHtml.includes('aria-label="Energía: 92% · Rendimiento pleno (sin penalización)"'));
+  assert.equal(freshHtml.includes('>92%<'), false);
+
+  const severePitchHtml = renderToStaticMarkup(
+    React.createElement(EnergyBar, { stamina: 18, variant: 'pitch' })
+  );
+  assert.ok(severePitchHtml.includes('data-energy-band="severe"'));
+  assert.ok(severePitchHtml.includes('#F87171'));
+  assert.ok(severePitchHtml.includes('animate-pulse'));
+
+  // SquadTab SSR check: 3 sibling subtabs + simultaneous OOP & fatigue slots
+  const league = createDemoLeagueState('u_ui', 'Míster UI', 'squad_ui_seed');
+  const club = league.clubs[0];
+  const players = league.players.map((p) =>
+    p.id === club.tactics.starterIds[0]
+      ? { ...p, position: 'DC' as const, stamina: 42 } // GK slot with DC natural pos + 42% fatigue
+      : p
+  );
+  const squadHtml = renderToStaticMarkup(
+    React.createElement(SquadTab, {
+      league: { ...league, players },
+      myClub: club,
+      onUpdateTactics: () => {},
+      onToggleForSale: () => {},
+    })
+  );
+  assert.ok(squadHtml.includes('squad-subtab-lineup'));
+  assert.ok(squadHtml.includes('squad-subtab-detailed'));
+  assert.ok(squadHtml.includes('squad-subtab-consumables'));
+  assert.ok(squadHtml.includes('pitch-tactical-slot-0'));
+  assert.ok(squadHtml.includes('-50%'));
+  assert.ok(squadHtml.includes('pitch-energy-bar-0'));
+  assert.ok(squadHtml.includes('data-energy-band="moderate"'));
+
+  // Season progression inline helper sanity check
+  const sampleProg = getPlayerSeasonProgressionSummary(
+    {
+      ovr: 74,
+      progression: {
+        baseOvr: 72,
+        statDeltas: { atk: 2, def: 0, gk: 0, pas: 1, dri: 0 },
+        events: [
+          {
+            season: 1,
+            round: 3,
+            source: 'training',
+            statKey: 'atk',
+            delta: 2,
+            ovrBefore: 72,
+            ovrAfter: 74,
+          },
+        ],
+      },
+    },
+    1
+  );
+  assert.equal(sampleProg.ovrDelta, 2);
+  assert.equal(sampleProg.statChips.length, 2);
+  assert.equal(sampleProg.statChips[0].label, 'ATQ');
 });

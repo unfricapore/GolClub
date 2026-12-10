@@ -8,6 +8,10 @@ interface PlayerProgressionBadgeProps {
   player: Player;
   /** Compact non-interactive dot/arrow mode for drag-and-drop pitch & bench cards */
   compact?: boolean;
+  /** Optional custom trigger content (e.g. inline season progress readout in Vista Detallada) */
+  triggerContent?: React.ReactNode;
+  /** Optional custom className for the trigger button when `triggerContent` is provided */
+  triggerClassName?: string;
 }
 
 const STAT_ORDER: (keyof PlayerStats)[] = ['atk', 'def', 'gk', 'pas', 'dri'];
@@ -35,6 +39,8 @@ function formatSourceLabel(ev: PlayerProgressionEvent): {
 export const PlayerProgressionBadge: React.FC<PlayerProgressionBadgeProps> = ({
   player,
   compact = false,
+  triggerContent,
+  triggerClassName,
 }) => {
   const prog = player.progression;
   const triggerRef = useRef<HTMLButtonElement | null>(null);
@@ -278,9 +284,12 @@ export const PlayerProgressionBadge: React.FC<PlayerProgressionBadgeProps> = ({
             setPinned(true);
           }
         }}
-        className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border font-mono text-[10px] font-bold leading-none tabular-nums transition-colors cursor-pointer whitespace-nowrap shrink-0 ${pillClasses}`}
+        className={
+          triggerClassName ??
+          `inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border font-mono text-[10px] font-bold leading-none tabular-nums transition-colors cursor-pointer whitespace-nowrap shrink-0 ${pillClasses}`
+        }
       >
-        {pillText}
+        {triggerContent ?? pillText}
       </button>
 
       {open &&

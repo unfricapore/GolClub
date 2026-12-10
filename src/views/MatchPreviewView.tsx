@@ -3,7 +3,7 @@ import { Check, ClipboardList, Clock, FastForward, Play, Shield, Tv, Users, Zap 
 import type { ArcadeRoundPhase, Club, MatchRecord, Mentality, Player, PositionLine } from '../types/game';
 import {
   FORMATIONS,
-  getOutOfPositionTooltip,
+  getEffectiveOvrBreakdown,
   getPlayerActiveConsumableEffects,
   getPositionFullName,
   getPositionLine,
@@ -17,6 +17,8 @@ import { PlayerStatusBadges } from '../components/PlayerStatusBadges';
 import { ConsumableEffectMicroBadge } from '../components/consumables/ConsumableVisual';
 import { ClubCrest } from '../components/ClubCrest';
 import { CountryFlag } from '../components/CountryFlag';
+import { EffectiveOvrBadge } from '../components/EffectiveOvrBadge';
+import { EnergyBar } from '../components/EnergyBar';
 import {
   getOvrBadgeClass,
   getTierFromOvr,
@@ -290,13 +292,14 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
               p.id,
               club.activeConsumableEffects
             );
-            const tooltip =
-              getOutOfPositionTooltip(
-                p,
-                slotPosition,
-                club.activeConsumableEffects,
-                assistantLevel
-              ) ?? undefined;
+            const breakdown = getEffectiveOvrBreakdown(
+              p,
+              slotPosition,
+              club.activeConsumableEffects,
+              assistantLevel
+            );
+            const isFatigued = breakdown.fatiguePenaltyPct > 0;
+            const isHeavyFatigue = p.stamina < 30;
             const alertPillClass = isSevere
               ? 'bg-[rgba(220,38,38,0.25)] border border-[#EF4444] text-[#FCA5A5]'
               : isMinor
@@ -307,6 +310,9 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
               : isMinor
                 ? 'bg-[rgba(245,158,11,0.2)] border border-[#FBBF24]/80 text-[#FEF9C3] font-bold'
                 : 'bg-[rgba(245,158,11,0.28)] border border-[#F59E0B] text-[#FEF3C7] font-bold';
+            const fatigueOvrClass = isHeavyFatigue
+              ? 'bg-[rgba(220,38,38,0.28)] border border-[#EF4444] text-[#FEE2E2] font-bold'
+              : 'bg-[rgba(245,158,11,0.22)] border border-[#F59E0B] text-[#FEF3C7] font-bold';
             const avatarHaloClass = outOfPos
               ? isSevere
                 ? 'rounded-md ring-2 ring-[#EF4444] shadow-[0_0_10px_rgba(239,68,68,0.55)]'
@@ -317,7 +323,6 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
             return (
               <div
                 key={p.id}
-                title={tooltip}
                 className="px-3.5 py-2 flex items-center justify-between gap-2.5 hover:bg-[#192C22] transition-colors"
               >
                 <div className="flex items-center gap-2.5 min-w-0">
@@ -351,32 +356,42 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
                         </span>
                       )}
                     </div>
-                    <div className="text-[10px] font-mono text-[#8DA497]">
+                    <div className="mt-0.5 flex items-center gap-1.5 flex-wrap text-[10px] font-mono text-[#8DA497]">
                       <span
                         title={getPositionFullName(p.position)}
                         className="text-[#C4D4CA] font-bold cursor-help"
                       >
                         {p.position}
                       </span>
-                      {' · '}
-                      <span>{p.age}a</span>
-                      {' · '}
+                      <span>· {p.age}a</span>
+                      <span>·</span>
                       <span className={tier === 'gold' ? 'text-[#FDE047]' : tier === 'diamond' ? 'text-[#7DD3FC]' : tier === 'silver' ? 'text-[#CBD5E1]' : 'text-[#FDBA74]'}>
                         {tier === 'diamond' ? 'Diamante' : tier === 'gold' ? 'Oro' : tier === 'silver' ? 'Plata' : 'Bronce'}
                       </span>
-                      {' · '}
-                      {Math.round(p.stamina)}% E.
                     </div>
                   </div>
                 </div>
-                <span
-                  title={tooltip}
-                  className={`font-mono text-xs px-2 py-0.5 rounded shrink-0 tabular-nums ${
-                    outOfPos ? alertOvrClass : tierTheme.ovrBadge
-                  }`}
-                >
-                  {effectiveOvr}
-                </span>
+                <div className="flex items-center gap-2 shrink-0">
+                  <EnergyBar
+                    stamina={p.stamina}
+                    variant="table"
+                    forceDark
+                  />
+                  <EffectiveOvrBadge
+                    breakdown={breakdown}
+                    playerName={`${p.name} · ${slotPosition}`}
+                    forceDark
+                    badgeClassName={`font-mono text-xs px-2 py-0.5 rounded shrink-0 tabular-nums ${
+                      outOfPos
+                        ? alertOvrClass
+                        : isFatigued
+                          ? fatigueOvrClass
+                          : tierTheme.ovrBadge
+                    }`}
+                  >
+                    {effectiveOvr}
+                  </EffectiveOvrBadge>
+                </div>
               </div>
             );
           })}
