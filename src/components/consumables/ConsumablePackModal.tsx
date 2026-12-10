@@ -86,6 +86,7 @@ export const ConsumablePackModal: React.FC<ConsumablePackModalProps> = ({
   const [replaceTargetId, setReplaceTargetId] = useState<string | null>(null);
   const [flashKey, setFlashKey] = useState(0);
   const [muted, setMuted] = useState(isAudioMuted());
+  const [splitSpritesFailed, setSplitSpritesFailed] = useState(false);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const particlesRef = useRef<PixelParticle[]>([]);
@@ -339,7 +340,7 @@ export const ConsumablePackModal: React.FC<ConsumablePackModalProps> = ({
               }}
               className="px-2.5 py-1.5 rounded-lg bg-[#111E17]/90 hover:bg-[#183024] border border-[#254634] text-[11px] font-semibold text-[#EDF5F0] cursor-pointer transition-colors"
             >
-              Salta
+              Saltar
             </button>
           )}
           <button
@@ -407,27 +408,37 @@ export const ConsumablePackModal: React.FC<ConsumablePackModalProps> = ({
               style={{ '--pack-split-dur': `${isPremiumDrop ? 580 : 500}ms` } as React.CSSProperties}
               className="relative z-20 flex items-center justify-center h-[230px]"
             >
-              <img
-                src={CONSUMABLE_PACK_SPRITES.left}
-                alt=""
-                aria-hidden="true"
-                draggable={false}
-                style={{ height: '230px', width: 'auto' }}
-                className="pack-split-left object-contain pixel-crisp pointer-events-none -mr-1.5"
-              />
-              <img
-                src={CONSUMABLE_PACK_SPRITES.right}
-                alt=""
-                aria-hidden="true"
-                draggable={false}
-                style={{ height: '230px', width: 'auto' }}
-                className="pack-split-right object-contain pixel-crisp pointer-events-none -ml-1.5"
-              />
+              {splitSpritesFailed ? (
+                <div className="w-[156px] h-[230px] rounded-xl bg-gradient-to-b from-[#173624] to-[#0B1912] border-2 border-[#D4A64A]/80 flex items-center justify-center text-[#56D382]">
+                  <ConsumableCardsIcon className="w-12 h-12" />
+                </div>
+              ) : (
+                <>
+                  <img
+                    src={CONSUMABLE_PACK_SPRITES.left}
+                    alt=""
+                    aria-hidden="true"
+                    draggable={false}
+                    onError={() => setSplitSpritesFailed(true)}
+                    style={{ height: '230px', width: 'auto' }}
+                    className="pack-split-left object-contain pixel-crisp pointer-events-none -mr-1.5"
+                  />
+                  <img
+                    src={CONSUMABLE_PACK_SPRITES.right}
+                    alt=""
+                    aria-hidden="true"
+                    draggable={false}
+                    onError={() => setSplitSpritesFailed(true)}
+                    style={{ height: '230px', width: 'auto' }}
+                    className="pack-split-right object-contain pixel-crisp pointer-events-none -ml-1.5"
+                  />
+                </>
+              )}
             </div>
           )}
 
           <p className="mt-6 text-xs font-mono text-[#9AB3A3] animate-pulse">
-            Haz clic o toca para salta
+            Haz clic o toca para saltar
           </p>
         </div>
       )}
@@ -559,7 +570,7 @@ export const ConsumablePackModal: React.FC<ConsumablePackModalProps> = ({
               Taquilla Llena ({locker.length}/{CONSUMABLE_LOCKER_LIMIT})
             </span>
             <h2 className="font-display text-2xl sm:text-3xl font-extrabold text-[#EDF5F0]">
-              Elige qué consumible actual quieres sustitui
+              Elige qué consumible actual quieres sustituir
             </h2>
             <p className="text-xs sm:text-sm text-[#9AB3A3]">
               La carta nueva ocupará el hueco de la carta que selecciones abajo.
@@ -603,7 +614,7 @@ export const ConsumablePackModal: React.FC<ConsumablePackModalProps> = ({
                     />
                     {isTarget && (
                       <span className="mt-1.5 px-2 py-0.5 rounded-full bg-[#7F1D1D]/70 border border-[#F87171]/70 text-[9px] font-mono font-bold text-[#FECACA] uppercase">
-                        Sustitui
+                        Sustituir
                       </span>
                     )}
                   </div>

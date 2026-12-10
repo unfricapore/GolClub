@@ -520,7 +520,7 @@ const RARITY_ORDER: readonly ConsumableRarity[] = ['bronze', 'silver', 'gold', '
 
 export function rollConsumableRarity(
   resultContext: ConsumableResultContext,
-  rng: () => numbe
+  rng: () => number
 ): ConsumableRarity {
   const odds = CONSUMABLE_RARITY_ODDS[resultContext];
   let roll = rng() * 100;
@@ -543,7 +543,7 @@ export function rollConsumableTargetStat(rng: () => number): StatKey {
 function rollDefInRarity(
   rarity: ConsumableRarity,
   excludedDefIds: ReadonlySet<ConsumableDefId>,
-  rng: () => numbe
+  rng: () => number
 ): ConsumableDefinition | null {
   const candidates = CONSUMABLES_BY_RARITY[rarity].filter((d) => !excludedDefIds.has(d.defId));
   if (candidates.length === 0) return null;
@@ -564,7 +564,7 @@ export function rollConsumablePackChoices(
   resultContext: ConsumableResultContext,
   packId: string,
   matchday: number,
-  rng: () => numbe
+  rng: () => number
 ): ConsumableItem[] {
   const chosenDefIds = new Set<ConsumableDefId>();
   const items: ConsumableItem[] = [];

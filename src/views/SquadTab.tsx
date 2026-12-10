@@ -8,15 +8,12 @@ import {
   RotateCcw,
   Save,
   Sparkles,
-  Trash2,
   Users,
   X,
 } from 'lucide-react';
 import type {
   Club,
-  ConsumableCategory,
   ConsumableItem,
-  ConsumableRarity,
   FormationId,
   LeagueState,
   Mentality,
@@ -47,10 +44,7 @@ import {
 } from '../engine/calculations';
 import { ENERGY_BALANCE, getEnergyFatiguePenaltyPct } from '../config/careerBalance';
 import {
-  CONSUMABLE_DEF_MAP,
   CONSUMABLE_LOCKER_LIMIT,
-  CONSUMABLE_RARITY_META,
-  getConsumableRarityRank,
   MAX_TEMP_CONSUMABLES_PER_MATCH,
 } from '../config/consumableBalance';
 import { getCountryInfo } from '../engine/nationalities';
@@ -62,12 +56,11 @@ import { PlayerProgressionBadge } from '../components/PlayerProgressionBadge';
 import { PlayerStatusBadges } from '../components/PlayerStatusBadges';
 import { StarterSubstituteModal } from '../components/StarterSubstituteModal';
 import {
-  ConsumableCard,
   ConsumableCardsIcon,
   ConsumableEffectMicroBadge,
-  getActiveEffectTooltip,
 } from '../components/consumables/ConsumableVisual';
 import { ApplyConsumableModal } from '../components/consumables/ApplyConsumableModal';
+import { ConsumablesLockerTab } from '../components/consumables/ConsumablesLockerTab';
 import { PlayerConsumableModal } from '../components/consumables/PlayerConsumableModal';
 import {
   getOvrBadgeClass,
@@ -228,13 +221,8 @@ export const SquadTab: React.FC<SquadTabProps> = ({
   onDiscardConsumable,
 }) => {
   const [subTab, setSubTab] = useState<'lineup' | 'consumables'>('lineup');
-  const [consumableRarityFilter, setConsumableRarityFilter] = useState<'all' | ConsumableRarity>('all');
-  const [consumableCatFilter, setConsumableCatFilter] = useState<
-    'all' | 'performance' | 'energy' | 'medical' | 'discipline' | 'position' | 'special'
-  >('all');
   const [applyingConsumable, setApplyingConsumable] = useState<ConsumableItem | null>(null);
   const [consumableTargetPlayerId, setConsumableTargetPlayerId] = useState<string | null>(null);
-  const [confirmDiscardId, setConfirmDiscardId] = useState<string | null>(null);
   const [selectedPlayerId, setSelectedPlayerId] = useState<string | null>(null);
   const [substituteModalSlotIdx, setSubstituteModalSlotIdx] = useState<number | null>(null);
   const [activeDrag, setActiveDrag] = useState<ActiveDrag | null>(null);
@@ -383,25 +371,6 @@ export const SquadTab: React.FC<SquadTabProps> = ({
     () => (consumableTargetPlayerId ? playerMap.get(consumableTargetPlayerId) ?? null : null),
     [consumableTargetPlayerId, playerMap]
   );
-
-  const filteredLockerConsumables = useMemo(() => {
-    return [...lockerConsumables]
-      .filter((item) =>
-        consumableRarityFilter === 'all' ? true : item.rarity === consumableRarityFilter
-      )
-      .filter((item) => {
-        if (consumableCatFilter === 'all') return true;
-        if (consumableCatFilter === 'energy') {
-          return item.category === 'energy_single' || item.category === 'energy_squad';
-        }
-        return item.category === (consumableCatFilter as ConsumableCategory);
-      })
-      .sort(
-        (a, b) =>
-          getConsumableRarityRank(b.rarity) - getConsumableRarityRank(a.rarity) ||
-          a.defId.localeCompare(b.defId)
-      );
-  }, [consumableCatFilter, consumableRarityFilter, lockerConsumables]);
 
   const teamOvr = useMemo(
     () => getEffectiveTeamOvr(starters, draftTactics.formation, activeConsumableEffects),
@@ -891,7 +860,7 @@ export const SquadTab: React.FC<SquadTabProps> = ({
             <ConsumableCardsIcon className="w-4 h-4" />
             <span>Consumibles</span>
             {(lockerConsumables.length > 0 || activeConsumableEffects.length > 0) && (
-              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[#DCFCE7] dark:bg-[#17281F] border border-[#15803D]/35 dark:border-[#56D382]/40 font-mono text-[10px] font-bold text-[#15803D] dark:text-[#56D382] tabular-nums">
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[var(--bg-highlight)] border border-[var(--accent-bright)]/40 font-mono text-[10px] font-bold text-[var(--accent-bright)] tabular-nums">
                 {lockerConsumables.length}/{CONSUMABLE_LOCKER_LIMIT}
                 {activeConsumableEffects.length > 0 && ` · ${activeConsumableEffects.length}⚡`}
               </span>
@@ -900,8 +869,8 @@ export const SquadTab: React.FC<SquadTabProps> = ({
         </div>
 
         {activeConsumableEffects.length > 0 && subTab === 'lineup' && (
-          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#FFFFFF] dark:bg-[#111E17] border border-[#CBD6CD] dark:border-[#254634] text-xs">
-            <span className="font-mono font-bold text-[#15803D] dark:text-[#56D382] tabular-nums">
+          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-strong)] text-xs">
+            <span className="font-mono font-bold text-[var(--accent-bright)] tabular-nums">
               Activos {activeConsumableEffects.length}/{MAX_TEMP_CONSUMABLES_PER_MATCH}
             </span>
             <div className="flex items-center gap-1">
@@ -917,273 +886,14 @@ export const SquadTab: React.FC<SquadTabProps> = ({
           SUBTAB 2: PLANTILLA -> CONSUMIBLES (TAQUILLA 10/10 & ACTIVOS 3/3)
           ===================================================================== */}
       {subTab === 'consumables' && (
-        <div className="space-y-5">
-          {/* Compact Locker & Active Match Boosts Header */}
-          <section className="rounded-xl bg-[#FFFFFF] dark:bg-[#111E17] border border-[#CBD6CD] dark:border-[#1F382B] p-4 sm:p-5 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-4">
-              <div>
-                <h2 className="font-display text-2xl font-bold text-[#14201A] dark:text-[#EDF5F0] leading-none">
-                  Taquilla de Consumibles
-                </h2>
-                <p className="text-xs text-[#54665D] dark:text-[#9AB3A3] mt-1">
-                  Los sobres post-partido llegan a tu Correo del Club al liquidar cada jornada (elección 1 de 3).
-                </p>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2.5">
-                <div className="px-3 py-2 rounded-lg bg-[#F7F9F6] dark:bg-[#17281F] border border-[#CBD6CD] dark:border-[#254634] text-xs font-mono tabular-nums">
-                  <span className="font-sans text-[#54665D] dark:text-[#9AB3A3] mr-1.5">Taquilla</span>
-                  <strong
-                    data-testid="consumables-locker-count"
-                    className={
-                      lockerConsumables.length >= CONSUMABLE_LOCKER_LIMIT
-                        ? 'text-[#B45309] dark:text-[#FDE047]'
-                        : 'text-[#15803D] dark:text-[#56D382]'
-                    }
-                  >
-                    {lockerConsumables.length} / {CONSUMABLE_LOCKER_LIMIT}
-                  </strong>
-                </div>
-                <div className="px-3 py-2 rounded-lg bg-[#F7F9F6] dark:bg-[#17281F] border border-[#CBD6CD] dark:border-[#254634] text-xs font-mono tabular-nums">
-                  <span className="font-sans text-[#54665D] dark:text-[#9AB3A3] mr-1.5">
-                    Potenciadores próximo partido
-                  </span>
-                  <strong
-                    data-testid="consumables-active-count"
-                    className={
-                      activeConsumableEffects.length >= MAX_TEMP_CONSUMABLES_PER_MATCH
-                        ? 'text-[#B45309] dark:text-[#FDE047]'
-                        : 'text-[#15803D] dark:text-[#56D382]'
-                    }
-                  >
-                    {activeConsumableEffects.length} / {MAX_TEMP_CONSUMABLES_PER_MATCH}
-                  </strong>
-                </div>
-              </div>
-            </div>
-
-            {/* Active Temporary Match Effects Strip */}
-            {activeConsumableEffects.length > 0 && (
-              <div className="pt-3 border-t border-[#E6EBE5] dark:border-[#1F382B] space-y-2">
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-[#54665D] dark:text-[#9AB3A3]">
-                  Efectos activos esta jornada
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  {activeConsumableEffects.map((eff) => {
-                    const def = CONSUMABLE_DEF_MAP[eff.defId];
-                    const targetPlayer =
-                      eff.kind !== 'master_plan' ? playerMap.get(eff.playerId) : null;
-                    return (
-                      <div
-                        key={eff.id}
-                        title={getActiveEffectTooltip(eff)}
-                        className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-[#F7F9F6] dark:bg-[#17281F] border border-[#CBD6CD] dark:border-[#254634] text-xs"
-                      >
-                        <ConsumableEffectMicroBadge effect={eff} size={22} />
-                        <div className="min-w-0 leading-tight">
-                          <div className="font-semibold text-[#14201A] dark:text-[#EDF5F0] truncate">
-                            {def.name}
-                            {targetPlayer ? ` · ${targetPlayer.name}` : ' · Equipo'}
-                          </div>
-                          <div className="text-[10px] font-mono text-[#54665D] dark:text-[#9AB3A3]">
-                            {eff.remainingMatches === 1
-                              ? '1 partido rest.'
-                              : `${eff.remainingMatches} partidos rest.`}
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            {/* Quick Optional Filters by Category & Rarity */}
-            {lockerConsumables.length > 0 && (
-              <div className="pt-3 border-t border-[#E6EBE5] dark:border-[#1F382B] flex flex-wrap items-center justify-between gap-2.5">
-                <div className="flex flex-wrap items-center gap-1">
-                  {(
-                    [
-                      ['all', 'Todas'],
-                      ['performance', 'Rendimiento'],
-                      ['energy', 'Energía'],
-                      ['medical', 'Enfermería'],
-                      ['discipline', 'Disciplina'],
-                      ['position', 'Posición'],
-                      ['special', 'Especial'],
-                    ] as const
-                  ).map(([catKey, label]) => (
-                    <button
-                      key={catKey}
-                      type="button"
-                      onClick={() => setConsumableCatFilter(catKey)}
-                      className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${consumableCatFilter === catKey
-                        ? 'bg-[#15803D] dark:bg-[#3E8E52] text-white'
-                        : 'bg-[#F7F9F6] dark:bg-[#17281F] border border-[#CBD6CD] dark:border-[#1F382B] text-[#54665D] dark:text-[#9AB3A3] hover:text-[#14201A] dark:hover:text-[#EDF5F0]'
-                        }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="flex flex-wrap items-center gap-1">
-                  {(
-                    [
-                      ['all', 'Cualquier rareza'],
-                      ['diamond', 'Diamante'],
-                      ['gold', 'Oro'],
-                      ['silver', 'Plata'],
-                      ['bronze', 'Bronce'],
-                    ] as const
-                  ).map(([rarKey, label]) => (
-                    <button
-                      key={rarKey}
-                      type="button"
-                      onClick={() => setConsumableRarityFilter(rarKey)}
-                      className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${consumableRarityFilter === rarKey
-                        ? 'bg-[#EEF7F0] dark:bg-[#1A3526] border border-[#15803D] dark:border-[#56D382] text-[#15803D] dark:text-[#56D382]'
-                        : 'bg-[#F7F9F6] dark:bg-[#17281F] border border-[#CBD6CD] dark:border-[#1F382B] text-[#54665D] dark:text-[#9AB3A3] hover:text-[#14201A] dark:hover:text-[#EDF5F0]'
-                        }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-          </section>
-
-          {/* Locker Cards Grid or Empty State */}
-          {lockerConsumables.length === 0 ? (
-            <section className="rounded-xl bg-[#FFFFFF] dark:bg-[#111E17] border border-[#CBD6CD] dark:border-[#1F382B] py-12 px-5 text-center space-y-2.5">
-              <div className="w-12 h-12 mx-auto rounded-xl bg-[#F7F9F6] dark:bg-[#17281F] border border-[#CBD6CD] dark:border-[#254634] flex items-center justify-center text-[#15803D] dark:text-[#56D382]">
-                <ConsumableCardsIcon className="w-6 h-6" />
-              </div>
-              <h3 className="font-display text-2xl font-bold text-[#14201A] dark:text-[#EDF5F0]">
-                Tu Taquilla está vacía (0/{CONSUMABLE_LOCKER_LIMIT})
-              </h3>
-              <p className="text-xs sm:text-sm text-[#54665D] dark:text-[#9AB3A3] max-w-md mx-auto leading-relaxed">
-                Cada vez que se liquide una jornada recibirás un Sobre de Consumibles en el Correo del Club para elegir 1 de 3 cartas tácticas.
-              </p>
-            </section>
-          ) : filteredLockerConsumables.length === 0 ? (
-            <section className="rounded-xl bg-[#FFFFFF] dark:bg-[#111E17] border border-[#CBD6CD] dark:border-[#1F382B] py-10 px-5 text-center space-y-2">
-              <p className="text-sm font-semibold text-[#14201A] dark:text-[#EDF5F0]">
-                Ningún consumible coincide con el filtro actual.
-              </p>
-              <button
-                type="button"
-                onClick={() => {
-                  setConsumableCatFilter('all');
-                  setConsumableRarityFilter('all');
-                }}
-                className="px-3.5 py-1.5 rounded-lg bg-[#15803D] dark:bg-[#3E8E52] text-white text-xs font-semibold cursor-pointer"
-              >
-                Limpiar filtros
-              </button>
-            </section>
-          ) : (
-            <section className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 sm:gap-4">
-              {filteredLockerConsumables.map((item) => {
-                const isConfirmingDiscard = confirmDiscardId === item.id;
-                const rarityMeta = CONSUMABLE_RARITY_META[item.rarity];
-                return (
-                  <div
-                    key={item.id}
-                    data-testid={`locker-consumable-${item.id}`}
-                    className="rounded-xl bg-[#FFFFFF] dark:bg-[#111E17] border border-[#CBD6CD] dark:border-[#1F382B] p-2.5 flex flex-col justify-between gap-2.5 shadow-sm"
-                  >
-                    <div className="w-full">
-                      <ConsumableCard
-                        consumable={item}
-                        showFoil={item.rarity === 'gold' || item.rarity === 'diamond'}
-                        onClick={() => setApplyingConsumable(item)}
-                      />
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between text-[10px] font-mono px-0.5">
-                        <span style={{ color: rarityMeta.accent }} className="font-bold uppercase">
-                          {rarityMeta.label}
-                        </span>
-                        {item.createdMatchday && (
-                          <span className="text-[#54665D] dark:text-[#9AB3A3]">
-                            J{item.createdMatchday}
-                          </span>
-                        )}
-                      </div>
-
-                      {isConfirmingDiscard ? (
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            disabled={Boolean(busyAction)}
-                            onClick={() => {
-                              setConfirmDiscardId(null);
-                              void onDiscardConsumable?.(item.id);
-                            }}
-                            className="flex-1 py-1.5 px-2 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] text-white text-[11px] font-bold cursor-pointer transition-colors"
-                          >
-                            Confirmar
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDiscardId(null)}
-                            className="py-1.5 px-2 rounded-lg bg-[#F7F9F6] dark:bg-[#17281F] border border-[#CBD6CD] dark:border-[#254634] text-[11px] font-semibold text-[#54665D] dark:text-[#9AB3A3] cursor-pointer"
-                          >
-                            No
-                          </button>
-                        </div>
-                      ) : (
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            disabled={Boolean(busyAction)}
-                            onClick={() => setApplyingConsumable(item)}
-                            data-testid={`use-consumable-${item.id}`}
-                            className="flex-1 py-1.5 px-2.5 rounded-lg bg-[#15803D] hover:bg-[#166534] dark:bg-[#3E8E52] dark:hover:bg-[#4DA864] text-white text-xs font-bold cursor-pointer transition-colors"
-                          >
-                            Usar
-                          </button>
-                          <button
-                            type="button"
-                            disabled={Boolean(busyAction)}
-                            onClick={() => setConfirmDiscardId(item.id)}
-                            title="Descartar consumible"
-                            aria-label="Descartar consumible"
-                            data-testid={`discard-consumable-${item.id}`}
-                            className="p-1.5 rounded-lg bg-[#F7F9F6] dark:bg-[#17281F] hover:bg-[#FEE2E2] dark:hover:bg-[#7F1D1D]/45 border border-[#CBD6CD] dark:border-[#254634] text-[#54665D] dark:text-[#9AB3A3] hover:text-[#B91C1C] dark:hover:text-[#FCA5A5] cursor-pointer transition-colors"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-
-              {/* Empty Locker Slots visual cues (up to 10 when no filter active) */}
-              {consumableCatFilter === 'all' &&
-                consumableRarityFilter === 'all' &&
-                Array.from({
-                  length: Math.max(0, CONSUMABLE_LOCKER_LIMIT - lockerConsumables.length),
-                }).map((_, idx) => (
-                  <div
-                    key={`empty-slot-${idx}`}
-                    aria-hidden="true"
-                    className="rounded-xl bg-[#F7F9F6] dark:bg-[#17281F]/65 border border-dashed border-[#CBD6CD] dark:border-[#254634] min-h-[210px] flex flex-col items-center justify-center gap-1 text-[#64756C] dark:text-[#6B8574]"
-                  >
-                    <ConsumableCardsIcon className="w-5 h-5 opacity-40" />
-                    <span className="font-mono text-[10px] uppercase tracking-wider opacity-65">
-                      Hueco libre
-                    </span>
-                  </div>
-                ))}
-            </section>
-          )}
-        </div>
+        <ConsumablesLockerTab
+          lockerConsumables={lockerConsumables}
+          activeConsumableEffects={activeConsumableEffects}
+          playerMap={playerMap}
+          busyAction={busyAction}
+          onSelectToApply={setApplyingConsumable}
+          onDiscardConsumable={onDiscardConsumable}
+        />
       )}
 
       {/* =====================================================================

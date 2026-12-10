@@ -3438,7 +3438,7 @@ export function previewConsumableApplication(
       return {
         valid: true,
         beforeAfterLines: [
-          `Lesión: ${curRounds} ${curRounds === 1 ? 'jor.' : 'jor.'} → ${
+          `Lesión: ${curRounds} jor. → ${
             nextRounds === 0 ? 'Sano (disponible)' : `${nextRounds} jor.`
           }`,
         ],

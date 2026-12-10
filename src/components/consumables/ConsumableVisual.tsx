@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import type { ActiveConsumableEffect, ConsumableItem } from '../../types/game';
 import {
   CONSUMABLE_DEF_MAP,
@@ -63,25 +63,42 @@ export const ClosedConsumablePackVisual: React.FC<ClosedConsumablePackVisualProp
   sheen = true,
   className = '',
 }) => {
+  const [imgFailed, setImgFailed] = useState(false);
   const width = Math.round((height * 230) / 340);
   const fontSize = Math.max(6, Math.round(height * 0.0882 * 0.56));
+  const fallbackIconSize = Math.max(14, Math.round(width * 0.42));
 
   return (
     <div
       style={{ width: `${width}px`, height: `${height}px` }}
-      className={`relative inline-flex items-center justify-center select-none shrink-0 ${
+      className={`relative inline-flex items-center justify-center select-none shrink-0 overflow-hidden rounded-lg ${
         floating ? 'pack-float' : ''
       } ${className}`}
     >
-      <img
-        src={CONSUMABLE_PACK_SPRITES.closed}
-        alt="Sobre de Consumibles"
-        width={width}
-        height={height}
-        draggable={false}
-        decoding="async"
-        className="w-full h-full object-fill pointer-events-none pixel-crisp drop-shadow-[0_8px_18px_rgba(0,0,0,0.45)]"
-      />
+      {imgFailed ? (
+        <div
+          aria-label="Sobre de Consumibles"
+          className="w-full h-full rounded-lg bg-gradient-to-b from-[#173624] via-[#11261B] to-[#0B1912] border-2 border-[#D4A64A]/85 shadow-[0_6px_14px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(254,240,138,0.28)] flex flex-col items-center justify-start pt-[20%]"
+        >
+          <span
+            style={{ width: `${fallbackIconSize}px`, height: `${fallbackIconSize}px` }}
+            className="inline-flex items-center justify-center rounded-md bg-[#0B140F]/70 border border-[#56D382]/50 text-[#56D382]"
+          >
+            <ConsumableCardsIcon className="w-[70%] h-[70%]" />
+          </span>
+        </div>
+      ) : (
+        <img
+          src={CONSUMABLE_PACK_SPRITES.closed}
+          alt="Sobre de Consumibles"
+          width={width}
+          height={height}
+          draggable={false}
+          decoding="async"
+          onError={() => setImgFailed(true)}
+          className="w-full h-full object-fill pointer-events-none pixel-crisp drop-shadow-[0_8px_18px_rgba(0,0,0,0.45)]"
+        />
+      )}
 
       {/* Centered "CONSUMIBLES" inside measured gold ribbon box */}
       <div
@@ -90,8 +107,14 @@ export const ClosedConsumablePackVisual: React.FC<ClosedConsumablePackVisualProp
           left: '17.39%',
           width: '64.78%',
           height: '8.82%',
+          ...(imgFailed
+            ? {
+                background: 'linear-gradient(180deg, #F6D365 0%, #D4A64A 100%)',
+                borderRadius: '2px',
+              }
+            : {}),
         }}
-        className="absolute flex items-center justify-center text-center pointer-events-none px-0.5"
+        className="absolute flex items-center justify-center text-center pointer-events-none px-0.5 overflow-hidden"
       >
         <span
           style={{
@@ -106,7 +129,7 @@ export const ClosedConsumablePackVisual: React.FC<ClosedConsumablePackVisualProp
       </div>
 
       {/* Masked diagonal foil sheen */}
-      {sheen && (
+      {sheen && !imgFailed && (
         <div
           aria-hidden="true"
           style={{
@@ -171,6 +194,8 @@ export const ConsumableCard: React.FC<ConsumableCardProps> = ({
   onClick,
   className = '',
 }) => {
+  const [frameFailed, setFrameFailed] = useState(false);
+  const [iconFailed, setIconFailed] = useState(false);
   const labels = getConsumableDisplayLabels(consumable);
   const rarityMeta = CONSUMABLE_RARITY_META[labels.rarity];
   const nameLen = labels.name.length;
@@ -263,13 +288,25 @@ export const ConsumableCard: React.FC<ConsumableCardProps> = ({
       )}
 
       {/* LAYER 2: Tactical Frame Sprite (100% container, crisp pixel-art) */}
-      <img
-        src={rarityMeta.frameSrc}
-        alt={`Marco ${rarityMeta.label}`}
-        draggable={false}
-        decoding="async"
-        className="relative z-10 w-full h-full object-fill pointer-events-none pixel-crisp drop-shadow-[0_8px_16px_rgba(0,0,0,0.48)]"
-      />
+      {frameFailed ? (
+        <div
+          aria-label={`Marco ${rarityMeta.label}`}
+          style={{
+            borderColor: rarityMeta.accent,
+            background: 'linear-gradient(180deg, #172B20 0%, #0E1B14 64%, #0B140F 100%)',
+          }}
+          className="relative z-10 w-full h-full rounded-[10px] border-2 shadow-[0_8px_16px_rgba(0,0,0,0.48)] pointer-events-none"
+        />
+      ) : (
+        <img
+          src={rarityMeta.frameSrc}
+          alt={`Marco ${rarityMeta.label}`}
+          draggable={false}
+          decoding="async"
+          onError={() => setFrameFailed(true)}
+          className="relative z-10 w-full h-full object-fill pointer-events-none pixel-crisp drop-shadow-[0_8px_16px_rgba(0,0,0,0.48)]"
+        />
+      )}
 
       {/* LAYER 3: Icon Sprite centered mathematically inside the octagonal medallion (~42% width) */}
       <div
@@ -279,18 +316,28 @@ export const ConsumableCard: React.FC<ConsumableCardProps> = ({
           width: '48.0%',
           height: '33.33%',
         }}
-        className="absolute z-20 flex items-center justify-center pointer-events-none"
+        className="absolute z-20 flex items-center justify-center pointer-events-none overflow-hidden"
       >
-        <img
-          src={labels.iconSrc}
-          alt={labels.name}
-          draggable={false}
-          decoding="async"
-          style={{
-            filter: 'drop-shadow(0 3px 4px rgba(11, 20, 15, 0.55))',
-          }}
-          className="w-[84%] h-[84%] object-contain pixel-crisp"
-        />
+        {iconFailed ? (
+          <span
+            style={{ color: rarityMeta.accent, borderColor: `${rarityMeta.accent}70` }}
+            className="w-[74%] h-[74%] rounded-xl bg-[#0B140F]/75 border flex items-center justify-center"
+          >
+            <ConsumableCardsIcon className="w-[62%] h-[62%]" />
+          </span>
+        ) : (
+          <img
+            src={labels.iconSrc}
+            alt={labels.name}
+            draggable={false}
+            decoding="async"
+            onError={() => setIconFailed(true)}
+            style={{
+              filter: 'drop-shadow(0 3px 4px rgba(11, 20, 15, 0.55))',
+            }}
+            className="w-[84%] h-[84%] object-contain pixel-crisp"
+          />
+        )}
       </div>
 
       {/* LAYER 4A: Top-Left Compact Dark Badge (#111E17 + tier border) */}
@@ -382,7 +429,7 @@ export const ConsumableCard: React.FC<ConsumableCardProps> = ({
       </div>
 
       {/* LAYER 5: Masked Diagonal Metallic Foil Sheen (zero horizontal cuts) */}
-      {showFoil && (
+      {showFoil && !frameFailed && (
         <div
           aria-hidden="true"
           style={{
@@ -437,6 +484,7 @@ export const ConsumableEffectMicroBadge: React.FC<ConsumableEffectMicroBadgeProp
   size = 20,
   className = '',
 }) => {
+  const [iconFailed, setIconFailed] = useState(false);
   const def = CONSUMABLE_DEF_MAP[effect.defId];
   if (!def) return null;
   const rarityMeta = CONSUMABLE_RARITY_META[def.rarity];
@@ -452,18 +500,24 @@ export const ConsumableEffectMicroBadge: React.FC<ConsumableEffectMicroBadgeProp
         height: `${size}px`,
         backgroundColor: '#111E17',
         borderColor: rarityMeta.accent,
+        color: rarityMeta.accent,
       }}
-      className={`inline-flex items-center justify-center rounded-[5px] border shadow-sm shrink-0 cursor-help ${className}`}
+      className={`inline-flex items-center justify-center rounded-[5px] border shadow-sm shrink-0 cursor-help overflow-hidden ${className}`}
     >
-      <img
-        src={def.iconSrc}
-        alt={def.name}
-        width={iconSize}
-        height={iconSize}
-        draggable={false}
-        className="object-contain pixel-crisp pointer-events-none"
-        style={{ width: `${iconSize}px`, height: `${iconSize}px` }}
-      />
+      {iconFailed ? (
+        <ConsumableCardsIcon className="w-[70%] h-[70%]" />
+      ) : (
+        <img
+          src={def.iconSrc}
+          alt={def.name}
+          width={iconSize}
+          height={iconSize}
+          draggable={false}
+          onError={() => setIconFailed(true)}
+          className="object-contain pixel-crisp pointer-events-none"
+          style={{ width: `${iconSize}px`, height: `${iconSize}px` }}
+        />
+      )}
     </span>
   );
 };
