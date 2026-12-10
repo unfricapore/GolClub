@@ -1173,8 +1173,8 @@ export function recordPlayerProgression(
  * Replaces daily minigame training so players evolve organically from on-pitch form:
  * - >= 8.5 (or MVP >= 8.0): +2 primary stat
  * - >= 7.5 (or MVP >= 7.2): +1 primary stat
- * - 5.1..7.4: neutral (0)
- * - <= 5.0: -1 primary stat
+ * - 5.0..7.4: neutral (0)
+ * - <= 4.9: -1 primary stat (< 5.0 failing grade)
  * - <= 3.5: -2 primary stat (very rare disaster)
  */
 export function getMatchPerformanceStatChange(

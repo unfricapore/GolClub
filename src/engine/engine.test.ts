@@ -1143,8 +1143,8 @@ test('Arcade Mode: 3-friend Ready-Check rotates market + starts 1-min matches, t
   assert.deepEqual(getMatchPerformanceStatChange(8.7, 'DC', false), { statKey: 'atk', delta: 2 });
   assert.deepEqual(getMatchPerformanceStatChange(7.6, 'DFC', false), { statKey: 'def', delta: 1 });
   assert.equal(getMatchPerformanceStatChange(6.5, 'MC', false), null);
-  assert.equal(getMatchPerformanceStatChange(5.2, 'DFC', false), null);
-  assert.deepEqual(getMatchPerformanceStatChange(5.0, 'POR', false), { statKey: 'gk', delta: -1 });
+  assert.equal(getMatchPerformanceStatChange(5.0, 'DFC', false), null);
+  assert.deepEqual(getMatchPerformanceStatChange(4.9, 'POR', false), { statKey: 'gk', delta: -1 });
   assert.deepEqual(getMatchPerformanceStatChange(3.8, 'DFC', false), { statKey: 'def', delta: -1 });
   assert.deepEqual(getMatchPerformanceStatChange(3.5, 'DC', false), { statKey: 'atk', delta: -2 });
 
