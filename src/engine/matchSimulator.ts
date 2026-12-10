@@ -709,7 +709,9 @@ export function computeMatchAnalytics(
     club: Club,
     side: 'home' | 'away',
     goalsFor: number,
-    goalsAgainst: number
+    goalsAgainst: number,
+    teamStats: MatchTeamStats,
+    opponentStats: MatchTeamStats
   ): MatchPlayerRating[] => {
     const won = goalsFor > goalsAgainst;
     const lost = goalsFor < goalsAgainst;
@@ -763,28 +765,90 @@ export function computeMatchAnalytics(
           }
         }
 
-        const jitter = (ratingRng() - 0.42) * 0.7;
-        const ovrInfluence = ((effectiveOvr - 55) / 100) * 0.5;
-        let score = 6.0 + jitter + ovrInfluence;
-
-        if (won) score += 0.55;
-        else if (lost) score -= 0.35;
-        else score += 0.1;
-
-        const openPlayGoals = goals - penaltyGoals;
-        score += openPlayGoals * 1.15 + penaltyGoals * 0.85;
-        score += assists * 0.7;
-        score += Math.min(2.4, saves * 0.38);
-
         const slotLine = getPositionLine(info.slotPosition);
-        if (slotLine === 'POR' || slotLine === 'DEF') {
-          if (cleanSheet) score += 0.65;
-          else score -= Math.min(1.6, goalsAgainst * 0.32);
+        const goalDiff = goalsFor - goalsAgainst;
+
+        // Defenders have slightly wider individual form variance (representing duels,
+        // tackles & clearances) so the back line differentiates instead of moving as a block.
+        const jitterWidth = slotLine === 'DEF' ? 1.0 : 0.85;
+        const jitter = (ratingRng() - 0.45) * jitterWidth;
+        const ovrInfluence = ((effectiveOvr - 55) / 100) * 0.45;
+        let score = 6.08 + jitter + ovrInfluence;
+
+        // Scale team-level result & goals-conceded impact for short substitute cameos
+        const participationFactor = Math.max(0.35, Math.min(1, info.minutesPlayed / 60));
+
+        if (won) score += 0.48 * participationFactor;
+        else if (lost) score -= 0.3 * participationFactor;
+        else score += 0.08 * participationFactor;
+
+        // Additional team-wide dip only on heavy defeats (lost by 3+ goals)
+        if (goalDiff <= -3) {
+          score -= Math.min(0.3, (Math.abs(goalDiff) - 2) * 0.14) * participationFactor;
         }
 
-        score -= yellowCards * 0.35;
-        if (redCard) score -= 1.45;
-        if (penaltyMissed) score -= 0.85;
+        const openPlayGoals = goals - penaltyGoals;
+        score += openPlayGoals * 1.08 + penaltyGoals * 0.8;
+        score += assists * 0.68;
+
+        // Position-specific match impact (saves, defensive lockdown/duels, midfield control, attacking conversion)
+        const impactRoll = ratingRng();
+        if (slotLine === 'POR') {
+          score += Math.min(1.65, saves * 0.23);
+          // Heroic goalkeeping shift (4+ saves while conceding <= 1) unlocks 8.0+ / +2 ceiling
+          if (saves >= 4 && goalsAgainst <= 1) {
+            score += Math.min(0.5, (saves - 3) * 0.2) * participationFactor;
+          }
+          if (cleanSheet) score += 0.32 * participationFactor;
+          else score -= Math.min(1.1, goalsAgainst * 0.23) * participationFactor;
+        } else if (slotLine === 'DEF') {
+          if (cleanSheet) score += 0.56 * participationFactor;
+          else if (goalsAgainst === 1) score += 0.06 * participationFactor;
+          else score -= Math.min(0.68, (goalsAgainst - 1) * 0.16) * participationFactor;
+
+          // Defensive lockdown bonus when restricting opponent shots on target
+          if (opponentStats.shotsOnTarget <= 1) score += 0.18 * participationFactor;
+          else if (opponentStats.shotsOnTarget === 2) score += 0.07 * participationFactor;
+
+          // Standout defensive masterclass (interceptions, last-ditch tackles, aerial duels)
+          // gives defenders an authentic 8.2–8.9 ceiling comparable to goals/assists
+          if (goalsAgainst <= 1 && impactRoll < 0.12) {
+            score += (0.6 + (impactRoll / 0.12) * 0.55) * participationFactor;
+          } else if (goalsAgainst === 2 && won && impactRoll < 0.08) {
+            score += 0.42 * participationFactor;
+          }
+        } else if (slotLine === 'MED') {
+          // Midfield possession control bonus / dip
+          if (teamStats.possessionPct >= 56) score += 0.2 * participationFactor;
+          else if (teamStats.possessionPct <= 43 && lost) score -= 0.14 * participationFactor;
+
+          // Defensive midfielders (MCD) also get credit for shielding the back line
+          if (info.slotPosition === 'MCD') {
+            if (cleanSheet) score += 0.14 * participationFactor;
+            else if (goalsAgainst === 1) score += 0.04 * participationFactor;
+          }
+
+          // Midfield engine masterclass (key passes, ball recoveries, tempo control) even without G/A
+          if (!lost && goals === 0 && assists === 0 && impactRoll < 0.12) {
+            score += (0.45 + (impactRoll / 0.12) * 0.3) * participationFactor;
+          }
+          if (lost && goalsFor === 0 && goals === 0 && assists === 0) {
+            score -= 0.16 * participationFactor;
+          }
+        } else if (slotLine === 'DEL') {
+          // Forwards share accountability when blanking in a defeat
+          if (lost && goals === 0 && assists === 0) {
+            score -= (goalsFor === 0 ? 0.36 : 0.18) * participationFactor;
+          }
+        }
+
+        // Avoid double-counting yellow cards on top of a second-yellow red card
+        if (redCard) {
+          score -= 1.55;
+        } else {
+          score -= yellowCards * 0.26;
+        }
+        if (penaltyMissed) score -= 0.9;
         if (injured) score -= 0.15;
 
         const clamped = Math.max(3.0, Math.min(10.0, score));
@@ -818,8 +882,8 @@ export function computeMatchAnalytics(
       .filter((r): r is MatchPlayerRating => r !== null);
   };
 
-  const homeRatings = buildRatingsForSide(homeClub, 'home', match.homeScore, match.awayScore);
-  const awayRatings = buildRatingsForSide(awayClub, 'away', match.awayScore, match.homeScore);
+  const homeRatings = buildRatingsForSide(homeClub, 'home', match.homeScore, match.awayScore, homeStats, awayStats);
+  const awayRatings = buildRatingsForSide(awayClub, 'away', match.awayScore, match.homeScore, awayStats, homeStats);
   const allRatings = [...homeRatings, ...awayRatings];
 
   const winnerClubId =

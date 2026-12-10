@@ -40,6 +40,7 @@ import {
   getEnergyFatiguePenaltyPct,
   getEnergyPerformanceMultiplier,
   getSeasonNaturalDecline,
+  MATCH_PERFORMANCE_THRESHOLDS,
   SEASON_AGE_PROGRESSION,
 } from '../config/careerBalance';
 import {
@@ -1172,9 +1173,9 @@ export function recordPlayerProgression(
  * Replaces daily minigame training so players evolve organically from on-pitch form:
  * - >= 8.5 (or MVP >= 8.0): +2 primary stat
  * - >= 7.5 (or MVP >= 7.2): +1 primary stat
- * - 5.5..7.4: neutral (0)
- * - <= 5.4: -1 primary stat
- * - <= 4.3: -2 primary stat
+ * - 5.1..7.4: neutral (0)
+ * - <= 5.0: -1 primary stat
+ * - <= 3.5: -2 primary stat (very rare disaster)
  */
 export function getMatchPerformanceStatChange(
   rating: number,
@@ -1182,16 +1183,22 @@ export function getMatchPerformanceStatChange(
   isMvp = false
 ): { statKey: keyof PlayerStats; delta: number } | null {
   const statKey = getPrimaryStatKeyForPosition(position);
-  if (rating >= 8.5 || (isMvp && rating >= 8.0)) {
+  if (
+    rating >= MATCH_PERFORMANCE_THRESHOLDS.plusTwo ||
+    (isMvp && rating >= MATCH_PERFORMANCE_THRESHOLDS.plusTwoMvp)
+  ) {
     return { statKey, delta: 2 };
   }
-  if (rating >= 7.5 || (isMvp && rating >= 7.2)) {
+  if (
+    rating >= MATCH_PERFORMANCE_THRESHOLDS.plusOne ||
+    (isMvp && rating >= MATCH_PERFORMANCE_THRESHOLDS.plusOneMvp)
+  ) {
     return { statKey, delta: 1 };
   }
-  if (rating <= 4.3) {
+  if (rating <= MATCH_PERFORMANCE_THRESHOLDS.minusTwo) {
     return { statKey, delta: -2 };
   }
-  if (rating <= 5.4) {
+  if (rating <= MATCH_PERFORMANCE_THRESHOLDS.minusOne) {
     return { statKey, delta: -1 };
   }
   return null;

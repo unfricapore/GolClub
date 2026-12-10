@@ -11,6 +11,7 @@ import {
   sortStandings,
 } from '../engine/calculations';
 import { ClubCrest } from '../components/ClubCrest';
+import { MATCH_PERFORMANCE_THRESHOLDS } from '../config/careerBalance';
 import type { ArcadeReadyControlProps } from './MatchPreviewView';
 
 interface DashboardTabProps {
@@ -470,7 +471,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
               <div className="mt-4 p-3 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-inner)] flex items-start gap-2 text-xs text-[var(--text-secondary)]">
                 <TrendingUp className="w-4 h-4 text-[var(--accent-bright)] shrink-0 mt-0.5" />
                 <span>
-                  <strong className="text-[var(--text-primary)]">Progresión por partido:</strong> los minijuegos están desactivados; tus titulares suben (+1/+2) si brillan (≥7.5) o bajan (-1/-2) si rinden mal (≤5.4).
+                  <strong className="text-[var(--text-primary)]">Progresión por partido:</strong> los minijuegos están desactivados; tus titulares suben (+1/+2) si brillan (≥{MATCH_PERFORMANCE_THRESHOLDS.plusOne.toFixed(1)}) o bajan (-1/-2) si rinden mal (≤{MATCH_PERFORMANCE_THRESHOLDS.minusOne.toFixed(1)}).
                 </span>
               </div>
             </div>

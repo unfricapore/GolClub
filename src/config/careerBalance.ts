@@ -282,3 +282,24 @@ export function computeMatchStaminaDelta(minutesPlayed: number): number {
   const scaled = ENERGY_BALANCE.FULL_MATCH_ENERGY_DRAIN * (minutesPlayed / 90);
   return -Math.max(0.5, Math.round(scaled * 2) / 2);
 }
+
+/**
+ * ============================================================================
+ * ARCADE MATCH PERFORMANCE PROGRESSION THRESHOLDS
+ * ============================================================================
+ * Balanced thresholds so positive progression is rewarding across all lines
+ * while severe regressions (-2) remain ultra-rare (e.g. red card in a heavy defeat):
+ * - >= 8.5 (or MVP >= 8.0): +2 primary stat
+ * - >= 7.5 (or MVP >= 7.2): +1 primary stat
+ * - 5.1..7.4:               neutral (0)
+ * - <= 5.0:                 -1 primary stat
+ * - <= 3.5:                 -2 primary stat (very rare disaster)
+ */
+export const MATCH_PERFORMANCE_THRESHOLDS = {
+  plusTwo: 8.5,
+  plusTwoMvp: 8.0,
+  plusOne: 7.5,
+  plusOneMvp: 7.2,
+  minusOne: 5.0,
+  minusTwo: 3.5,
+} as const;
