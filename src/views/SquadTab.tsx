@@ -43,6 +43,7 @@ import {
   POSITION_TACTICAL_ORDER,
 } from '../engine/calculations';
 import { ENERGY_BALANCE, getEnergyFatiguePenaltyPct } from '../config/careerBalance';
+import { getClubStaffLevel } from '../config/staffBalance';
 import {
   CONSUMABLE_LOCKER_LIMIT,
   MAX_TEMP_CONSUMABLES_PER_MATCH,
@@ -372,21 +373,40 @@ export const SquadTab: React.FC<SquadTabProps> = ({
     [consumableTargetPlayerId, playerMap]
   );
 
+  const assistantCoachLevel = getClubStaffLevel(
+    myClub.staff,
+    'assistantCoach',
+    Boolean(league.clubStaffEnabled)
+  );
+
   const teamOvr = useMemo(
-    () => getEffectiveTeamOvr(starters, draftTactics.formation, activeConsumableEffects),
-    [starters, draftTactics.formation, activeConsumableEffects]
+    () =>
+      getEffectiveTeamOvr(
+        starters,
+        draftTactics.formation,
+        activeConsumableEffects,
+        assistantCoachLevel
+      ),
+    [starters, draftTactics.formation, activeConsumableEffects, assistantCoachLevel]
   );
 
   const outOfPosCount = useMemo(() => {
     let count = 0;
     for (let i = 0; i < Math.min(starters.length, slots.length); i++) {
       const roleFit = hasActiveRoleFit(starters[i].id, activeConsumableEffects);
-      if (getPositionCompatibility(starters[i].position, slots[i].position, roleFit).isOutOfPosition) {
+      if (
+        getPositionCompatibility(
+          starters[i].position,
+          slots[i].position,
+          roleFit,
+          assistantCoachLevel
+        ).isOutOfPosition
+      ) {
         count++;
       }
     }
     return count;
-  }, [starters, slots, activeConsumableEffects]);
+  }, [starters, slots, activeConsumableEffects, assistantCoachLevel]);
 
   const totalSeasonSalary = myPlayers.reduce((acc, p) => acc + p.seasonSalary, 0);
   const salaryPerRound = calculateProratedSalaryExpense(myPlayers, league.totalRounds || 18);
@@ -1043,8 +1063,18 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                   const isDragging = activeDrag?.playerId === player.id;
                   const isDropHighlight = overPlayerId === player.id && !isDragging;
                   const roleFit = hasActiveRoleFit(player.id, activeConsumableEffects);
-                  const compat = getPositionCompatibility(player.position, slot.position, roleFit);
-                  const effOvr = getEffectiveOvr(player, slot.position, activeConsumableEffects);
+                  const compat = getPositionCompatibility(
+                    player.position,
+                    slot.position,
+                    roleFit,
+                    assistantCoachLevel
+                  );
+                  const effOvr = getEffectiveOvr(
+                    player,
+                    slot.position,
+                    activeConsumableEffects,
+                    assistantCoachLevel
+                  );
                   const playerEffects = getPlayerActiveConsumableEffects(
                     player.id,
                     activeConsumableEffects
@@ -1056,7 +1086,12 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                   const isFatigued = fatiguePct > 0;
                   const isHeavyFatigue = player.stamina < 30;
                   const tooltip =
-                    getOutOfPositionTooltip(player, slot.position, activeConsumableEffects) ?? undefined;
+                    getOutOfPositionTooltip(
+                      player,
+                      slot.position,
+                      activeConsumableEffects,
+                      assistantCoachLevel
+                    ) ?? undefined;
                   const slotFullName = getPositionFullName(slot.position);
 
                   const isUnavailable = !isPlayerAvailableForMatch(player);

@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowRight,
   Check,
   Clock,
@@ -7,6 +8,7 @@ import {
   History,
   RefreshCw,
   RotateCcw,
+  Search,
   Send,
   Sparkles,
   Tag,
@@ -27,15 +29,18 @@ import {
   filterMarketPlayers,
   formatExactMoney,
   formatMoneyInputValue,
+  getAuctionCompetitionThermometer,
   getClubAvailableBidBudget,
   getClubCommittedBids,
   getClubCommittedDirectOffers,
+  getClubMinBidAmount,
   getPlayerAgeStage,
   getPositionFullName,
   getTierLabel,
   LINE_SUBPOSITIONS,
   parseFormattedMoneyInput,
 } from '../engine/calculations';
+import { getClubStaffLevel } from '../config/staffBalance';
 import { getCountryInfo } from '../engine/nationalities';
 import {
   getOvrBadgeClass,
@@ -72,6 +77,7 @@ interface MarketTabProps {
   onOpenPack?: (packId: string) => void;
   // TODO: Quitar prop temporal de pruebas de sobres en Modo Demo
   onDemoOpenPack?: (packType: PackType, forceDiamond?: boolean) => void;
+  onSignPrivateScout?: () => void;
   onInspectClub: (clubId: string) => void;
 }
 
@@ -118,9 +124,22 @@ export const MarketTab: React.FC<MarketTabProps> = ({
   onRespondDirectOffer,
   onOpenPack,
   onDemoOpenPack,
+  onSignPrivateScout,
   onInspectClub,
 }) => {
   const pendingPacks = myClub.pendingPacks ?? [];
+  const isNegativeBudget = myClub.budget < 0;
+  const chiefScoutLevel = getClubStaffLevel(
+    myClub.staff,
+    'chiefScout',
+    Boolean(league.clubStaffEnabled)
+  );
+  const hasScoutThermometer = chiefScoutLevel >= 1;
+  const hasScoutMarketDiscount = chiefScoutLevel >= 3;
+  const activePrivateOffer =
+    Boolean(league.clubStaffEnabled) && chiefScoutLevel >= 4 && myClub.scoutPrivateOffer
+      ? myClub.scoutPrivateOffer
+      : null;
   const isArcade = league.gameMode === 'arcade';
   const isPreseason = league.status !== 'active';
   // Admin retains manual "Cerrar Pujas y Rotar" ONLY during lobby / offseason (strictly hidden during active season)
@@ -380,16 +399,24 @@ export const MarketTab: React.FC<MarketTabProps> = ({
   };
 
   const submitBlindBid = (player: Player) => {
+    if (isNegativeBudget) {
+      const msg = 'Con saldo negativo no puedes realizar nuevas pujas. Vende jugadores o salda deuda.';
+      setPlayerCardFeedback(player.id, 'err', msg);
+      setFeedback(msg);
+      return;
+    }
     const existingBid = myBidByPlayer.get(player.id);
-    const defaultMin = player.marketValue;
+    const defaultMin = getClubMinBidAmount(player, myClub, Boolean(league.clubStaffEnabled));
     const rawStr = bidInputs[player.id];
     const parsed =
       rawStr !== undefined
         ? parseFormattedMoneyInput(rawStr)
         : existingBid?.amount ?? defaultMin;
 
-    if (!Number.isFinite(parsed) || parsed < player.marketValue) {
-      const msg = `La puja mínima es ${formatExactMoney(player.marketValue)} (valor de mercado).`;
+    if (!Number.isFinite(parsed) || parsed < defaultMin) {
+      const msg = `La puja mínima es ${formatExactMoney(defaultMin)}${
+        hasScoutMarketDiscount ? ' (-5% Ojeador Jefe)' : ' (valor de mercado)'
+      }.`;
       setPlayerCardFeedback(player.id, 'err', msg);
       setFeedback(msg);
       return;
@@ -432,6 +459,12 @@ export const MarketTab: React.FC<MarketTabProps> = ({
     defaultFactor = 1.18,
     showCardNotice = false
   ) => {
+    if (isNegativeBudget) {
+      const msg = 'Con saldo negativo no puedes enviar ofertas directas hasta sanear caja.';
+      if (showCardNotice) setPlayerCardFeedback(player.id, 'err', msg);
+      setFeedback(msg);
+      return;
+    }
     const existingPending = pendingOutgoingByPlayer.get(player.id);
     const defaultOffer = Math.max(
       10_000,
@@ -631,6 +664,16 @@ export const MarketTab: React.FC<MarketTabProps> = ({
         </div>
       </section>
 
+      {isNegativeBudget && (
+        <div className="px-4 py-3 rounded-xl bg-[#FEE2E2]/85 dark:bg-[#7F1D1D]/30 border border-[#EF4444]/45 flex items-center gap-3 text-xs sm:text-sm text-[#991B1B] dark:text-[#FECACA]">
+          <AlertTriangle className="w-4 h-4 shrink-0" />
+          <span>
+            <strong>Saldo en negativo ({formatExactMoney(myClub.budget)}):</strong> las pujas y
+            ofertas directas quedan bloqueadas hasta recuperar caja positiva.
+          </span>
+        </div>
+      )}
+
       {feedback && (
         <div className="px-4 py-3 bg-[var(--bg-highlight)] border border-[var(--accent-primary)]/45 rounded-lg flex items-center justify-between gap-3 text-sm text-[var(--text-primary)]">
           <span>{feedback}</span>
@@ -648,6 +691,65 @@ export const MarketTab: React.FC<MarketTabProps> = ({
       {/* SUBTAB 1: DAILY BLIND BID MARKET */}
       {subTab === 'daily' && (
         <div className="space-y-4">
+          {/* Chief Scout Level 4: Private Agenda Exclusive Player */}
+          {activePrivateOffer && (
+            <section className="bg-[var(--bg-card)] border border-[var(--accent-primary)]/55 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4 shadow-xs">
+              <div className="flex items-center gap-3 min-w-0">
+                <PlayerAvatar
+                  seed={activePrivateOffer.player.avatarSeed}
+                  tier={getTierFromOvr(activePrivateOffer.player.ovr)}
+                  primaryColor={myClub.primaryColor}
+                  secondaryColor={myClub.secondaryColor}
+                  size={48}
+                />
+                <div className="min-w-0">
+                  <div className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-[var(--accent-bright)]">
+                    <Search className="w-3 h-3" />
+                    Agenda Privada · Ojeador Jefe Niv. 4 (exclusivo J{activePrivateOffer.round})
+                  </div>
+                  <div className="flex items-center gap-1.5 font-semibold text-sm text-[var(--text-primary)] mt-0.5">
+                    <CountryFlag code={activePrivateOffer.player.nationality} size={15} />
+                    <span className="truncate">{activePrivateOffer.player.name}</span>
+                    <span className="font-mono text-xs px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-inner)]">
+                      {activePrivateOffer.player.position}
+                    </span>
+                    <span
+                      className={`font-mono text-xs font-bold px-1.5 py-0.5 rounded ${getOvrBadgeClass(
+                        activePrivateOffer.player.ovr
+                      )}`}
+                    >
+                      {activePrivateOffer.player.ovr} OVR
+                    </span>
+                  </div>
+                  <div className="text-[11px] font-mono text-[var(--text-secondary)] mt-0.5 tabular-nums">
+                    {activePrivateOffer.player.age} años · Sin puja rival · Salario{' '}
+                    {formatExactMoney(activePrivateOffer.player.seasonSalary)}/t
+                  </div>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={
+                  !onSignPrivateScout ||
+                  isNegativeBudget ||
+                  myClub.budget < activePrivateOffer.price ||
+                  Boolean(busyAction)
+                }
+                onClick={() => onSignPrivateScout?.()}
+                className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-bold whitespace-nowrap transition-colors ${
+                  onSignPrivateScout &&
+                  !isNegativeBudget &&
+                  myClub.budget >= activePrivateOffer.price &&
+                  !busyAction
+                    ? 'bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white cursor-pointer'
+                    : 'bg-[var(--bg-elevated)] text-[var(--text-muted)] border border-[var(--border-inner)] cursor-not-allowed'
+                }`}
+              >
+                Fichar ahora ({formatExactMoney(activePrivateOffer.price)})
+              </button>
+            </section>
+          )}
           {/* Active Bids & Available Bidding Balance Strip */}
           {(myBids.length > 0 || committedOffersTotal > 0) && (
             <div className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-4 space-y-3">
@@ -909,7 +1011,8 @@ export const MarketTab: React.FC<MarketTabProps> = ({
               const isRivalListed = Boolean(ownerClub && !isOwnListed);
 
               const existingBid = myBidByPlayer.get(p.id);
-              const defaultBid = p.marketValue;
+              const minBidForClub = getClubMinBidAmount(p, myClub, Boolean(league.clubStaffEnabled));
+              const defaultBid = minBidForClub;
               const hasEditedBid = bidInputs[p.id] !== undefined;
               const displayedBidValue =
                 bidInputs[p.id] ?? formatMoneyInputValue(existingBid?.amount ?? defaultBid);
@@ -921,17 +1024,21 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                 p.id,
                 league.transferOffers
               );
-              const bidBelowMin = !Number.isFinite(parsedBidInput) || parsedBidInput < p.marketValue;
+              const bidBelowMin = !Number.isFinite(parsedBidInput) || parsedBidInput < minBidForClub;
               const bidExceedsBudget =
                 Number.isFinite(parsedBidInput) && parsedBidInput > maxAllowedBid;
-              const canBid = !isSameAsActiveBid && !bidBelowMin && !bidExceedsBudget;
+              const canBid = !isNegativeBudget && !isSameAsActiveBid && !bidBelowMin && !bidExceedsBudget;
               const liveBidErrorHint =
                 !isSameAsActiveBid && hasEditedBid
                   ? bidBelowMin
-                    ? `Mínimo ${formatExactMoney(p.marketValue)}`
+                    ? `Mínimo ${formatExactMoney(minBidForClub)}`
                     : bidExceedsBudget
                       ? `Supera tu saldo disponible (${formatExactMoney(maxAllowedBid)})`
                       : null
+                  : null;
+              const competitionThermo =
+                !ownerClub && hasScoutThermometer
+                  ? getAuctionCompetitionThermometer(league.marketBids, p.id)
                   : null;
 
               const existingDirectOffer = pendingOutgoingByPlayer.get(p.id);
@@ -1059,10 +1166,39 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                       ))}
                     </div>
 
-                    <div className="mt-3 flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-[var(--text-secondary)]">
-                      <span>Valor: {formatExactMoney(p.marketValue)}</span>
+                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-[var(--text-secondary)]">
+                      <span>
+                        Valor: {formatExactMoney(p.marketValue)}
+                        {!ownerClub && hasScoutMarketDiscount && (
+                          <span className="ml-1 text-[10px] text-[var(--accent-bright)] font-sans font-semibold">
+                            (-5% Ojeador)
+                          </span>
+                        )}
+                      </span>
                       <span>Salario: {formatExactMoney(p.seasonSalary)}/t</span>
                     </div>
+
+                    {/* Chief Scout Lv1+: Qualitative Auction Competition Thermometer (never reveals amounts/rivals) */}
+                    {competitionThermo && (
+                      <div className="mt-2 flex items-center justify-between gap-2 text-[11px]">
+                        <span className="text-[var(--text-muted)] inline-flex items-center gap-1">
+                          <Search className="w-3 h-3" />
+                          Interés mercado:
+                        </span>
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                            competitionThermo.level === 'hot'
+                              ? 'bg-[#FEE2E2] dark:bg-[#7F1D1D]/40 border-[#EF4444]/45 text-[#991B1B] dark:text-[#FCA5A5]'
+                              : competitionThermo.level === 'interest'
+                                ? 'bg-[#FEF3C7] dark:bg-[#2B2210] border-[#D97706]/45 text-[#92400E] dark:text-[#F5C451]'
+                                : 'bg-[#DCFCE7]/80 dark:bg-[#123022] border-[#15803D]/35 text-[#15803D] dark:text-[#56D382]'
+                          }`}
+                        >
+                          {competitionThermo.level === 'hot' && <Flame className="w-2.5 h-2.5" />}
+                          {competitionThermo.label}
+                        </span>
+                      </div>
+                    )}
                   </div>
 
                   {/* Card Action Footer: Own Listed / Rival Club Direct Offer / Free Agent Blind Bid */}

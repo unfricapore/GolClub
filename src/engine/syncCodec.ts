@@ -1,16 +1,21 @@
 import type {
   ActiveConsumableEffect,
+  ActiveDilemmaEffect,
   Club,
   ClubCrestConfig,
+  ClubLoan,
   ClubMailMessage,
+  ClubStaffState,
   ConsumableDefId,
   ConsumableItem,
   ConsumableResultContext,
   CountryCode,
+  DynamicSponsorContract,
   LeagueState,
   MatchEvent,
   MatchRecord,
   PendingConsumablePack,
+  PendingDilemmaBet,
   Player,
   PlayerHealthStatus,
   PlayerProgression,
@@ -18,8 +23,10 @@ import type {
   PlayerProgressionSource,
   PlayerStats,
   Position,
+  ScoutPrivateOffer,
   StatKey,
   SuspensionReason,
+  YouthTrialState,
 } from '../types/game';
 import {
   calculateMarketValue,
@@ -32,6 +39,12 @@ import {
   resolveClubCrestConfig,
 } from './calculations';
 import { CONSUMABLE_DEF_MAP } from '../config/consumableBalance';
+import { isClubStaffDefault } from '../config/staffBalance';
+import {
+  DILEMMA_CATEGORY_META,
+  DILEMMA_MAP,
+  DILEMMAS_CATALOG,
+} from '../config/dilemmasCatalog';
 import { buildConsumablePackMail } from '../config/clubMailTemplates';
 
 export interface PackedStateSnapshotV2 {
@@ -88,7 +101,7 @@ type CompactProgressionTuple = [
   CompactProgEventTuple[],
 ];
 
-const PROG_SOURCES: PlayerProgressionSource[] = ['match', 'training', 'age', 'consumable'];
+const PROG_SOURCES: PlayerProgressionSource[] = ['match', 'training', 'age', 'consumable', 'dilemma'];
 const PROG_STAT_KEYS: (keyof PlayerStats)[] = ['atk', 'def', 'gk', 'pas', 'dri'];
 
 function encodeProgression(prog: PlayerProgression): CompactProgressionTuple {
@@ -328,7 +341,28 @@ type CompactPlayerTupleV4 =
       0 | 1, // 14: isForSale
       number | null, // 15: cpuOfferAmount
       CompactProgressionTuple | null, // 16: optional player progression history
-      CompactMedDiscTuple, // 17: optional medical & disciplinary status
+      CompactMedDiscTuple | null, // 17: optional medical & disciplinary status
+    ]
+  | [
+      string,
+      string,
+      string,
+      Position,
+      string,
+      number,
+      number,
+      number,
+      number,
+      number,
+      number,
+      number,
+      CountryCode, // 12: nationality
+      number, // 13: age
+      0 | 1, // 14: isForSale
+      number | null, // 15: cpuOfferAmount
+      CompactProgressionTuple | null, // 16: optional player progression history
+      CompactMedDiscTuple | null, // 17: optional medical & disciplinary status
+      number, // 18: custom negotiated seasonSalary (e.g. Chief Scout N2 -12%)
     ];
 
 type CompactGoalTuple =
@@ -403,6 +437,22 @@ function encodePlayerV4(p: Player): CompactPlayerTupleV4 {
         p.progression.statDeltas.dri !== 0)
   );
   const medDisc = encodeMedDisc(p);
+  const defaultSalary = calculateSeasonSalary(p.ovr);
+  const hasCustomSalary =
+    typeof p.seasonSalary === 'number' &&
+    p.seasonSalary > 0 &&
+    Math.round(p.seasonSalary) !== defaultSalary;
+
+  if (hasCustomSalary) {
+    return [
+      ...base,
+      p.isForSale ? 1 : 0,
+      p.cpuOfferAmount ?? null,
+      hasProgression && p.progression ? encodeProgression(p.progression) : null,
+      medDisc,
+      Math.round(p.seasonSalary),
+    ];
+  }
   if (medDisc) {
     return [
       ...base,
@@ -430,7 +480,9 @@ function decodePlayerV4(t: CompactPlayerTupleV4): Player {
   const ovr = t[10];
   const rawProg = t.length > 16 ? t[16] : undefined;
   const rawMedDisc = t.length > 17 ? t[17] : undefined;
-  const medDisc = decodeMedDisc(rawMedDisc);
+  const customSalary =
+    t.length > 18 && typeof t[18] === 'number' && t[18] > 0 ? Math.round(t[18]) : undefined;
+  const medDisc = decodeMedDisc(rawMedDisc ?? undefined);
   return {
     id: t[0],
     ownerClubId: t[1] || null,
@@ -447,7 +499,7 @@ function decodePlayerV4(t: CompactPlayerTupleV4): Player {
     ovr,
     tier: calculatePlayerTier(ovr),
     marketValue: calculateMarketValue(ovr),
-    seasonSalary: calculateSeasonSalary(ovr),
+    seasonSalary: customSalary ?? calculateSeasonSalary(ovr),
     stamina: t[11],
     nationality: t[12],
     age: t[13],
@@ -760,11 +812,145 @@ function decodeActiveConsumableEffect(
   };
 }
 
+type CompactStaffTuple = [number, number, number, number, number, number];
+type CompactYouthTrialWire = [
+  string, // id
+  number, // season
+  number, // round
+  YouthTrialState['trigger'],
+  CompactPlayerTupleV4[], // candidates
+];
+type CompactScoutOfferWire = [
+  string, // id
+  number, // season
+  number, // round
+  CompactPlayerTupleV4, // player
+  number, // price
+  number, // expiresAfterRound
+];
+
+type CompactDilemmaMailTuple =
+  | [
+      string, // 0: mail id
+      number, // 1: dilemma number (1..58)
+      number, // 2: season
+      number, // 3: round
+      number, // 4: createdAt unix seconds
+      string, // 5: resolvedOptionId ('' if pending)
+      string, // 6: resolvedSummary ('' if pending)
+      0 | 1, // 7: autoResolved flag
+    ]
+  | [
+      string,
+      number,
+      number,
+      number,
+      number,
+      string,
+      string,
+      0 | 1,
+      NonNullable<NonNullable<ClubMailMessage['dilemma']>['context']>, // 8: optional context ids
+    ];
+
+const DILEMMA_BY_NUMBER = new Map(DILEMMAS_CATALOG.map((d) => [d.number, d]));
+
+function encodeDilemmaMail(msg: ClubMailMessage): CompactDilemmaMailTuple | null {
+  if (msg.category !== 'dilemma' || !msg.dilemma) return null;
+  const def = DILEMMA_MAP[msg.dilemma.dilemmaId];
+  if (!def) return null;
+  const sec = Math.floor((msg.createdAt || Date.now()) / 1000);
+  const resOpt = msg.dilemma.resolvedOptionId ?? '';
+  const staticOutcome = resOpt
+    ? def.options.find((o) => o.id === resOpt)?.immediate?.outcomeText
+    : undefined;
+  const resSum =
+    msg.dilemma.resolvedSummary && msg.dilemma.resolvedSummary !== staticOutcome
+      ? msg.dilemma.resolvedSummary
+      : '';
+  const autoFlag: 0 | 1 = msg.dilemma.autoResolved ? 1 : 0;
+  // Once resolved, player context IDs are only needed if the dilemma is still pending
+  const ctx = !resOpt ? msg.dilemma.context : undefined;
+  if (ctx && Object.keys(ctx).length > 0) {
+    return [msg.id, def.number, msg.season, msg.round, sec, resOpt, resSum, autoFlag, ctx];
+  }
+  return [msg.id, def.number, msg.season, msg.round, sec, resOpt, resSum, autoFlag];
+}
+
+function decodeDilemmaMail(
+  raw: CompactDilemmaMailTuple,
+  club: Pick<Club, 'clubName'>,
+  playerNameById: ReadonlyMap<string, string>,
+  extraRevenueEnabled: boolean
+): ClubMailMessage | null {
+  const def = DILEMMA_BY_NUMBER.get(raw[1]);
+  if (!def) return null;
+  const ctx = raw.length > 8 ? raw[8] : undefined;
+  const interpolate = (text: string) =>
+    text
+      .replace(/\{starName\}/g, (ctx?.starPlayerId && playerNameById.get(ctx.starPlayerId)) || 'tu estrella')
+      .replace(/\{youngName\}/g, (ctx?.youngPlayerId && playerNameById.get(ctx.youngPlayerId)) || 'tu joven promesa')
+      .replace(/\{veteranName\}/g, (ctx?.veteranPlayerId && playerNameById.get(ctx.veteranPlayerId)) || 'tu capitán')
+      .replace(/\{subName\}/g, (ctx?.subPlayerId && playerNameById.get(ctx.subPlayerId)) || 'tu suplente')
+      .replace(/\{injuredName\}/g, (ctx?.injuredPlayerId && playerNameById.get(ctx.injuredPlayerId)) || 'tu jugador tocado')
+      .replace(/\{rivalName\}/g, ctx?.rivalName || 'el próximo rival');
+
+  const catMeta = DILEMMA_CATEGORY_META[def.category];
+  const resolvedOptId = raw[5] || undefined;
+  const fallbackStaticOutcome = resolvedOptId
+    ? def.options.find((o) => o.id === resolvedOptId)?.immediate?.outcomeText
+    : undefined;
+  const resolvedSummary =
+    raw[6] || (fallbackStaticOutcome ? interpolate(fallbackStaticOutcome) : undefined);
+
+  return {
+    id: raw[0],
+    category: 'dilemma',
+    season: raw[2],
+    round: raw[3],
+    senderName: catMeta.senderName,
+    senderRole: `${catMeta.label} · ${club.clubName}`,
+    subject: interpolate(def.title),
+    body: interpolate(def.bodyTemplate),
+    createdAt: raw[4] * 1000,
+    dilemma: {
+      dilemmaId: def.id,
+      category: def.category,
+      season: raw[2],
+      round: raw[3],
+      defaultOptionId: def.defaultOptionId,
+      options: def.options.map((opt) => ({
+        id: opt.id,
+        label: interpolate(opt.label),
+        summary: interpolate(
+          !extraRevenueEnabled && opt.summaryNoMerch ? opt.summaryNoMerch : opt.summary
+        ),
+        ...(typeof opt.cost === 'number' && opt.cost > 0 ? { cost: opt.cost } : {}),
+      })),
+      ...(ctx ? { context: ctx } : {}),
+      ...(resolvedOptId ? { resolvedOptionId: resolvedOptId } : {}),
+      ...(resolvedSummary ? { resolvedSummary } : {}),
+      ...(raw[7] === 1 ? { autoResolved: true } : {}),
+    },
+  };
+}
+
 interface CompactWireClub extends Club {
   _ci?: CompactConsumableTuple[];
   _cp?: CompactPendingConsumablePackTuple[];
   _ce?: CompactActiveConsumableEffectTuple[];
   _ct?: number; // base unix seconds for folded consumable_pack mails
+  _dm?: CompactDilemmaMailTuple[]; // folded dilemma mails (~45B vs ~900B raw mail)
+  _st?: CompactStaffTuple;
+  _ln?: ClubLoan;
+  _ds?: DynamicSponsorContract[];
+  _yt?: CompactYouthTrialWire;
+  _ytt?: string[];
+  _ytb?: number;
+  _sp?: CompactScoutOfferWire;
+  _de?: ActiveDilemmaEffect[];
+  _db?: PendingDilemmaBet[];
+  _sd?: (string | number)[];
+  _dr?: number;
 }
 
 function compactClubForWire(club: Club): CompactWireClub {
@@ -791,6 +977,17 @@ function compactClubForWire(club: Club): CompactWireClub {
     consumables,
     pendingConsumablePacks,
     activeConsumableEffects,
+    dynamicSponsors,
+    loan,
+    staff,
+    youthTrial,
+    youthTrialTriggersDone,
+    nextYouthTrialOvrBonus,
+    scoutPrivateOffer,
+    seenDilemmaIds,
+    roundsSinceLastDilemma,
+    activeDilemmaEffects,
+    pendingDilemmaBets,
     ...baseClub
   } = club;
   const compactedClub: CompactWireClub =
@@ -809,6 +1006,7 @@ function compactClubForWire(club: Club): CompactWireClub {
     const pendingList = Array.isArray(pendingConsumablePacks) ? pendingConsumablePacks : [];
     const pendingById = new Set(pendingList.map((pk) => pk.id));
     const foldedMailByPackId = new Map<string, ClubMailMessage>();
+    const foldedDilemmas: CompactDilemmaMailTuple[] = [];
     const keptMailbox: ClubMailMessage[] = [];
 
     for (const msg of prunedMailbox) {
@@ -820,9 +1018,17 @@ function compactClubForWire(club: Club): CompactWireClub {
         !foldedMailByPackId.has(msg.consumablePackId)
       ) {
         foldedMailByPackId.set(msg.consumablePackId, msg);
+      } else if (msg.category === 'dilemma' && msg.dilemma) {
+        const encoded = encodeDilemmaMail(msg);
+        if (encoded) foldedDilemmas.push(encoded);
+        else keptMailbox.push(msg);
       } else {
         keptMailbox.push(msg);
       }
+    }
+
+    if (foldedDilemmas.length > 0) {
+      compactedClub._dm = foldedDilemmas;
     }
 
     if (keptMailbox.length > 0) {
@@ -850,15 +1056,93 @@ function compactClubForWire(club: Club): CompactWireClub {
     if (Array.isArray(activeConsumableEffects) && activeConsumableEffects.length > 0) {
       compactedClub._ce = activeConsumableEffects.map(encodeActiveConsumableEffect);
     }
+
+    // Modular Economy & Club fields (0 extra bytes when empty/default)
+    if (staff && !isClubStaffDefault(staff)) {
+      compactedClub._st = [
+        staff.fitnessCoach ?? 0,
+        staff.chiefScout ?? 0,
+        staff.chiefMedic ?? 0,
+        staff.marketingDirector ?? 0,
+        staff.youthDirector ?? 0,
+        staff.assistantCoach ?? 0,
+      ];
+    }
+    if (loan && loan.remainingInstallments > 0) {
+      compactedClub._ln = loan;
+    }
+    if (Array.isArray(dynamicSponsors) && dynamicSponsors.length > 0) {
+      compactedClub._ds = dynamicSponsors;
+    }
+    if (youthTrial && Array.isArray(youthTrial.candidates) && youthTrial.candidates.length > 0) {
+      compactedClub._yt = [
+        youthTrial.id,
+        youthTrial.season,
+        youthTrial.round,
+        youthTrial.trigger,
+        youthTrial.candidates.map(encodePlayerV4),
+      ];
+    }
+    if (Array.isArray(youthTrialTriggersDone) && youthTrialTriggersDone.length > 0) {
+      compactedClub._ytt = youthTrialTriggersDone;
+    }
+    if (typeof nextYouthTrialOvrBonus === 'number' && nextYouthTrialOvrBonus > 0) {
+      compactedClub._ytb = nextYouthTrialOvrBonus;
+    }
+    if (scoutPrivateOffer && scoutPrivateOffer.player) {
+      compactedClub._sp = [
+        scoutPrivateOffer.id,
+        scoutPrivateOffer.season,
+        scoutPrivateOffer.round,
+        encodePlayerV4(scoutPrivateOffer.player),
+        scoutPrivateOffer.price,
+        scoutPrivateOffer.expiresAfterRound,
+      ];
+    }
+    if (Array.isArray(activeDilemmaEffects) && activeDilemmaEffects.length > 0) {
+      compactedClub._de = activeDilemmaEffects;
+    }
+    if (Array.isArray(pendingDilemmaBets) && pendingDilemmaBets.length > 0) {
+      compactedClub._db = pendingDilemmaBets;
+    }
+    if (Array.isArray(seenDilemmaIds) && seenDilemmaIds.length > 0) {
+      compactedClub._sd = seenDilemmaIds.map((id) => DILEMMA_MAP[id]?.number ?? id);
+    }
+    if (typeof roundsSinceLastDilemma === 'number' && roundsSinceLastDilemma > 0) {
+      compactedClub._dr = roundsSinceLastDilemma;
+    }
   } else if (prunedMailbox.length > 0) {
     compactedClub.mailbox = prunedMailbox;
   }
   return compactedClub;
 }
 
-function inflateClubFromWire(raw: CompactWireClub): Club {
-  const { _ci, _cp, _ce, _ct, ...baseClub } = raw;
+function inflateClubFromWire(
+  raw: CompactWireClub,
+  playerNameById: ReadonlyMap<string, string>,
+  extraRevenueEnabled: boolean
+): Club {
+  const {
+    _ci,
+    _cp,
+    _ce,
+    _ct,
+    _dm,
+    _st,
+    _ln,
+    _ds,
+    _yt,
+    _ytt,
+    _ytb,
+    _sp,
+    _de,
+    _db,
+    _sd,
+    _dr,
+    ...baseClub
+  } = raw;
   const club: Club = { ...baseClub };
+  const extraReconstructedMails: ClubMailMessage[] = [];
   if (Array.isArray(_ci) && _ci.length > 0) {
     club.consumables = _ci
       .map(decodeConsumableItem)
@@ -869,7 +1153,6 @@ function inflateClubFromWire(raw: CompactWireClub): Club {
     const decoded = _cp.map((t) => decodePendingConsumablePack(t, club.id, hasFoldedBase));
     club.pendingConsumablePacks = decoded.map((d) => d.pack);
 
-    const reconstructedMails: ClubMailMessage[] = [];
     const baseMs = hasFoldedBase ? _ct! * 1000 : Date.now();
     const maxSortKey = decoded.reduce(
       (acc, d) => Math.max(acc, d.pack.season * 1000 + d.pack.matchday),
@@ -879,7 +1162,7 @@ function inflateClubFromWire(raw: CompactWireClub): Club {
       if (mailState === 0) continue;
       const draft = buildConsumablePackMail(club, pack.matchday, pack.resultContext);
       const sortKey = pack.season * 1000 + pack.matchday;
-      reconstructedMails.push({
+      extraReconstructedMails.push({
         id: `mail_${pack.id}`,
         category: 'consumable_pack',
         season: pack.season,
@@ -892,14 +1175,78 @@ function inflateClubFromWire(raw: CompactWireClub): Club {
         consumablePackId: pack.id,
       });
     }
-    if (reconstructedMails.length > 0) {
-      club.mailbox = pruneClubMailbox([...reconstructedMails, ...(club.mailbox ?? [])]);
+  }
+  if (Array.isArray(_dm) && _dm.length > 0) {
+    for (const tuple of _dm) {
+      const rebuilt = decodeDilemmaMail(tuple, club, playerNameById, extraRevenueEnabled);
+      if (rebuilt) extraReconstructedMails.push(rebuilt);
     }
+  }
+  if (extraReconstructedMails.length > 0) {
+    club.mailbox = pruneClubMailbox([...extraReconstructedMails, ...(club.mailbox ?? [])]);
   }
   if (Array.isArray(_ce) && _ce.length > 0) {
     club.activeConsumableEffects = _ce
       .map(decodeActiveConsumableEffect)
       .filter((x): x is ActiveConsumableEffect => x !== null);
+  }
+  if (Array.isArray(_st) && _st.length >= 6) {
+    const staff: ClubStaffState = {
+      fitnessCoach: _st[0] ?? 0,
+      chiefScout: _st[1] ?? 0,
+      chiefMedic: _st[2] ?? 0,
+      marketingDirector: _st[3] ?? 0,
+      youthDirector: _st[4] ?? 0,
+      assistantCoach: _st[5] ?? 0,
+    };
+    if (!isClubStaffDefault(staff)) {
+      club.staff = staff;
+    }
+  }
+  if (_ln && typeof _ln === 'object') {
+    club.loan = _ln;
+  }
+  if (Array.isArray(_ds) && _ds.length > 0) {
+    club.dynamicSponsors = _ds;
+  }
+  if (Array.isArray(_yt) && _yt.length >= 5) {
+    club.youthTrial = {
+      id: _yt[0],
+      season: _yt[1],
+      round: _yt[2],
+      trigger: _yt[3],
+      candidates: Array.isArray(_yt[4]) ? _yt[4].map(decodePlayerV4) : [],
+    };
+  }
+  if (Array.isArray(_ytt) && _ytt.length > 0) {
+    club.youthTrialTriggersDone = _ytt;
+  }
+  if (typeof _ytb === 'number' && _ytb > 0) {
+    club.nextYouthTrialOvrBonus = _ytb;
+  }
+  if (Array.isArray(_sp) && _sp.length >= 6) {
+    club.scoutPrivateOffer = {
+      id: _sp[0],
+      season: _sp[1],
+      round: _sp[2],
+      player: decodePlayerV4(_sp[3]),
+      price: _sp[4],
+      expiresAfterRound: _sp[5],
+    };
+  }
+  if (Array.isArray(_de) && _de.length > 0) {
+    club.activeDilemmaEffects = _de;
+  }
+  if (Array.isArray(_db) && _db.length > 0) {
+    club.pendingDilemmaBets = _db;
+  }
+  if (Array.isArray(_sd) && _sd.length > 0) {
+    club.seenDilemmaIds = _sd
+      .map((entry) => (typeof entry === 'number' ? DILEMMA_BY_NUMBER.get(entry)?.id : entry))
+      .filter((id): id is string => typeof id === 'string' && id.length > 0);
+  }
+  if (typeof _dr === 'number' && _dr > 0) {
+    club.roundsSinceLastDilemma = _dr;
   }
   return club;
 }
@@ -957,10 +1304,13 @@ export function unpackStateSnapshot(raw: unknown): LeagueState | null {
       const { _p, _m, ...rest } = wire;
       const decodedPlayers = Array.isArray(_p) ? _p.map(decodePlayerV4) : [];
       const playerNameById = new Map(decodedPlayers.map((p) => [p.id, p.name]));
+      const extraRev = Boolean(rest.extraRevenueEnabled);
       const inflated: LeagueState = {
         ...rest,
         clubs: Array.isArray(rest.clubs)
-          ? (rest.clubs as CompactWireClub[]).map(inflateClubFromWire)
+          ? (rest.clubs as CompactWireClub[]).map((c) =>
+              inflateClubFromWire(c, playerNameById, extraRev)
+            )
           : [],
         players: decodedPlayers,
         matches: Array.isArray(_m) ? _m.map((m) => decodeMatch(m, playerNameById)) : [],

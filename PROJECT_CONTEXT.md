@@ -93,7 +93,7 @@ La media general (`OVR`, de 0 a 99) clasifica a cada futbolista en 4 rangos cohe
 
 ## 3. Mapa Actual del Producto
 
-El juego se estructura en una barra superior con el isotipo y nombre `GOLCLUB`, 6 pestañas principales en **Modo Clásico** (5 en **Modo Arcade**, donde se oculta `Entreno`, pasando en móvil a una barra inferior fija), selector de tema claro/oscuro, acceso al gestor de **Ligas** y cierre de sesión, más una franja persistente con el resumen del club (escudo, nombre, liga, posición, botón pixel art del **Correo del Club** con contador de no leídos, presupuesto, balance base por jornada y cuenta atrás o estado de *Ready-Check*). En **Modo Arcade**, mientras la temporada está activa, aparece además una barra persistente de **Ready-Check** visible desde cualquier pestaña.
+El juego se estructura en una barra superior con el isotipo y nombre `GOLCLUB`, hasta **7 pestañas principales** en **Modo Clásico** (`Inicio`, `Liga`, `Estadio`, `Club`, `Plantilla`, `Entreno`, `Mercado`; ocultando `Entreno` en **Modo Arcade** y ocultando `Club` si tanto Cuerpo Técnico como Banca están desactivados en la liga, adaptándose en móvil a una barra inferior fija limpia de 5, 6 o 7 pestañas), selector de tema claro/oscuro, acceso al gestor de **Ligas** y cierre de sesión, más una franja persistente con el resumen del club (escudo, nombre, liga, posición, botón pixel art del **Correo del Club** con contador de no leídos, presupuesto —marcado en rojo si entra en negativo—, balance base por jornada y cuenta atrás o estado de *Ready-Check*). En **Modo Arcade**, mientras la temporada está activa, aparece además una barra persistente de **Ready-Check** visible desde cualquier pestaña.
 
 ### Inicio
 Panel de mando diario del club:
@@ -114,10 +114,15 @@ Centro de competición organizado en 4 subpestañas:
 - **Gestor de Ligas Privadas y Lobby (modal):** permite cambiar entre varias ligas activas mediante un desplegable tematizado con etiquetas de estado en español (`Activa`, `Pretemporada`, `Entre temporadas`) e insignia `Admin`, crear una liga nueva eligiendo **Modo Clásico** o **Modo Arcade** y configurando reglas (equipos, presupuesto inicial, tamaño de mercado y, en Clásico, partidos al día y horarios), diseñar el escudo y colores del club tanto al crear liga como al unirse por código, personalizar tu propio club durante pretemporada o entre temporadas, cambiar de modo únicamente en pretemporada, aprobar o rechazar solicitudes pendientes, transferir la administración (`Hacer Admin`), salir de una liga de forma segura (retirando el club en lobby o convirtiéndolo en Bot IA si la temporada está en curso, y exigiendo elegir sucesor si el administrador sale habiendo otros humanos) y eliminar ligas permanentemente (con borrado automático si una liga se queda sin mánagers humanos). También existe una **Liga Demo** local para probar el juego sin cuenta y acceso con cuenta de Google para ligas online.
 
 ### Estadio
-Gestión de infraestructuras, grada e ingresos fijos:
-- **Vista del estadio y ampliaciones:** gráfico del estadio que evoluciona visualmente con el nivel (hasta 4 anillos de grada y focos nocturnos a partir del nivel 3), indicador de nivel (`1/10`) y aforo actual, taquilla estimada como local y botón `Ampliar Gradas`.
-- **Afición y Entradas:** barra de felicidad de la afición (`0% – 100%`) con mensaje de ambiente y selector de 4 precios de entrada (`Bajo`, `Normal`, `Alto`, `Abusivo`) que equilibran asistencia, ingresos por taquilla y humor de la grada.
-- **Patrocinadores de Temporada:** catálogo de 6 marcas con requisitos de nivel de estadio y pago prorrateado por jornada, junto con el desglose de caja base por jornada (patrocinadores menos salarios).
+Gestión de infraestructuras, grada, taquilla dinámica e ingresos fijos:
+- **Vista del estadio y ampliaciones:** gráfico del estadio que evoluciona visualmente con el nivel (hasta 4 anillos de grada y focos nocturnos a partir del nivel 3), indicador de nivel (`1/10`) y aforo actual, taquilla estimada como local y botón `Ampliar Gradas` (con coste reducido de **€750.000** para subir a Nivel 2).
+- **Afición, Atractivo del Partido y Entradas:** barra de felicidad de la afición (`0% – 100%`) y, con **Taquilla Dinámica** activa, indicador del **Atractivo del próximo partido en casa (`0–100`)** con etiquetas de ambiente (`Ambiente frío`, `Ambiente normal`, `Gran cita`, `Día del Club`), factores desglosados (`Rival humano`, `Afición`, `Racha`, `Partidazo TV`), aviso de boicot (`<20%` afición) y recaudación/asistencia estimada en vivo dentro de cada una de las 4 tarifas (`Bajo`, `Normal`, `Alto`, `Abusivo`), sin ningún bufo artificial de rendimiento en el campo (*sin Efecto Caldera*).
+- **Patrocinadores Vivos y Mini-Misiones:** con **Patrocinadores Dinámicos** activos, catálogo completo de **18 marcas** (agrupadas por nivel de estadio) con contratos por jornadas escalados al tamaño de la liga, pago fijo por jornada + prima por objetivo con barra de progreso y rescisión anticipada (`2×` cuota fija); si el módulo está desactivado, conserva el catálogo clásico de 6 patrocinadores anuales. El resumen de caja por jornada muestra solo los módulos activos (patrocinadores, merchandising estimado, salarios y cuota bancaria si existe crédito).
+
+### Club *(visible cuando Cuerpo Técnico y/o Banca están activos)*
+Centro de gestión directiva del club dividido en hasta 2 subpestañas dinámicas:
+- **Cuerpo Técnico (6 empleados permanentes, €0 de mantenimiento por jornada):** inversión única por nivel con beneficios permanentes: **Preparador Físico** (N1–N5, reduce multiplicativamente el desgaste de energía por partido sin alterar la constante base), **Ojeador Jefe** (N1 Termómetro cualitativo de subastas sin revelar importes ni rivales, N2 `-12%` salario en nuevos fichajes, N3 pujas desde el `95%` del valor + `-5%` de coste final en subastas ganadas y traspasos a Bots, N4 *Agenda Privada* exclusiva cada 3 jornadas), **Jefe Médico** (N1–N5, reduce riesgo de lesión hasta `-40%` y recaída de `Tocado` al `22%/15%` sin acortar duración de bajas), **Director de Marketing** (N1–N5, hasta `+75%` Merchandising cuando está activo, `+20%` fijo en nuevos patrocinadores y amortiguación de `-1/-2` puntos de felicidad tras derrota), **Director de Cantera** (N1–N5, *Pruebas del Equipo B* 2 veces por temporada eligiendo 1 de 3 promesas gratis con persistencia anti-reroll) y **Segundo Entrenador** (N1–N5, sube probabilidad de `+2` en `<23` hasta `55%`, suaviza penalización de misma línea `-5%` hasta `-3%` en convivencia con *Ajuste de Rol* y muestra un *Informe Táctico* de rivales Bot IA en Previa desde N2).
+- **Banca y Créditos (4 entidades con intereses fluctuantes cada 4 jornadas):** **Caja Vecinal**, **Banco Cantabria**, **BBVía Capital** y **Prestige Bank**, protegidos por **5 candados de equilibrio**: máximo `1` crédito activo por club, retención automática de hasta el `65%` del premio de fin de temporada arrastrando la deuda restante, bloqueo en las últimas `4` jornadas (solo Caja Vecinal), tope de solvencia (`cuota ≤ 55%` de ingresos recurrentes estimados) y amortización anticipada pagando capital pendiente + `25%` de intereses restantes (más bloqueo de compras, pujas y ampliaciones si el presupuesto cae en negativo).
 
 ### Plantilla
 Gestión táctica y deportiva del vestuario, organizada en dos subpestañas (**`Alineación y Plantilla`** y **`Consumibles`**):
@@ -187,10 +192,12 @@ Experiencia unificada en 3 fases para vivir cada encuentro en un modal dedicado 
   - **Plata (`60–75`):** valor €650.000 – €2.400.000 · salario anual ~18% del valor.
   - **Oro (`76–90`):** valor €3.000.000 – €9.500.000 · salario anual ~22% del valor.
   - **Diamante (`91–99`):** valor €11.000.000 – €24.000.000 · salario anual ~25% del valor.
-- **Economía del club:**
+- **Economía modular del club (6 módulos configurables por liga en Lobby T1):**
+  - Al crear una liga nueva (y editables únicamente por el Administrador antes de iniciar la Temporada 1; desactivados por defecto al migrar ligas anteriores para garantizar retrocompatibilidad), se pueden activar o desactivar de forma independiente: **Taquilla Dinámica**, **Patrocinadores Vivos (18 marcas)**, **Merchandising y Partidazo TV**, **Banca y Créditos**, **Cuerpo Técnico (6 roles)** y **Dilemas Aleatorios del Club (58 eventos)**.
   - Presupuesto inicial elegible al crear liga: **Bajo (€1.500.000)**, **Estándar (€2.500.000)** o **Alto (€4.000.000)**.
-  - Tanto **patrocinadores** como **salarios** de temporada se **prorratean** entre el total de jornadas y se liquidan en cada partido, junto con la **taquilla** cuando juegas como local.
-  - Al terminar la temporada se reparten premios por posición final (desde **€5.000.000** para el campeón hasta un mínimo de **€500.000**).
+  - **Merchandising y Partidazo TV:** ingreso extra por jornada (local y visitante) calculado según los rangos de la plantilla (`+40%` por Jugador Insignia, `+€15K` con el Pichichi actual, felicidad, clasificación y Director de Marketing) más un partido destacado por jornada (**`📺 PARTIDAZO TV`**, priorizando duelos entre humanos) con prima de `€180.000 – €300.000` para ambos clubes y `+10` al atractivo local.
+  - **58 Dilemas Aleatorios del Club ("estilo Reigns"):** llegan al **Correo del Club** con cadencia orgánica creciente (`0% / 18% / 42% / 72% / 100%` según jornadas transcurridas) y control anti-repetición por club, repartidos en **8 categorías** (Presidencia, Finanzas, Vestuario, Afición y Prensa, Ojeo y Cantera, Servicios Médicos, Estadio y Federación/Viajes). Ofrecen 2–3 decisiones con coste, tirada de riesgo, efecto temporal o apuesta post-partido; si no se responden antes del partido, se auto-resuelven con la opción neutra.
+  - Al terminar la temporada se reparten premios por posición final (desde **€5.000.000** para el campeón hasta un mínimo de **€500.000**), con retención automática de hasta el `65%` si el club arrastra un crédito bancario activo.
 - **Estadio y afición:**
   - 10 niveles de estadio, desde **4.500** hasta **45.000 asientos** (`+4.500` por nivel).
   - Desbloqueo de espacios de patrocinio: 1 (Niv. 1), 2 (Niv. 2), 3 (Niv. 4) y 4 (Niv. 7), entre 6 patrocinadores disponibles (de €1,8M a €19M por temporada).
@@ -237,7 +244,10 @@ Glosario de términos exactos empleados en la interfaz para mantener coherencia 
 | **Ready-Check** | Confirmación sincronizada entre mánagers humanos en Modo Arcade para rotar mercado, lanzar partidos y liquidar jornadas. |
 | **Evolución de carrera** | Indicador (`▲ / ▼`) e historial interactivo de subidas y bajadas de un futbolista por partido, entreno o edad. |
 | **Taquilla / Balance base por jornada** | Ingreso de entradas como local y resultado fijo de patrocinadores menos salarios por jornada. |
-| **Ligas Privadas y Lobby** | Modal de creación, unión por código de invitación y administración de ligas. |
+| **Club (Cuerpo Técnico y Banca)** | Pestaña directiva visible cuando al menos uno de los módulos está activo; agrupa los 6 empleados permanentes (`€0` mantenimiento) y las 4 entidades bancarias con 5 candados de equilibrio. |
+| **Dilemas del Club / Patrocinadores Vivos** | 58 eventos de decisión "estilo Reigns" en el Correo del Club y 18 marcas con contratos por jornadas y mini-misiones con prima. |
+| **Partidazo TV / Merchandising** | Encuentro destacado televisado de la jornada (`📺 PARTIDAZO TV`) con prima extra para ambos clubes e ingresos recurrentes por venta de camisetas. |
+| **Ligas Privadas y Lobby** | Modal de creación, unión por código de invitación, 6 interruptores de módulos económicos (Lobby T1) y administración de ligas. |
 | **Liga Demo** | Modo de acceso instantáneo sin cuenta para probar el juego. |
 
 ---
@@ -252,4 +262,4 @@ Glosario de términos exactos empleados en la interfaz para mantener coherencia 
 
 ---
 
-*Última actualización: 9 de diciembre de 2026.*
+*Última actualización: 10 de diciembre de 2026.*

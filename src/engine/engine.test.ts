@@ -52,6 +52,23 @@ import {
   YouthDirectorAvatar,
 } from '../components/mailbox/MailboxSprites';
 import { MatchSummaryView } from '../views/MatchSummaryView';
+import { ClubTab } from '../views/ClubTab';
+import { StadiumTab } from '../views/StadiumTab';
+import {
+  BANK_CATALOG,
+  BANK_CONSTRAINTS,
+  DYNAMIC_SPONSOR_CATALOG,
+  STADIUM_LEVEL_2_UPGRADE_COST,
+} from '../config/economyBalance';
+import {
+  getClubStaffLevel,
+  STAFF_CATALOG,
+  STAFF_EFFECT_TABLES,
+} from '../config/staffBalance';
+import {
+  DILEMMAS_CATALOG,
+  getDilemmaTriggerProbability,
+} from '../config/dilemmasCatalog';
 import {
   applyAgeWeightedStatGain,
   computeMatchStaminaDelta,
@@ -69,13 +86,21 @@ import {
   applyMatchPerformanceDeltaToPlayer,
   applyTrainingDeltaToPlayer,
   buildBalancedRandomCrest,
+  calculateClubMerchandising,
   calculateDailyTrainingRanking,
+  calculateDynamicSponsorDuration,
+  calculateDynamicTicketing,
+  calculateEarlyRepaymentAmount,
+  calculateFanHappinessDelta,
   calculateMarketValue,
+  calculateMatchAppeal,
   calculatePlayerOvr,
   calculatePlayerTier,
   calculateProratedSalaryExpense,
   calculateProratedSponsorIncome,
   calculateSeasonSalary,
+  calculateSponsorTerminationPenalty,
+  calculateStadiumUpgradeCost,
   calculateTopScorers,
   clearPlayerMedicalAndDisciplineForNewSeason,
   CREST_EMBLEMS,
@@ -83,16 +108,21 @@ import {
   CREST_SHAPES,
   DEFAULT_CLUB_CREST_CONFIG,
   DEFAULT_INITIAL_BUDGET,
+  evaluateLoanOffer,
   filterMarketPlayers,
   formatExactMoney,
   formatMoneyInputValue,
   generateCpuOffer,
   generatePlayerAge,
+  getAuctionCompetitionThermometer,
+  getBankInterestRateForRound,
   getClubAvailableBidBudget,
   getClubCommittedDirectOffers,
   getClubCommittedFunds,
+  getClubMinBidAmount,
   getEffectiveOvr,
   getEffectiveTeamOvr,
+  getFeaturedMatchTvBonus,
   getMatchPerformanceStatChange,
   getOutOfPositionTooltip,
   getPlayerAgeStage,
@@ -112,7 +142,10 @@ import {
   POSITION_TACTICAL_ORDER,
   recordPlayerProgression,
   REFERENCE_CREST_PRESETS,
+  resolveLeagueEconomyModules,
   sanitizeClubCrestConfig,
+  selectFeaturedMatchId,
+  shouldShowClubTab,
 } from './calculations';
 import {
   ALL_COUNTRY_CODES,
@@ -134,12 +167,16 @@ import {
 import {
   advanceArcadePhase,
   applyClubConsumable,
+  applyOffseasonLoanRetention,
   approvePendingMember,
+  autoResolveUnansweredDilemmas,
   cancelDirectTransferOffer,
+  chooseYouthTrialPlayer,
   claimConsumablePackChoice,
   completeCurrentRound,
   countHumanManagers,
   createNewLeagueLobby,
+  deliverDilemmaToClub,
   discardClubConsumable,
   getArcadeRequiredReadyClubs,
   getArcadeRoundPhase,
@@ -148,9 +185,12 @@ import {
   leaveLeague,
   openPendingClubPack,
   placeBlindMarketBid,
+  processRoundDynamicSponsors,
   processSeasonRolloverCareerCycle,
   recordMinigameAttempt,
+  repayBankLoanEarly,
   requestJoinLeague,
+  resolveClubDilemma,
   resolveDailyMarketAndRotate,
   resolveDailyTrainingCutoff,
   resolveManualMarketAndRotate,
@@ -158,15 +198,25 @@ import {
   respondCpuOffer,
   revealPendingConsumablePack,
   sendDirectTransferOffer,
+  setLeagueEconomyModules,
   setLeagueFranchisePlayerEnabled,
   setLeagueGameMode,
+  settleDilemmaBetsAndTickEffects,
+  signDynamicSponsor,
+  signPrivateScoutPlayer,
   startCurrentRoundMatches,
   startLeagueSeason,
+  takeBankLoan,
+  terminateDynamicSponsor,
   toggleArcadeReady,
   togglePlayerForSale,
   transferLeagueAdmin,
+  triggerDemoDilemma,
+  triggerDemoScoutPrivateOffer,
+  triggerDemoYouthTrial,
   updateClubIdentity,
   upgradeClubStadium,
+  upgradeClubStaff,
 } from './leagueActions';
 import {
   applyMatchSettlement,
@@ -4285,4 +4335,785 @@ test('Consumables: retrocompatible migration, compact syncCodec v4 round-trip (o
   );
   assert.ok(playerModalHtml.includes(injuredFieldPlayer.name));
   assert.ok(playerModalHtml.includes('Fisioterapia'));
+});
+
+test('Economy Modules: 6 independent flags, lobby T1 lock, legacy migration, Club tab visibility & module coexistence', () => {
+  // 1. New leagues default all 6 economy flags to true
+  const lobby = createNewLeagueLobby({
+    leagueName: 'Liga Modular',
+    maxTeams: 10,
+    matchesPerDay: 1,
+    matchHours: ['20:00'],
+    marketSize: 16,
+    adminId: 'u_mod',
+    managerName: 'Admin',
+    clubName: 'Real Modular CF',
+    primaryColor: '#15803D',
+    secondaryColor: '#FFFFFF',
+  });
+  const mods = resolveLeagueEconomyModules(lobby);
+  assert.deepEqual(mods, {
+    dynamicTicketingEnabled: true,
+    dynamicSponsorsEnabled: true,
+    extraRevenueEnabled: true,
+    bankLoansEnabled: true,
+    clubStaffEnabled: true,
+    randomDilemmasEnabled: true,
+  });
+  assert.equal(shouldShowClubTab(lobby), true);
+
+  // 2. Flags can be toggled independently in Lobby T1
+  const onlyBank = setLeagueEconomyModules(lobby, {
+    clubStaffEnabled: false,
+    extraRevenueEnabled: false,
+  });
+  assert.equal(onlyBank.clubStaffEnabled, false);
+  assert.equal(onlyBank.bankLoansEnabled, true);
+  assert.equal(shouldShowClubTab(onlyBank), true);
+
+  const noClubTab = setLeagueEconomyModules(onlyBank, { bankLoansEnabled: false });
+  assert.equal(shouldShowClubTab(noClubTab), false);
+
+  // 3. Locked once season starts
+  const active = startLeagueSeason(noClubTab);
+  const attemptedChange = setLeagueEconomyModules(active, { bankLoansEnabled: true });
+  assert.equal(attemptedChange.bankLoansEnabled, false);
+
+  // 4. Legacy migration sets all 6 flags strictly to false
+  const legacyRaw = { ...lobby } as Record<string, unknown>;
+  delete legacyRaw.dynamicTicketingEnabled;
+  delete legacyRaw.dynamicSponsorsEnabled;
+  delete legacyRaw.extraRevenueEnabled;
+  delete legacyRaw.bankLoansEnabled;
+  delete legacyRaw.clubStaffEnabled;
+  delete legacyRaw.randomDilemmasEnabled;
+  const migrated = migrateLeagueState(legacyRaw as unknown as typeof lobby);
+  assert.deepEqual(resolveLeagueEconomyModules(migrated), {
+    dynamicTicketingEnabled: false,
+    dynamicSponsorsEnabled: false,
+    extraRevenueEnabled: false,
+    bankLoansEnabled: false,
+    clubStaffEnabled: false,
+    randomDilemmasEnabled: false,
+  });
+  assert.equal(shouldShowClubTab(migrated), false);
+
+  // 5. Coexistence: Marketing Director hides Merchandising in ClubTab when extraRevenueEnabled === false
+  const clubNoMerch = startLeagueSeason(
+    setLeagueEconomyModules(lobby, { extraRevenueEnabled: false })
+  );
+  const humanClub = clubNoMerch.clubs.find((c) => !c.isBot)!;
+  const clubTabHtml = renderToStaticMarkup(
+    React.createElement(ClubTab, {
+      league: clubNoMerch,
+      myClub: humanClub,
+      isDemo: false,
+      onUpgradeStaff: () => {},
+      onChooseYouthTrial: () => {},
+      onSignPrivateScout: () => {},
+      onTakeLoan: () => {},
+      onRepayLoanEarly: () => {},
+    })
+  );
+  assert.ok(clubTabHtml.includes('Director de Marketing'));
+  assert.equal(
+    clubTabHtml.includes('Merchandising'),
+    false,
+    'Marketing Director copy must hide Merchandising when extraRevenueEnabled === false'
+  );
+
+  // 6. Coexistence: Dilemma #38 requires Youth Director >= 1, and #14 falls back to budget when extraRevenueEnabled === false
+  const dil38Def = DILEMMAS_CATALOG.find((d) => d.number === 38)!;
+  const dil14Def = DILEMMAS_CATALOG.find((d) => d.number === 14)!;
+  assert.equal(dil38Def.conditions?.requiresStaffRole?.role, 'youthDirector');
+  assert.equal(dil38Def.conditions?.requiresStaffRole?.minLevel, 1);
+  // Without Youth Director Lv1, organic delivery must never pick #38 even if all other 57 are already seen
+  const allOthersSeen = DILEMMAS_CATALOG.filter((d) => d.number !== 38).map((d) => d.id);
+  const lgOnly38Left = {
+    ...clubNoMerch,
+    clubs: clubNoMerch.clubs.map((c) =>
+      c.id === humanClub.id ? { ...c, seenDilemmaIds: allOthersSeen } : c
+    ),
+  };
+  const organicPick = deliverDilemmaToClub(lgOnly38Left, humanClub.id, 2);
+  assert.ok(organicPick.deliveredMail);
+  assert.notEqual(
+    organicPick.deliveredMail!.dilemma!.dilemmaId,
+    dil38Def.id,
+    'Dilemma #38 must be excluded organically when Youth Director is Lv0'
+  );
+
+  const dil14 = deliverDilemmaToClub(clubNoMerch, humanClub.id, 2, {
+    forceDilemmaId: dil14Def.id,
+  });
+  assert.ok(dil14.deliveredMail, 'Dilemma #14 should still trigger without Merchandising using budget fallback');
+  assert.equal(
+    dil14.deliveredMail!.dilemma!.options[0].summary.includes('Merchandising'),
+    false,
+    'Dilemma #14 option summary should use fallback text without Merchandising'
+  );
+});
+
+test('Dynamic Ticketing: Match Appeal, price elasticity, <20% boycott, Lv2 cost & ZERO Efecto Caldera', () => {
+  // 1. Stadium Lv1 -> Lv2 cost is €750.000
+  assert.equal(STADIUM_LEVEL_2_UPGRADE_COST, 750_000);
+  assert.equal(calculateStadiumUpgradeCost(1), 750_000);
+
+  // 2. Match Appeal & elasticity across tiers
+  const lg = createDemoLeagueState('u_tick', 'Rubén', 'tick_seed');
+  const home = lg.clubs.find((c) => !c.isBot)!;
+  const awayHuman = { ...lg.clubs.find((c) => c.id !== home.id)!, isBot: false };
+  const appealNormal = calculateMatchAppeal(
+    { ...lg, clubs: lg.clubs.map((c) => (c.id === awayHuman.id ? awayHuman : c)) },
+    { ...home, fanHappiness: 60 },
+    awayHuman
+  );
+  assert.ok(appealNormal.score >= 50 && appealNormal.score <= 100);
+  assert.ok(appealNormal.factors.some((f) => f.label.includes('Rival humano')));
+
+  // Cold match (appeal 10): Low earns MORE than Abusive
+  const coldLow = calculateDynamicTicketing(1, 'low', 50, 10);
+  const coldAbusive = calculateDynamicTicketing(1, 'abusive', 50, 10);
+  assert.ok(
+    coldLow.gateReceipts > coldAbusive.gateReceipts,
+    `In cold match, Low (€${coldLow.gateReceipts}) must beat Abusive (€${coldAbusive.gateReceipts})`
+  );
+
+  // Club Day (appeal 90): Abusive earns MORE than Low
+  const hotLow = calculateDynamicTicketing(1, 'low', 80, 90);
+  const hotAbusive = calculateDynamicTicketing(1, 'abusive', 80, 90);
+  assert.ok(
+    hotAbusive.gateReceipts > hotLow.gateReceipts,
+    `In Club Day, Abusive (€${hotAbusive.gateReceipts}) must beat Low (€${hotLow.gateReceipts})`
+  );
+
+  // <20% boycott applies -35% on High & Abusive, NOT on Low/Normal
+  const highNoBoycott = calculateDynamicTicketing(2, 'high', 25, 50);
+  const highBoycott = calculateDynamicTicketing(2, 'high', 15, 50);
+  assert.equal(highNoBoycott.isBoycott, false);
+  assert.equal(highBoycott.isBoycott, true);
+  assert.ok(
+    Math.abs(highBoycott.attendance / highNoBoycott.attendance - 0.65) < 0.03,
+    'Boycott (<20%) must cut High ticket attendance by ~35%'
+  );
+  const normalBoycott = calculateDynamicTicketing(2, 'normal', 15, 50);
+  assert.equal(normalBoycott.isBoycott, false);
+
+  // 3. ZERO EFECTO CALDERA: varying fanHappiness (0% vs 100%) produces identical match result when dynamicTicketingEnabled === true
+  const match = lg.matches.find((m) => m.homeClubId === home.id && m.round === 1) ?? lg.matches[0];
+  const hClub = lg.clubs.find((c) => c.id === match.homeClubId)!;
+  const aClub = lg.clubs.find((c) => c.id === match.awayClubId)!;
+  const hPlayers = lg.players.filter((p) => p.ownerClubId === hClub.id);
+  const aPlayers = lg.players.filter((p) => p.ownerClubId === aClub.id);
+  const simLowHappy = simulateDeterministicMatch(
+    match,
+    { ...hClub, fanHappiness: 0 },
+    aClub,
+    hPlayers,
+    aPlayers,
+    lg.totalRounds || 18,
+    { dynamicTicketingEnabled: true }
+  );
+  const simHighHappy = simulateDeterministicMatch(
+    match,
+    { ...hClub, fanHappiness: 100 },
+    aClub,
+    hPlayers,
+    aPlayers,
+    lg.totalRounds || 18,
+    { dynamicTicketingEnabled: true }
+  );
+  assert.equal(simLowHappy.homeScore, simHighHappy.homeScore, 'No Efecto Caldera on homeScore');
+  assert.equal(simLowHappy.awayScore, simHighHappy.awayScore, 'No Efecto Caldera on awayScore');
+  assert.equal(
+    simLowHappy.timeline.length,
+    simHighHappy.timeline.length,
+    'No Efecto Caldera on match timeline'
+  );
+});
+
+test('Dynamic Sponsors: all 18 brands, free T1 slot, duration scaling, mini-missions, 2x termination & expiry mail', () => {
+  // 1. Exact catalog count: 18 unique sponsors
+  assert.equal(DYNAMIC_SPONSOR_CATALOG.length, 18);
+  assert.equal(new Set(DYNAMIC_SPONSOR_CATALOG.map((s) => s.id)).size, 18);
+
+  // 2. Duration scaling short (<=22) vs long (>22)
+  assert.equal(calculateDynamicSponsorDuration('short', 18, 1), 6);
+  assert.equal(calculateDynamicSponsorDuration('medium', 18, 1), 9);
+  assert.equal(calculateDynamicSponsorDuration('short', 38, 1), 10);
+  assert.equal(calculateDynamicSponsorDuration('medium', 38, 1), 18);
+  assert.equal(calculateDynamicSponsorDuration('short', 18, 16), 3); // capped by remaining rounds
+
+  // 3. New league T1 starts with 0 sponsors (free Lv1 slot)
+  const lobby = createNewLeagueLobby({
+    leagueName: 'Liga Sponsors',
+    maxTeams: 10,
+    matchesPerDay: 1,
+    matchHours: ['20:00'],
+    marketSize: 12,
+    adminId: 'u_sp',
+    managerName: 'Admin',
+    clubName: 'Sponsor United',
+    primaryColor: '#15803D',
+    secondaryColor: '#FFFFFF',
+  });
+  const started = startLeagueSeason(lobby);
+  const myClub = started.clubs.find((c) => !c.isBot)!;
+  assert.equal(myClub.dynamicSponsors?.length ?? 0, 0, 'T1 must start with free Lv1 dynamic sponsor slot');
+
+  // 4. Sign Estrella Sureña, block duplicate brand, block Lv2 brand at Lv1 stadium
+  const afterSign = signDynamicSponsor(started, myClub.id, 'sponsor_estrella_surena');
+  const clubSigned = afterSign.clubs.find((c) => c.id === myClub.id)!;
+  assert.equal(clubSigned.dynamicSponsors?.length, 1);
+  assert.equal(clubSigned.dynamicSponsors![0].id, 'sponsor_estrella_surena');
+
+  // Duplicate brand blocked even with 2 slots
+  const withLv2 = {
+    ...afterSign,
+    clubs: afterSign.clubs.map((c) => (c.id === myClub.id ? { ...c, stadiumLevel: 2 } : c)),
+  };
+  const dupAttempt = signDynamicSponsor(withLv2, myClub.id, 'sponsor_estrella_surena');
+  assert.equal(dupAttempt.clubs.find((c) => c.id === myClub.id)!.dynamicSponsors!.length, 1);
+
+  // 5. Early termination deducts 2x perRoundPayout & frees slot
+  const contract = clubSigned.dynamicSponsors![0];
+  const expectedPenalty = calculateSponsorTerminationPenalty(contract);
+  assert.equal(expectedPenalty, contract.perRoundPayout * 2);
+  const afterTerm = terminateDynamicSponsor(afterSign, myClub.id, contract.id);
+  const clubAfterTerm = afterTerm.clubs.find((c) => c.id === myClub.id)!;
+  assert.equal(clubAfterTerm.dynamicSponsors?.length ?? 0, 0);
+  assert.equal(clubAfterTerm.budget, clubSigned.budget - expectedPenalty);
+
+  // 6. Mini-mission completion (Bambo >= 65% happiness at expiry) & expiration mail
+  const withBambo = signDynamicSponsor(afterTerm, myClub.id, 'sponsor_bambo');
+  const preExpiry: typeof withBambo = {
+    ...withBambo,
+    clubs: withBambo.clubs.map((c) =>
+      c.id === myClub.id
+        ? {
+            ...c,
+            fanHappiness: 75,
+            dynamicSponsors: c.dynamicSponsors!.map((sp) => ({ ...sp, roundsRemaining: 1 })),
+          }
+        : c
+    ),
+  };
+  const preRank = new Map(preExpiry.clubs.map((c, idx) => [c.id, idx + 1]));
+  const myMatchR1 = preExpiry.matches.find(
+    (m) => m.round === 1 && (m.homeClubId === myClub.id || m.awayClubId === myClub.id)
+  )!;
+  const fakeSettledMatch = {
+    ...myMatchR1,
+    status: 'finished' as const,
+    homeScore: 2,
+    awayScore: 0,
+    timeline: [],
+  };
+  const processed = processRoundDynamicSponsors(
+    {
+      ...preExpiry,
+      matches: preExpiry.matches.map((m) => (m.id === myMatchR1.id ? fakeSettledMatch : m)),
+    },
+    [fakeSettledMatch],
+    preRank,
+    preRank,
+    false
+  );
+  const clubPost = processed.clubs.find((c) => c.id === myClub.id)!;
+  assert.equal(clubPost.dynamicSponsors?.length ?? 0, 0, 'Expired sponsor must be removed');
+  assert.equal(
+    clubPost.budget,
+    preExpiry.clubs.find((c) => c.id === myClub.id)!.budget + 280_000,
+    'Completed Bambo mission must credit €280.000 bonus'
+  );
+  assert.ok(
+    (clubPost.mailbox ?? []).some((m) => m.category === 'sponsor'),
+    'Sponsor expiration must deliver a sponsor mailbox message'
+  );
+});
+
+test('Extra Revenue: Merchandising formula & Partidazo TV selection/payout', () => {
+  const lg = createDemoLeagueState('u_extra', 'Rubén', 'extra_seed');
+  const myClub = lg.clubs.find((c) => !c.isBot)!;
+  const myPlayers = lg.players.filter((p) => p.ownerClubId === myClub.id);
+
+  // 1. Merchandising increases with Franchise Star and Marketing Director
+  const baseMerch = calculateClubMerchandising(lg, { ...myClub, fanHappiness: 60 }, myPlayers);
+  assert.ok(baseMerch.total > 0);
+  const withFranchise = myPlayers.map((p, idx) =>
+    idx === 0 ? { ...p, isFranchisePlayer: true } : p
+  );
+  const franchiseMerch = calculateClubMerchandising(
+    { ...lg, players: lg.players.map((p) => withFranchise.find((w) => w.id === p.id) ?? p) },
+    { ...myClub, fanHappiness: 60 },
+    withFranchise
+  );
+  assert.ok(franchiseMerch.franchiseBonus > 0);
+  assert.ok(franchiseMerch.total > baseMerch.total);
+
+  const mktMerch = calculateClubMerchandising(
+    lg,
+    {
+      ...myClub,
+      fanHappiness: 60,
+      staff: {
+        fitnessCoach: 0,
+        chiefScout: 0,
+        chiefMedic: 0,
+        marketingDirector: 5,
+        youthDirector: 0,
+        assistantCoach: 0,
+      },
+    },
+    myPlayers
+  );
+  assert.equal(mktMerch.marketingMult, 1.75);
+  assert.ok(mktMerch.total > baseMerch.total);
+
+  // 2. Partidazo TV prioritizes Human vs Human clash when present
+  const r1Match = lg.matches.find((m) => m.round === 1 && m.homeClubId === myClub.id) ?? lg.matches[0];
+  const withTwoHumans = {
+    ...lg,
+    clubs: lg.clubs.map((c) =>
+      c.id === r1Match.homeClubId || c.id === r1Match.awayClubId ? { ...c, isBot: false } : c
+    ),
+  };
+  assert.equal(selectFeaturedMatchId(withTwoHumans, 1), r1Match.id);
+
+  const tvBonus = getFeaturedMatchTvBonus(withTwoHumans);
+  assert.ok(tvBonus >= 180_000 && tvBonus <= 300_000);
+});
+
+test('Banking & 5 Equilibrium Locks: 4 banks, rates, max 1 loan, 65% retention, sprint lock, 55% solvency, early repay & negative lock', () => {
+  assert.equal(BANK_CATALOG.length, 4);
+  const lg = createDemoLeagueState('u_bank', 'Rubén', 'bank_seed');
+  const myClub = lg.clubs.find((c) => !c.isBot)!;
+  const myPlayers = lg.players.filter((p) => p.ownerClubId === myClub.id);
+
+  // Fluctuating rates deterministic in range
+  for (const bank of BANK_CATALOG) {
+    const rate = getBankInterestRateForRound(lg.id, 1, 1, bank.id);
+    assert.ok(rate.ratePct >= bank.minInterestPct && rate.ratePct <= bank.maxInterestPct);
+  }
+
+  // Lock 4: Solvency > 55% rejected with exact message
+  const brokeIncomeLg: typeof lg = {
+    ...lg,
+    clubs: lg.clubs.map((c) =>
+      c.id === myClub.id ? { ...c, stadiumLevel: 5, dynamicSponsors: [], sponsors: [], fanHappiness: 0 } : c
+    ),
+  };
+  const insolventEval = evaluateLoanOffer(
+    brokeIncomeLg,
+    brokeIncomeLg.clubs.find((c) => c.id === myClub.id)!,
+    myPlayers,
+    'bank_bbvia',
+    5_000_000
+  );
+  assert.equal(insolventEval.eligible, false);
+  assert.equal(insolventEval.reason, 'Ingresos insuficientes para asumir esta cuota');
+
+  // Lock 3: <= 4 rounds remaining blocks everything except Caja Vecinal
+  const sprintLg: typeof lg = {
+    ...lg,
+    currentRound: lg.totalRounds - BANK_CONSTRAINTS.finalSprintRemainingRoundsLock,
+    clubs: lg.clubs.map((c) => (c.id === myClub.id ? { ...c, stadiumLevel: 5, fanHappiness: 80 } : c)),
+  };
+  const sprintClub = sprintLg.clubs.find((c) => c.id === myClub.id)!;
+  const cantabriaSprint = evaluateLoanOffer(sprintLg, sprintClub, myPlayers, 'bank_cantabria', 1_500_000);
+  assert.equal(cantabriaSprint.eligible, false);
+  const vecinalSprint = evaluateLoanOffer(sprintLg, sprintClub, myPlayers, 'bank_caja_vecinal', 500_000);
+  assert.equal(vecinalSprint.eligible, true);
+
+  // Take a valid loan & verify Lock 1 (max 1 active loan)
+  const lv3Lg: typeof lg = {
+    ...lg,
+    clubs: lg.clubs.map((c) => (c.id === myClub.id ? { ...c, stadiumLevel: 3, fanHappiness: 80 } : c)),
+  };
+  const afterLoan = takeBankLoan(lv3Lg, myClub.id, 'bank_caja_vecinal', 500_000);
+  const clubLoaned = afterLoan.clubs.find((c) => c.id === myClub.id)!;
+  assert.ok(clubLoaned.loan);
+  assert.equal(clubLoaned.budget, myClub.budget + 500_000);
+  const secondLoanEval = evaluateLoanOffer(afterLoan, clubLoaned, myPlayers, 'bank_caja_vecinal', 500_000);
+  assert.equal(secondLoanEval.eligible, false);
+
+  // Lock 2: Offseason retention capped at 65% of prize and keeps remaining debt
+  const bigDebtLoan = {
+    ...clubLoaned.loan!,
+    remainingPrincipal: 1_000_000,
+    remainingInterest: 200_000,
+    remainingInstallments: 6,
+  };
+  const retention = applyOffseasonLoanRetention({ ...clubLoaned, loan: bigDebtLoan }, 1_000_000, true);
+  assert.equal(retention.retained, 650_000, 'Must retain at most 65% of season prize');
+  assert.equal(retention.netPrize, 350_000);
+  assert.ok(retention.updatedClub.loan, 'Remaining debt must carry over to next season');
+
+  // Lock 5a: Early repayment charges remainingPrincipal + 25% remainingInterest
+  const payoff = calculateEarlyRepaymentAmount(clubLoaned.loan!);
+  assert.equal(
+    payoff.payoffAmount,
+    clubLoaned.loan!.remainingPrincipal + Math.round(clubLoaned.loan!.remainingInterest * 0.25)
+  );
+  const afterRepay = repayBankLoanEarly(afterLoan, myClub.id);
+  const clubRepaid = afterRepay.clubs.find((c) => c.id === myClub.id)!;
+  assert.equal(clubRepaid.loan, undefined);
+  assert.equal(clubRepaid.budget, clubLoaned.budget - payoff.payoffAmount);
+
+  // Lock 5b: Negative budget blocks bids, direct offers, stadium & staff upgrades
+  const negLg: typeof lg = {
+    ...lg,
+    clubs: lg.clubs.map((c) => (c.id === myClub.id ? { ...c, budget: -50_000 } : c)),
+  };
+  const freeAgent = negLg.players.find((p) => p.ownerClubId === null)!;
+  assert.equal(
+    placeBlindMarketBid(negLg, myClub.id, freeAgent.id, freeAgent.marketValue).marketBids.length,
+    0
+  );
+  assert.equal(
+    upgradeClubStadium(negLg, myClub.id).clubs.find((c) => c.id === myClub.id)!.stadiumLevel,
+    myClub.stadiumLevel
+  );
+  assert.equal(
+    getClubStaffLevel(
+      upgradeClubStaff(negLg, myClub.id, 'fitnessCoach').clubs.find((c) => c.id === myClub.id)!.staff,
+      'fitnessCoach',
+      true
+    ),
+    0
+  );
+});
+
+test('Club Staff: all 6 permanent roles (€0 upkeep), Fitness, Scout, Medic, Marketing, Youth Trial & Assistant Coach', () => {
+  assert.equal(STAFF_CATALOG.length, 6);
+  for (const s of STAFF_CATALOG) {
+    assert.equal(s.maintenanceCostPerRound, 0, `${s.role} must have €0 per-round upkeep`);
+  }
+
+  let lg = createDemoLeagueState('u_staff', 'Rubén', 'staff_seed');
+  const myClubId = lg.clubs.find((c) => !c.isBot)!.id;
+  lg = {
+    ...lg,
+    clubs: lg.clubs.map((c) => (c.id === myClubId ? { ...c, budget: 50_000_000 } : c)),
+  };
+
+  // 1. Fitness Coach multiplicative drain does NOT alter ENERGY_BALANCE.FULL_MATCH_ENERGY_DRAIN
+  assert.equal(ENERGY_BALANCE.FULL_MATCH_ENERGY_DRAIN, 3.5);
+  assert.equal(computeMatchStaminaDelta(90, 0.5), -1.75);
+  assert.equal(ENERGY_BALANCE.FULL_MATCH_ENERGY_DRAIN, 3.5);
+
+  // 2. Chief Scout: N1 thermometer, N2 -12% salary, N3 95% min bid & -5% discount, N4 Private Agenda
+  for (let i = 0; i < 4; i++) {
+    lg = upgradeClubStaff(lg, myClubId, 'chiefScout');
+  }
+  const scoutClub = lg.clubs.find((c) => c.id === myClubId)!;
+  assert.equal(getClubStaffLevel(scoutClub.staff, 'chiefScout', true), 4);
+
+  const freeAgent = lg.players.find((p) => p.ownerClubId === null)!;
+  const minBid95 = getClubMinBidAmount(freeAgent, scoutClub, true);
+  assert.equal(minBid95, Math.round(freeAgent.marketValue * 0.95));
+
+  // Thermometer qualitative levels + minBid 95% accepted + -5% final cost & -12% salary on win
+  assert.equal(getAuctionCompetitionThermometer([], freeAgent.id).level, 'calm');
+  const bid1 = placeBlindMarketBid(
+    {
+      ...lg,
+      clubs: lg.clubs.map((c) => (c.isBot ? { ...c, budget: 0 } : c)),
+    },
+    myClubId,
+    freeAgent.id,
+    minBid95
+  );
+  assert.equal(getAuctionCompetitionThermometer(bid1.marketBids, freeAgent.id).level, 'interest');
+  const budgetBeforeBidWin = bid1.clubs.find((c) => c.id === myClubId)!.budget;
+  const resolvedBid = resolveDailyMarketAndRotate(bid1);
+  const signedPlayer = resolvedBid.players.find((p) => p.id === freeAgent.id)!;
+  assert.equal(signedPlayer.ownerClubId, myClubId);
+  assert.equal(
+    resolvedBid.clubs.find((c) => c.id === myClubId)!.budget,
+    budgetBeforeBidWin - Math.round(minBid95 * 0.95),
+    'Chief Scout N3 must discount winning market bid final cost by -5%'
+  );
+  assert.ok(
+    signedPlayer.seasonSalary < freeAgent.seasonSalary,
+    'Chief Scout N2 must discount negotiated salary by -12%'
+  );
+
+  // Private Agenda offer & signing
+  const withPrivate = triggerDemoScoutPrivateOffer(resolvedBid, myClubId);
+  const privOffer = withPrivate.clubs.find((c) => c.id === myClubId)!.scoutPrivateOffer!;
+  assert.ok(privOffer);
+  const afterPrivSign = signPrivateScoutPlayer(withPrivate, myClubId);
+  assert.equal(afterPrivSign.clubs.find((c) => c.id === myClubId)!.scoutPrivateOffer, undefined);
+  assert.ok(afterPrivSign.players.some((p) => p.id === privOffer.player.id && p.ownerClubId === myClubId));
+
+  // 3. Chief Medic tables (injury reduction & knock relapse without altering injury duration)
+  assert.equal(STAFF_EFFECT_TABLES.medicInjuryRiskMultiplier[5], 0.6);
+  assert.equal(STAFF_EFFECT_TABLES.medicKnockRelapseProb[3], 0.22);
+  assert.equal(STAFF_EFFECT_TABLES.medicKnockRelapseProb[5], 0.15);
+
+  // 4. Marketing Director loss happiness cushion
+  const lossBase = calculateFanHappinessDelta('loss', 'normal', true, {
+    dynamicTicketingEnabled: true,
+    marketingDirectorLevel: 0,
+  });
+  const lossLv5 = calculateFanHappinessDelta('loss', 'normal', true, {
+    dynamicTicketingEnabled: true,
+    marketingDirectorLevel: 5,
+  });
+  assert.equal(lossLv5, lossBase + 2);
+
+  // 5. Youth Director 3-to-1 Trial (anti-reroll + promotion)
+  let withYouth = upgradeClubStaff(afterPrivSign, myClubId, 'youthDirector');
+  withYouth = triggerDemoYouthTrial(withYouth, myClubId);
+  const trial = withYouth.clubs.find((c) => c.id === myClubId)!.youthTrial!;
+  assert.equal(trial.candidates.length, 3);
+  const chosenId = trial.candidates[1].id;
+  const afterTrialPick = chooseYouthTrialPlayer(withYouth, myClubId, chosenId);
+  assert.equal(afterTrialPick.clubs.find((c) => c.id === myClubId)!.youthTrial, undefined);
+  assert.ok(afterTrialPick.players.some((p) => p.id === chosenId && p.ownerClubId === myClubId));
+
+  // 6. Assistant Coach: U23 +2 prob & -5% same-line softening coexisting with Role Fit (0%)
+  const compatBase = getPositionCompatibility('LI', 'LD', false, 0);
+  const compatAst5 = getPositionCompatibility('LI', 'LD', false, 5);
+  const compatRoleFit = getPositionCompatibility('LI', 'LD', true, 5);
+  assert.equal(compatBase.penaltyPct, 5);
+  assert.equal(compatAst5.penaltyPct, 3);
+  assert.equal(compatRoleFit.penaltyPct, 0);
+  assert.equal(applyAgeWeightedStatGain(1, 20, () => 0.5, 0.55), 2);
+});
+
+test('Random Club Dilemmas: exact 58 unique entries across 8 categories, organic cadence, anti-repeat, bets & auto-resolve', () => {
+  // 1. Catalog completeness: 58 unique dilemmas across 8 categories
+  assert.equal(DILEMMAS_CATALOG.length, 58, `Expected 58 dilemmas, got ${DILEMMAS_CATALOG.length}`);
+  assert.equal(new Set(DILEMMAS_CATALOG.map((d) => d.id)).size, 58);
+  assert.equal(new Set(DILEMMAS_CATALOG.map((d) => d.category)).size, 8);
+  for (const d of DILEMMAS_CATALOG) {
+    assert.ok(d.options.length >= 2 && d.options.length <= 3, `Dilemma ${d.id} must have 2-3 options`);
+    assert.ok(
+      d.options.some((o) => o.id === d.defaultOptionId),
+      `Dilemma ${d.id} defaultOptionId must match an option`
+    );
+  }
+
+  // 2. Organic cadence: 0 / 0 / 18% / 42% / 72% / 100%
+  assert.equal(getDilemmaTriggerProbability(1), 0);
+  assert.equal(getDilemmaTriggerProbability(2), 0.18);
+  assert.equal(getDilemmaTriggerProbability(3), 0.42);
+  assert.equal(getDilemmaTriggerProbability(4), 0.72);
+  assert.equal(getDilemmaTriggerProbability(5), 1.0);
+
+  // 3. Delivery, anti-repeat, resolution & post-match bet (#1 Prima del Presidente)
+  const lg = createDemoLeagueState('u_dil', 'Rubén', 'dil_seed');
+  const myClub = lg.clubs.find((c) => !c.isBot)!;
+  const dil1Def = DILEMMAS_CATALOG.find((d) => d.number === 1)!;
+  const dil8Def = DILEMMAS_CATALOG.find((d) => d.number === 8)!;
+
+  const deliv1 = deliverDilemmaToClub(lg, myClub.id, 1, { forceDilemmaId: dil1Def.id });
+  assert.ok(deliv1.deliveredMail);
+  const clubWithDil1 = deliv1.league.clubs.find((c) => c.id === myClub.id)!;
+  assert.ok((clubWithDil1.seenDilemmaIds ?? []).includes(dil1Def.id));
+
+  // Resolve option A (bet: win +€350K & +8% happy, else -4% happy)
+  const resolved1 = resolveClubDilemma(deliv1.league, myClub.id, deliv1.deliveredMail!.id, 'a');
+  assert.equal(resolved1.ok, true);
+  const clubWithBet = resolved1.league.clubs.find((c) => c.id === myClub.id)!;
+  assert.equal(clubWithBet.pendingDilemmaBets?.length, 1);
+
+  // Settle bet after a win
+  const r1Match = resolved1.league.matches.find(
+    (m) => m.round === 1 && (m.homeClubId === myClub.id || m.awayClubId === myClub.id)
+  )!;
+  const wonMatch = {
+    ...r1Match,
+    status: 'finished' as const,
+    homeScore: r1Match.homeClubId === myClub.id ? 2 : 0,
+    awayScore: r1Match.awayClubId === myClub.id ? 2 : 0,
+    timeline: [],
+  };
+  const settledBetLg = settleDilemmaBetsAndTickEffects(
+    {
+      ...resolved1.league,
+      matches: resolved1.league.matches.map((m) => (m.id === r1Match.id ? wonMatch : m)),
+    },
+    [wonMatch],
+    false
+  );
+  const clubPostBet = settledBetLg.clubs.find((c) => c.id === myClub.id)!;
+  assert.equal(clubPostBet.pendingDilemmaBets?.length ?? 0, 0);
+  assert.equal(clubPostBet.budget, clubWithBet.budget + 350_000);
+
+  // 4. Auto-resolution of unanswered dilemmas when round starts
+  const deliv2 = deliverDilemmaToClub(settledBetLg, myClub.id, 2, { forceDilemmaId: dil8Def.id });
+  assert.ok(deliv2.deliveredMail);
+  const autoResolved = autoResolveUnansweredDilemmas(deliv2.league);
+  const autoMail = autoResolved.clubs
+    .find((c) => c.id === myClub.id)!
+    .mailbox!.find((m) => m.id === deliv2.deliveredMail!.id)!;
+  assert.ok(autoMail.dilemma?.resolvedOptionId);
+  assert.equal(autoMail.dilemma?.autoResolved, true);
+});
+
+test('Compact v4 syncCodec round-trip (economy fields + folded dilemmas + negotiated salary) & SSR Smoke Tests', () => {
+  let lg = createDemoLeagueState('u_codec_ec', 'Rubén', 'codec_ec_seed');
+  const myClubId = lg.clubs.find((c) => !c.isBot)!.id;
+  lg = {
+    ...lg,
+    clubs: lg.clubs.map((c) => (c.id === myClubId ? { ...c, stadiumLevel: 3, fanHappiness: 80, budget: 25_000_000 } : c)),
+  };
+  lg = upgradeClubStaff(lg, myClubId, 'chiefScout');
+  lg = upgradeClubStaff(lg, myClubId, 'chiefScout');
+  lg = upgradeClubStaff(lg, myClubId, 'marketingDirector');
+  lg = takeBankLoan(lg, myClubId, 'bank_caja_vecinal', 500_000);
+  lg = triggerDemoYouthTrial(lg, myClubId);
+  lg = triggerDemoScoutPrivateOffer(lg, myClubId);
+  lg = triggerDemoDilemma(lg, myClubId);
+
+  // Negotiated salary on a squad player
+  const myFirstPlayer = lg.players.find((p) => p.ownerClubId === myClubId)!;
+  const negotiatedSalary = Math.round(myFirstPlayer.seasonSalary * 0.88);
+  lg = {
+    ...lg,
+    players: lg.players.map((p) =>
+      p.id === myFirstPlayer.id ? { ...p, seasonSalary: negotiatedSalary } : p
+    ),
+  };
+
+  // Encode & Decode via syncCodec v4
+  const packed = packStateSnapshot(lg);
+  const decodedRaw = unpackStateSnapshot(packed);
+  assert.ok(decodedRaw, 'unpackStateSnapshot must return decoded LeagueState');
+  const decoded = decodedRaw!;
+  const wire = JSON.parse(packed.json) as { clubs: Record<string, unknown>[] };
+
+  const restoredClub = decoded.clubs.find((c) => c.id === myClubId)!;
+  const origClub = lg.clubs.find((c) => c.id === myClubId)!;
+  assert.deepEqual(restoredClub.staff, origClub.staff);
+  assert.deepEqual(restoredClub.loan, origClub.loan);
+  assert.equal(restoredClub.dynamicSponsors?.length, origClub.dynamicSponsors?.length);
+  assert.equal(restoredClub.youthTrial?.candidates.length, 3);
+  assert.equal(restoredClub.scoutPrivateOffer?.player.id, origClub.scoutPrivateOffer?.player.id);
+  assert.equal(
+    decoded.players.find((p) => p.id === myFirstPlayer.id)!.seasonSalary,
+    negotiatedSalary,
+    'Chief Scout negotiated salary must survive v4 codec round-trip'
+  );
+  assert.ok(
+    (restoredClub.mailbox ?? []).some((m) => m.category === 'dilemma' && m.dilemma?.options.length),
+    'Folded dilemma mail must reconstruct losslessly from DILEMMAS_CATALOG'
+  );
+
+  // Bots must have 0 extra economy wire keys
+  const botWire = wire.clubs.find((c) => c.isBot)!;
+  assert.equal(botWire._st, undefined);
+  assert.equal(botWire._ln, undefined);
+  assert.equal(botWire._ds, undefined);
+  assert.equal(botWire._dm, undefined);
+
+  // SSR Smoke Tests for all new/updated views
+  const myPlayers = decoded.players.filter((p) => p.ownerClubId === myClubId);
+
+  const clubTabHtml = renderToStaticMarkup(
+    React.createElement(ClubTab, {
+      league: decoded,
+      myClub: restoredClub,
+      isDemo: true,
+      onUpgradeStaff: () => {},
+      onChooseYouthTrial: () => {},
+      onSignPrivateScout: () => {},
+      onTakeLoan: () => {},
+      onRepayLoanEarly: () => {},
+      onDemoTriggerDilemma: () => {},
+      onDemoTriggerYouthTrial: () => {},
+      onDemoTriggerPrivateScout: () => {},
+    })
+  );
+  assert.ok(clubTabHtml.includes('Cuerpo Técnico'));
+  assert.ok(clubTabHtml.includes('Banca y Créditos'));
+  assert.ok(clubTabHtml.includes('Pruebas del Equipo B'));
+
+  const stadiumTabHtml = renderToStaticMarkup(
+    React.createElement(StadiumTab, {
+      league: decoded,
+      myClub: restoredClub,
+      onUpgradeStadium: () => {},
+      onChangeTicketPrice: () => {},
+      onSignSponsor: () => {},
+      onSignDynamicSponsor: () => {},
+      onTerminateDynamicSponsor: () => {},
+    })
+  );
+  assert.ok(stadiumTabHtml.includes('Patrocinadores Vivos y Mini-Misiones'));
+  assert.ok(stadiumTabHtml.includes('Bambo Panadería'));
+
+  const mailboxHtml = renderToStaticMarkup(
+    React.createElement(ClubMailboxModal, {
+      leagueId: decoded.id,
+      club: restoredClub,
+      clubPlayers: myPlayers,
+      readIds: new Set<string>(),
+      dilemmasEnabled: true,
+      onMarkRead: () => {},
+      onResolveDilemma: () => {},
+      onClose: () => {},
+    })
+  );
+  assert.ok(mailboxHtml.includes('DILEMA'));
+
+  // MatchSummaryView full economic breakdown smoke test
+  const sampleMatch = decoded.matches[0];
+  const hClub = decoded.clubs.find((c) => c.id === sampleMatch.homeClubId)!;
+  const aClub = decoded.clubs.find((c) => c.id === sampleMatch.awayClubId)!;
+  const matchWithFullEcon = {
+    ...sampleMatch,
+    status: 'finished' as const,
+    homeScore: 2,
+    awayScore: 1,
+    economics: {
+      home: {
+        clubId: hClub.id,
+        attendance: 8200,
+        gateReceipts: 164_000,
+        sponsorIncome: 133_000,
+        sponsorMissionBonus: 280_000,
+        merchandisingIncome: 42_000,
+        tvBonusIncome: 200_000,
+        salaryExpense: 120_000,
+        loanPaymentExpense: 55_000,
+        netBalance: 644_000,
+        fanHappinessDelta: 4,
+      },
+      away: {
+        clubId: aClub.id,
+        attendance: 0,
+        gateReceipts: 0,
+        sponsorIncome: 100_000,
+        merchandisingIncome: 30_000,
+        tvBonusIncome: 200_000,
+        salaryExpense: 100_000,
+        netBalance: 230_000,
+        fanHappinessDelta: -2,
+      },
+    },
+  };
+  const summaryHtml = renderToStaticMarkup(
+    React.createElement(MatchSummaryView, {
+      match: matchWithFullEcon,
+      homeClub: hClub,
+      awayClub: aClub,
+      homePlayers: decoded.players.filter((p) => p.ownerClubId === hClub.id),
+      awayPlayers: decoded.players.filter((p) => p.ownerClubId === aClub.id),
+      myClubId: hClub.id,
+      canSettle: false,
+      isFeaturedMatch: true,
+      extraRevenueEnabled: true,
+      settledClicked: true,
+      onSettleRound: () => {},
+      onClose: () => {},
+    })
+  );
+  assert.ok(summaryHtml.includes('PARTIDAZO TV'));
+  assert.ok(summaryHtml.includes('Merchandising'));
+  assert.ok(summaryHtml.includes('Cuota Crédito'));
+  assert.ok(summaryHtml.includes('Prima misión'));
 });

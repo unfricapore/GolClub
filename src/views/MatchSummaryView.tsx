@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Award, BarChart3, Check, Crown, FastForward, Play, TrendingDown, TrendingUp, Users } from 'lucide-react';
+import { Award, BarChart3, Check, Crown, FastForward, Play, TrendingDown, TrendingUp, Tv, Users } from 'lucide-react';
 import type { Club, MatchPlayerRating, MatchRecord, Player } from '../types/game';
 import {
   formatExactMoney,
@@ -23,6 +23,8 @@ interface MatchSummaryViewProps {
   myClubId: string;
   canSettle: boolean;
   isArcade?: boolean;
+  isFeaturedMatch?: boolean;
+  extraRevenueEnabled?: boolean;
   arcadeReady?: ArcadeReadyControlProps;
   settledClicked: boolean;
   busyAction?: string | null;
@@ -103,6 +105,8 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
   myClubId,
   canSettle,
   isArcade = false,
+  isFeaturedMatch = false,
+  extraRevenueEnabled = false,
   arcadeReady,
   settledClicked,
   busyAction,
@@ -447,9 +451,17 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
       <div className="p-4 bg-[#14231B] border border-[#2A4236] rounded-xl">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h4 className="font-display text-xl font-bold text-white">
-              Resumen Post-Partido · Jornada {match.round}
-            </h4>
+            <div className="flex flex-wrap items-center gap-2">
+              <h4 className="font-display text-xl font-bold text-white">
+                Resumen Post-Partido · Jornada {match.round}
+              </h4>
+              {(isFeaturedMatch || (myEcon?.tvBonusIncome ?? 0) > 0) && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#FEF3C7]/15 border border-[#F5C84B]/55 text-[#FDE047] font-mono text-[10px] font-bold">
+                  <Tv className="w-3 h-3" />
+                  PARTIDAZO TV
+                </span>
+              )}
+            </div>
             <p className="text-xs text-[#9BB0A4]">
               {settledClicked
                 ? isArcade
@@ -572,7 +584,7 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
         )}
 
         {myEcon && (
-          <div className="mt-3 pt-3 border-t border-[#24372D] grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs font-mono tabular-nums">
+          <div className="mt-3 pt-3 border-t border-[#24372D] grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 text-xs font-mono tabular-nums">
             <div>
               <div className="text-[#8DA497]">Taquilla ({myEcon.attendance.toLocaleString('es-ES')} esp.)</div>
               <div className="text-[#86EFAC] font-bold">+{formatExactMoney(myEcon.gateReceipts)}</div>
@@ -580,11 +592,40 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
             <div>
               <div className="text-[#8DA497]">Patrocinadores</div>
               <div className="text-[#86EFAC] font-bold">+{formatExactMoney(myEcon.sponsorIncome)}</div>
+              {(myEcon.sponsorMissionBonus ?? 0) > 0 && (
+                <div className="text-[10px] text-[#FDE047]">
+                  Prima misión +{formatExactMoney(myEcon.sponsorMissionBonus ?? 0)}
+                </div>
+              )}
             </div>
+            {(extraRevenueEnabled || (myEcon.merchandisingIncome ?? 0) > 0) && (
+              <div>
+                <div className="text-[#8DA497]">Merchandising</div>
+                <div className="text-[#86EFAC] font-bold">
+                  +{formatExactMoney(myEcon.merchandisingIncome ?? 0)}
+                </div>
+              </div>
+            )}
+            {(myEcon.tvBonusIncome ?? 0) > 0 && (
+              <div>
+                <div className="text-[#FDE047]">Partidazo TV</div>
+                <div className="text-[#FDE047] font-bold">
+                  +{formatExactMoney(myEcon.tvBonusIncome ?? 0)}
+                </div>
+              </div>
+            )}
             <div>
               <div className="text-[#8DA497]">Salarios Jornada</div>
               <div className="text-[#FCA5A5] font-bold">-{formatExactMoney(myEcon.salaryExpense)}</div>
             </div>
+            {(myEcon.loanPaymentExpense ?? 0) > 0 && (
+              <div>
+                <div className="text-[#8DA497]">Cuota Crédito</div>
+                <div className="text-[#FCA5A5] font-bold">
+                  -{formatExactMoney(myEcon.loanPaymentExpense ?? 0)}
+                </div>
+              </div>
+            )}
             <div>
               <div className="text-[#8DA497]">Balance Neto</div>
               <div className={`font-bold ${myEcon.netBalance >= 0 ? 'text-[#FDE047]' : 'text-[#FCA5A5]'}`}>

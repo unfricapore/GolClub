@@ -10,6 +10,7 @@ import {
   ListOrdered,
   Play,
   Trophy,
+  Tv,
 } from 'lucide-react';
 import type { Club, LeagueState, MatchRecord } from '../types/game';
 import {
@@ -408,7 +409,7 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
                     className={`px-4 sm:px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${isMine ? 'bg-[var(--bg-highlight)]/80' : ''
                       }`}
                   >
-                    <div className="flex items-center justify-between sm:justify-start gap-2 text-[11px] font-mono text-[var(--text-muted)] sm:w-32 shrink-0">
+                    <div className="flex items-center justify-between sm:justify-start gap-2 text-[11px] font-mono text-[var(--text-muted)] sm:w-40 shrink-0 flex-wrap">
                       <span className="font-bold text-[var(--text-primary)]">J{m.round}</span>
                       <span>
                         {isArcade && m.status === 'scheduled'
@@ -417,6 +418,12 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
                             : 'Modo Arcade'
                           : formatMatchDate(m.scheduledAt)}
                       </span>
+                      {league.extraRevenueEnabled && league.featuredMatchId === m.id && (
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#FEF3C7] dark:bg-[#2B2210] border border-[#D97706]/55 text-[#92400E] dark:text-[#FDE047] text-[9px] font-bold leading-none">
+                          <Tv className="w-2.5 h-2.5" />
+                          TV
+                        </span>
+                      )}
                     </div>
 
                     <div className="flex-1 grid grid-cols-[1fr_auto_1fr] items-center gap-2 sm:gap-3 min-w-0">

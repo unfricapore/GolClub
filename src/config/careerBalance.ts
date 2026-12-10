@@ -123,10 +123,16 @@ export function getAgeStatGainWeights(age: number): AgeStatGainWeights {
 export function applyAgeWeightedStatGain(
   baseGain: number,
   age: number,
-  rng: () => number
+  rng: () => number,
+  youngBonusProbOverride?: number
 ): number {
   if (baseGain <= 0) return baseGain;
   const { gainProb, bonusExtraPointProb } = getAgeStatGainWeights(age);
+  const effectiveBonusProb =
+    age < AGE_STAT_GAIN_CURVE.prospect.maxAgeExclusive &&
+    typeof youngBonusProbOverride === 'number'
+      ? Math.max(0, Math.min(1, youngBonusProbOverride))
+      : bonusExtraPointProb;
 
   let total = 0;
   for (let i = 0; i < baseGain; i++) {
@@ -134,7 +140,7 @@ export function applyAgeWeightedStatGain(
       total += 1;
     }
   }
-  if (total > 0 && bonusExtraPointProb > 0 && rng() < bonusExtraPointProb) {
+  if (total > 0 && effectiveBonusProb > 0 && rng() < effectiveBonusProb) {
     total += 1;
   }
   return total;
@@ -277,8 +283,9 @@ export function getEnergyPerformanceMultiplier(stamina?: number): number {
  * - minutesPlayed > 0: drains ~FULL_MATCH_ENERGY_DRAIN * (minutesPlayed / 90) (0.5% precision)
  * - minutesPlayed === 0: recovers +benchRecovery
  */
-export function computeMatchStaminaDelta(minutesPlayed: number): number {
+export function computeMatchStaminaDelta(minutesPlayed: number, drainMultiplier = 1): number {
   if (minutesPlayed <= 0) return ENERGY_BALANCE.benchRecovery;
-  const scaled = ENERGY_BALANCE.FULL_MATCH_ENERGY_DRAIN * (minutesPlayed / 90);
-  return -Math.max(0.5, Math.round(scaled * 2) / 2);
+  const safeMult = Math.max(0.1, Math.min(2, drainMultiplier));
+  const scaled = ENERGY_BALANCE.FULL_MATCH_ENERGY_DRAIN * (minutesPlayed / 90) * safeMult;
+  return -Math.max(0.25, Math.round(scaled * 4) / 4);
 }
