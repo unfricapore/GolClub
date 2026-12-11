@@ -8,6 +8,7 @@ import {
   Target,
   Trash2,
   Tv,
+  X,
 } from 'lucide-react';
 import type { Club, LeagueState, TicketPriceLevel } from '../types/game';
 import {
@@ -21,6 +22,9 @@ import {
   calculateStadiumUpgradeCost,
   formatExactMoney,
   getClubRecurringPerRoundBreakdown,
+  getDynamicSponsorMissionDisplay,
+  getTierFromOvr,
+  sortStandings,
   SPONSOR_CATALOG,
   TICKET_PRICES,
 } from '../engine/calculations';
@@ -149,6 +153,23 @@ export const StadiumTab: React.FC<StadiumTabProps> = ({
 
   const maxSponsorSlots = calculateMaxSponsorSlots(myClub.stadiumLevel);
   const activeDynamicSponsors = myClub.dynamicSponsors ?? [];
+
+  const missionDisplayCtx = useMemo(() => {
+    const standings = sortStandings(league.clubs);
+    const rankIdx = standings.findIndex((c) => c.id === myClub.id);
+    const starterSet = new Set(myClub.tactics.starterIds.filter((id): id is string => Boolean(id)));
+    const hasGoldOrDiamondStarter = myPlayers.some((p) => {
+      if (!starterSet.has(p.id)) return false;
+      const tier = getTierFromOvr(p.ovr);
+      return tier === 'gold' || tier === 'diamond';
+    });
+    return {
+      currentRank: rankIdx >= 0 ? rankIdx + 1 : undefined,
+      totalTeams: standings.length,
+      currentFanHappiness: myClub.fanHappiness,
+      hasGoldOrDiamondStarter,
+    };
+  }, [league.clubs, myClub.fanHappiness, myClub.id, myClub.tactics.starterIds, myPlayers]);
 
   const filteredDynamicCatalog = useMemo(() => {
     return DYNAMIC_SPONSOR_CATALOG.filter((sp) => {
@@ -531,10 +552,7 @@ export const StadiumTab: React.FC<StadiumTabProps> = ({
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
                 {activeDynamicSponsors.map((contract) => {
                   const def = DYNAMIC_SPONSOR_MAP[contract.id];
-                  const pct =
-                    contract.missionTarget > 0
-                      ? Math.min(100, Math.round((contract.missionProgress / contract.missionTarget) * 100))
-                      : 0;
+                  const mission = getDynamicSponsorMissionDisplay(contract, missionDisplayCtx);
                   const penalty = calculateSponsorTerminationPenalty(contract);
                   const canTerminate =
                     Boolean(onTerminateDynamicSponsor) &&
@@ -578,27 +596,51 @@ export const StadiumTab: React.FC<StadiumTabProps> = ({
                               <Target className="w-3.5 h-3.5 text-[var(--accent-bright)] shrink-0" />
                               {def?.missionDescription ?? contract.missionDescription}
                             </span>
-                            {contract.missionCompleted ? (
+                            {mission.status === 'completed' ? (
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#DCFCE7] dark:bg-[#123022] text-[#15803D] dark:text-[#56D382] text-[10px] font-bold shrink-0">
                                 <Check className="w-3 h-3" />
                                 Cumplida
                               </span>
+                            ) : mission.status === 'failed' ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#FEE2E2] dark:bg-[#3B1219] text-[#DC2626] dark:text-[#F87171] text-[10px] font-bold shrink-0">
+                                <X className="w-3 h-3" />
+                                Fallida
+                              </span>
                             ) : (
-                              <span className="font-mono text-[11px] font-bold text-[var(--text-secondary)] shrink-0 tabular-nums">
-                                {contract.missionProgress}/{contract.missionTarget}
+                              <span
+                                className={`font-mono text-[11px] font-bold shrink-0 tabular-nums ${
+                                  mission.status === 'on_track'
+                                    ? 'text-[#15803D] dark:text-[#56D382]'
+                                    : 'text-[var(--text-secondary)]'
+                                }`}
+                              >
+                                {mission.label}
                               </span>
                             )}
                           </div>
                           <div className="h-1.5 rounded-full bg-[var(--bg-elevated)] overflow-hidden">
                             <div
                               className={`h-full transition-all duration-300 ${
-                                contract.missionCompleted
+                                mission.status === 'completed' || mission.status === 'on_track'
                                   ? 'bg-[#15803D] dark:bg-[#56D382]'
-                                  : 'bg-[#D97706] dark:bg-[#FBBF24]'
+                                  : mission.status === 'failed'
+                                    ? 'bg-[#DC2626] dark:bg-[#EF4444]'
+                                    : 'bg-[#D97706] dark:bg-[#FBBF24]'
                               }`}
-                              style={{ width: `${contract.missionCompleted ? 100 : pct}%` }}
+                              style={{ width: `${mission.pct}%` }}
                             />
                           </div>
+                          {mission.detail && (
+                            <p
+                              className={`text-[11px] leading-snug ${
+                                mission.status === 'failed'
+                                  ? 'text-[#DC2626] dark:text-[#F87171]'
+                                  : 'text-[var(--text-muted)]'
+                              }`}
+                            >
+                              {mission.detail}
+                            </p>
+                          )}
                         </div>
                       </div>
 
