@@ -1,10 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, ArrowRight, Check, Eye, FastForward, FileText, Pencil, Play, TrendingUp, Trophy, Zap } from 'lucide-react';
+import { AlertTriangle, ArrowRight, Check, Eye, FastForward, FileText, Pencil, Play, Sparkles, TrendingUp, Trophy, Tv, Zap } from 'lucide-react';
 import type { Club, LeagueState, MatchRecord, TabId } from '../types/game';
 import {
-  calculateProratedSalaryExpense,
-  calculateProratedSponsorIncome,
   formatExactMoney,
+  getClubRecurringPerRoundBreakdown,
   getTrainingRoundKey,
   isPlayerAvailableForMatch,
   MINIGAME_META,
@@ -90,9 +89,18 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
     [league.players, myClub.id]
   );
 
-  const sponsorPerRound = calculateProratedSponsorIncome(myClub.sponsors, league.totalRounds || 18);
-  const salaryPerRound = calculateProratedSalaryExpense(myPlayers, league.totalRounds || 18);
-  const netPerRound = sponsorPerRound - salaryPerRound;
+  const netPerRound = useMemo(
+    () => getClubRecurringPerRoundBreakdown(league, myClub, myPlayers).netBase,
+    [league, myClub, myPlayers]
+  );
+  const isNextMatchFeatured = Boolean(
+    league.extraRevenueEnabled && nextMatch && league.featuredMatchId === nextMatch.id
+  );
+  const needsFirstSponsor = Boolean(
+    league.dynamicSponsorsEnabled &&
+      league.status === 'active' &&
+      (myClub.dynamicSponsors?.length ?? 0) === 0
+  );
 
   const isActiveSeason = league.status === 'active';
   const activeTrainingKey = getTrainingRoundKey(league.currentSeason, league.currentRound || 1);
@@ -166,15 +174,43 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
         </section>
       )}
 
+      {/* Free Sponsor Slot Reminder when Dynamic Sponsors are ON and club has 0 active sponsors */}
+      {needsFirstSponsor && (
+        <section className="bg-[#FEF3C7]/85 dark:bg-[#2B2210] border border-[#D97706]/55 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-[#92400E] dark:text-[#FDE68A]">
+          <div className="flex items-center gap-2 min-w-0">
+            <Sparkles className="w-4 h-4 shrink-0" />
+            <span>
+              <strong>Espacio de patrocinador libre:</strong> elige tu primera marca con mini-misión para empezar a generar ingresos fijos cada jornada.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('stadium')}
+            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#D97706] hover:bg-[#B45309] text-white font-semibold cursor-pointer shrink-0"
+          >
+            Elegir patrocinador
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        </section>
+      )}
+
       {/* Primary Focal Anchor: Next Match + Quick Action Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
         {/* Next Match Hero Card (7 cols) */}
         <section className="lg:col-span-7 bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-6 flex flex-col justify-between">
           <div>
-            <div className="flex items-center justify-between gap-3 text-xs text-[var(--text-secondary)]">
-              <span>
-                Próximo partido · Jornada {nextMatch?.round ?? league.currentRound}/{league.totalRounds || 18}
-              </span>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-secondary)]">
+              <div className="flex flex-wrap items-center gap-2">
+                <span>
+                  Próximo partido · Jornada {nextMatch?.round ?? league.currentRound}/{league.totalRounds || 18}
+                </span>
+                {isNextMatchFeatured && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#FEF3C7] dark:bg-[#2B2210] border border-[#D97706]/60 text-[#92400E] dark:text-[#FDE047] font-mono text-[10px] font-bold">
+                    <Tv className="w-3 h-3" />
+                    PARTIDAZO TV
+                  </span>
+                )}
+              </div>
               {nextMatch && (
                 <span
                   className={`inline-flex items-center gap-1.5 font-mono font-semibold tabular-nums ${nextMatch.status === 'live'

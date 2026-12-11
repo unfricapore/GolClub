@@ -123,10 +123,16 @@ export function getAgeStatGainWeights(age: number): AgeStatGainWeights {
 export function applyAgeWeightedStatGain(
   baseGain: number,
   age: number,
-  rng: () => number
+  rng: () => number,
+  youngBonusProbOverride?: number
 ): number {
   if (baseGain <= 0) return baseGain;
   const { gainProb, bonusExtraPointProb } = getAgeStatGainWeights(age);
+  const effectiveBonusProb =
+    age < AGE_STAT_GAIN_CURVE.prospect.maxAgeExclusive &&
+    typeof youngBonusProbOverride === 'number'
+      ? Math.max(0, Math.min(1, youngBonusProbOverride))
+      : bonusExtraPointProb;
 
   let total = 0;
   for (let i = 0; i < baseGain; i++) {
@@ -134,7 +140,7 @@ export function applyAgeWeightedStatGain(
       total += 1;
     }
   }
-  if (total > 0 && bonusExtraPointProb > 0 && rng() < bonusExtraPointProb) {
+  if (total > 0 && effectiveBonusProb > 0 && rng() < effectiveBonusProb) {
     total += 1;
   }
   return total;
@@ -272,15 +278,96 @@ export function getEnergyPerformanceMultiplier(stamina?: number): number {
   return 1 - penaltyPct / 100;
 }
 
+export type EnergyBandId = 'fresh' | 'mild' | 'moderate' | 'severe';
+
+export interface EnergyBandInfo {
+  band: EnergyBandId;
+  /** Integer stamina clamped to 0..100 for display and progress width. */
+  clampedPct: number;
+  /** Real effective OVR penalty percentage from `getEnergyFatiguePenaltyPct` (0..32). */
+  penaltyPct: number;
+  /** Short Spanish physical state label. */
+  statusLabel: string;
+  /** Optional Spanish injury risk descriptor when stamina drops below 50%. */
+  injuryRiskLabel: string | null;
+  /** Full accessible Spanish summary for aria-label and tooltips/popovers. */
+  tooltipText: string;
+  /** Whether stamina is in the critical (<30%) band. */
+  isCritical: boolean;
+}
+
+/**
+ * Pure centralized energy band classifier coupled directly to `ENERGY_BALANCE` thresholds:
+ * - `>= freshThreshold` (70–100%): `'fresh'` (0% penalty)
+ * - `>= fatigueBands.mild.minStamina` (50–69%): `'mild'` (-4% to -8% OVR)
+ * - `>= fatigueBands.moderate.minStamina` (30–49%): `'moderate'` (-10% to -18% OVR + moderate injury risk)
+ * - `< fatigueBands.moderate.minStamina` (<30%): `'severe'` (-22% to -32% OVR + high injury risk)
+ */
+export function getEnergyBandInfo(stamina?: number): EnergyBandInfo {
+  const safeVal = stamina !== undefined && Number.isFinite(stamina) ? stamina : ENERGY_BALANCE.maxStamina;
+  const clamped = Math.max(0, Math.min(ENERGY_BALANCE.maxStamina, safeVal));
+  const clampedPct = Math.round(clamped);
+  const penaltyPct = getEnergyFatiguePenaltyPct(clamped);
+
+  if (clamped >= ENERGY_BALANCE.freshThreshold) {
+    return {
+      band: 'fresh',
+      clampedPct,
+      penaltyPct: 0,
+      statusLabel: 'Rendimiento pleno',
+      injuryRiskLabel: null,
+      tooltipText: `Energía: ${clampedPct}% · Rendimiento pleno (sin penalización)`,
+      isCritical: false,
+    };
+  }
+
+  if (clamped >= ENERGY_BALANCE.fatigueBands.mild.minStamina) {
+    return {
+      band: 'mild',
+      clampedPct,
+      penaltyPct,
+      statusLabel: 'Fatiga leve',
+      injuryRiskLabel: null,
+      tooltipText: `Energía: ${clampedPct}% · Fatiga leve (-${penaltyPct}% OVR)`,
+      isCritical: false,
+    };
+  }
+
+  if (clamped >= ENERGY_BALANCE.fatigueBands.moderate.minStamina) {
+    const risk = 'riesgo moderado de lesión';
+    return {
+      band: 'moderate',
+      clampedPct,
+      penaltyPct,
+      statusLabel: 'Fatiga alta',
+      injuryRiskLabel: risk,
+      tooltipText: `Energía: ${clampedPct}% · Fatiga alta (-${penaltyPct}% OVR · ${risk})`,
+      isCritical: false,
+    };
+  }
+
+  const risk = 'riesgo alto de lesión';
+  return {
+    band: 'severe',
+    clampedPct,
+    penaltyPct,
+    statusLabel: 'Agotado',
+    injuryRiskLabel: risk,
+    tooltipText: `Energía: ${clampedPct}% · Agotado (-${penaltyPct}% OVR · ${risk})`,
+    isCritical: true,
+  };
+}
+
 /**
  * Computes proportional stamina delta after a match:
  * - minutesPlayed > 0: drains ~FULL_MATCH_ENERGY_DRAIN * (minutesPlayed / 90) (0.5% precision)
  * - minutesPlayed === 0: recovers +benchRecovery
  */
-export function computeMatchStaminaDelta(minutesPlayed: number): number {
+export function computeMatchStaminaDelta(minutesPlayed: number, drainMultiplier = 1): number {
   if (minutesPlayed <= 0) return ENERGY_BALANCE.benchRecovery;
-  const scaled = ENERGY_BALANCE.FULL_MATCH_ENERGY_DRAIN * (minutesPlayed / 90);
-  return -Math.max(0.5, Math.round(scaled * 2) / 2);
+  const safeMult = Math.max(0.1, Math.min(2, drainMultiplier));
+  const scaled = ENERGY_BALANCE.FULL_MATCH_ENERGY_DRAIN * (minutesPlayed / 90) * safeMult;
+  return -Math.max(0.25, Math.round(scaled * 4) / 4);
 }
 
 /**

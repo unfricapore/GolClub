@@ -1,13 +1,22 @@
 import type {
   ActiveConsumableEffect,
   ActivePlayerConsumableEffect,
+  BankId,
+  BankRateStatus,
   Club,
+  ClubLoan,
   ClubMailMessage,
   ConsumableItem,
   CountryCode,
+  DynamicSponsorContract,
   FormationId,
+  LeagueEconomyModules,
   LeagueState,
   MarketBid,
+  MatchAnalytics,
+  MatchAppealBreakdown,
+  MatchAppealFactor,
+  MatchAppealTier,
   MatchRecord,
   MinigameDailyScore,
   MinigameType,
@@ -22,6 +31,7 @@ import type {
   Position,
   PositionLine,
   SponsorContract,
+  SponsorDurationTier,
   StatKey,
   SuspensionReason,
   TicketPriceLevel,
@@ -48,6 +58,23 @@ import {
   CONSUMABLE_LOCKER_LIMIT,
   MAX_TEMP_CONSUMABLES_PER_MATCH,
 } from '../config/consumableBalance';
+import {
+  BANK_CONSTRAINTS,
+  BANK_MAP,
+  DYNAMIC_SPONSOR_RULES,
+  DYNAMIC_TICKET_TIERS,
+  FEATURED_TV_BALANCE,
+  interpolateTicketOccupancy,
+  MATCH_APPEAL_CONFIG,
+  MATCH_APPEAL_TIERS,
+  MERCHANDISING_BALANCE,
+  STADIUM_LEVEL_2_UPGRADE_COST,
+} from '../config/economyBalance';
+import {
+  getClubStaffLevel,
+  isClubStaffDefault,
+  STAFF_EFFECT_TABLES,
+} from '../config/staffBalance';
 
 export {
   buildBalancedRandomCrest,
@@ -228,7 +255,8 @@ const OUTFIELD_LINE_INDEX: Record<Exclude<PositionLine, 'POR'>, number> = {
 export function getPositionCompatibility(
   naturalPos: Position,
   slotPos: Position,
-  hasRoleFit = false
+  hasRoleFit = false,
+  assistantCoachLevel = 0
 ): PositionCompatibility {
   if (naturalPos === slotPos) {
     return {
@@ -269,11 +297,16 @@ export function getPositionCompatibility(
         lineDistance: 0,
       };
     }
+    const clampedAssistant = Math.max(
+      0,
+      Math.min(STAFF_EFFECT_TABLES.assistantSameLinePenaltyPct.length - 1, Math.floor(assistantCoachLevel))
+    );
+    const penaltyPct = STAFF_EFFECT_TABLES.assistantSameLinePenaltyPct[clampedAssistant];
     return {
       naturalPos,
       slotPos,
-      multiplier: 0.95,
-      penaltyPct: 5,
+      multiplier: 1 - penaltyPct / 100,
+      penaltyPct,
       isOutOfPosition: true,
       severity: 'minor',
       lineDistance: 0,
@@ -427,16 +460,33 @@ export function pruneClubMailbox(mailbox: readonly ClubMailMessage[] | undefined
   if (!Array.isArray(mailbox) || mailbox.length === 0) return [];
   const permanent: ClubMailMessage[] = [];
   const consumableMails: ClubMailMessage[] = [];
+  const pendingDilemmas: ClubMailMessage[] = [];
+  const resolvedDilemmasAndSponsors: ClubMailMessage[] = [];
   for (const msg of mailbox) {
     if (msg.consumablePackId) {
       consumableMails.push(msg);
+    } else if (msg.category === 'dilemma') {
+      if (msg.dilemma && !msg.dilemma.resolvedOptionId) {
+        pendingDilemmas.push(msg);
+      } else {
+        resolvedDilemmasAndSponsors.push(msg);
+      }
+    } else if (msg.category === 'sponsor') {
+      resolvedDilemmasAndSponsors.push(msg);
     } else {
       permanent.push(msg);
     }
   }
   const cappedPermanent = permanent.slice(0, CLUB_MAILBOX_MAX_MESSAGES);
   const cappedConsumable = consumableMails.slice(0, 25);
-  return [...cappedConsumable, ...cappedPermanent].sort((a, b) => b.createdAt - a.createdAt);
+  const cappedPendingDilemmas = pendingDilemmas.slice(0, 10);
+  const cappedEconomyHistory = resolvedDilemmasAndSponsors.slice(0, 4);
+  return [
+    ...cappedPendingDilemmas,
+    ...cappedConsumable,
+    ...cappedPermanent,
+    ...cappedEconomyHistory,
+  ].sort((a, b) => b.createdAt - a.createdAt);
 }
 
 export const KNOCK_OVR_MULTIPLIER = 0.88; // -12% effective OVR when playing with a knock ('Tocado')
@@ -539,25 +589,202 @@ export function clearPlayerMedicalAndDisciplineForNewSeason(player: Player): Pla
   return next;
 }
 
+export interface EffectiveOvrBreakdownLine {
+  kind: 'base' | 'position' | 'fatigue' | 'knock' | 'consumable' | 'final';
+  label: string;
+  value: string;
+  tone: 'neutral' | 'positive' | 'warning' | 'danger';
+}
+
+export interface EffectiveOvrBreakdown {
+  baseOvr: number;
+  boostedBaseOvr: number;
+  consumableOvrDelta: number;
+  consumableDetails: string[];
+  naturalPos: Position;
+  slotPos: Position;
+  positionPenaltyPct: number;
+  positionRawPenaltyPct: number;
+  positionSeverity: PositionPenaltySeverity;
+  isOutOfPosition: boolean;
+  roleFitActive: boolean;
+  staminaPct: number | null;
+  fatiguePenaltyPct: number;
+  isKnocked: boolean;
+  knockPenaltyPct: number;
+  effectiveOvr: number;
+  hasAnyModifier: boolean;
+  lines: EffectiveOvrBreakdownLine[];
+}
+
+/**
+ * Pure line-by-line breakdown of a player's effective OVR in a tactical slot.
+ * Always keeps Position penalty, Fatigue penalty, Knock (-12%) and Active Consumables
+ * as strictly independent entries — never hiding or masking one behind another.
+ */
+export function getEffectiveOvrBreakdown(
+  player: Pick<Player, 'position' | 'ovr'> &
+    Partial<Pick<Player, 'id' | 'stats' | 'healthStatus' | 'injuryRoundsRemaining' | 'stamina'>>,
+  slotPos: Position,
+  activeEffects?: readonly ActiveConsumableEffect[],
+  assistantCoachLevel = 0
+): EffectiveOvrBreakdown {
+  const roleFit = hasActiveRoleFit(player.id, activeEffects);
+  const rawCompat = getPositionCompatibility(player.position, slotPos, false, assistantCoachLevel);
+  const compat = getPositionCompatibility(player.position, slotPos, roleFit, assistantCoachLevel);
+  const roleFitActive = roleFit && rawCompat.severity === 'minor';
+
+  const boostedBaseOvr = getBoostedPlayerBaseOvr(player, activeEffects);
+  const consumableOvrDelta = boostedBaseOvr - player.ovr;
+  const playerEffects = getPlayerActiveConsumableEffects(player.id, activeEffects);
+
+  const consumableDetails: string[] = [];
+  for (const eff of playerEffects) {
+    const defName = CONSUMABLE_DEF_MAP[eff.defId]?.name;
+    if (eff.kind === 'ovr_boost') {
+      const amt = eff.amount ?? 2;
+      consumableDetails.push(defName ? `+${amt} OVR · ${defName}` : `+${amt} OVR`);
+    } else if (eff.kind === 'stat_boost' && eff.targetStat) {
+      const amt = eff.amount ?? 3;
+      const statLbl = STAT_SHORT_LABELS[eff.targetStat];
+      consumableDetails.push(defName ? `+${amt} ${statLbl} · ${defName}` : `+${amt} ${statLbl}`);
+    }
+  }
+
+  const staminaPct =
+    player.stamina !== undefined && Number.isFinite(player.stamina)
+      ? Math.round(Math.max(0, Math.min(100, player.stamina)))
+      : null;
+  const fatiguePenaltyPct = getEnergyFatiguePenaltyPct(player.stamina);
+  const energyMult = getEnergyPerformanceMultiplier(player.stamina);
+
+  const isKnocked = getPlayerHealthStatus(player) === 'knock';
+  const knockPenaltyPct = isKnocked ? 12 : 0;
+  const knockMult = isKnocked ? KNOCK_OVR_MULTIPLIER : 1;
+
+  const totalMult = compat.multiplier * knockMult * energyMult;
+  const effectiveOvr =
+    totalMult === 1 ? boostedBaseOvr : Math.max(1, Math.round(boostedBaseOvr * totalMult));
+
+  const lines: EffectiveOvrBreakdownLine[] = [
+    {
+      kind: 'base',
+      label: 'OVR base',
+      value: String(player.ovr),
+      tone: 'neutral',
+    },
+  ];
+
+  if (compat.isOutOfPosition) {
+    lines.push({
+      kind: 'position',
+      label: 'Posición',
+      value: `-${compat.penaltyPct}% (${player.position} → ${slotPos})`,
+      tone:
+        compat.severity === 'severe' || compat.severity === 'critical' ? 'danger' : 'warning',
+    });
+  } else if (roleFitActive) {
+    lines.push({
+      kind: 'position',
+      label: 'Posición',
+      value: '0% · Ajuste de Rol',
+      tone: 'positive',
+    });
+  }
+
+  if (fatiguePenaltyPct > 0) {
+    lines.push({
+      kind: 'fatigue',
+      label: 'Fatiga',
+      value: `${staminaPct ?? 0}% energía · -${fatiguePenaltyPct}%`,
+      tone: (staminaPct ?? 100) < 30 ? 'danger' : 'warning',
+    });
+  }
+
+  if (isKnocked) {
+    lines.push({
+      kind: 'knock',
+      label: 'Estado Tocado',
+      value: '-12%',
+      tone: 'warning',
+    });
+  }
+
+  if (consumableDetails.length > 0 || consumableOvrDelta > 0) {
+    const value =
+      consumableOvrDelta > 0 && consumableDetails.length > 0
+        ? `+${consumableOvrDelta} OVR (${consumableDetails.join(', ')})`
+        : consumableOvrDelta > 0
+          ? `+${consumableOvrDelta} OVR`
+          : consumableDetails.join(', ');
+    lines.push({
+      kind: 'consumable',
+      label: 'Consumibles activos',
+      value,
+      tone: 'positive',
+    });
+  }
+
+  const finalTone: EffectiveOvrBreakdownLine['tone'] =
+    effectiveOvr > player.ovr
+      ? 'positive'
+      : effectiveOvr < player.ovr
+        ? compat.severity === 'severe' ||
+          compat.severity === 'critical' ||
+          (staminaPct !== null && staminaPct < 30)
+          ? 'danger'
+          : 'warning'
+        : 'neutral';
+
+  lines.push({
+    kind: 'final',
+    label: 'OVR efectivo final',
+    value: String(effectiveOvr),
+    tone: finalTone,
+  });
+
+  const hasAnyModifier =
+    compat.isOutOfPosition ||
+    roleFitActive ||
+    fatiguePenaltyPct > 0 ||
+    isKnocked ||
+    consumableDetails.length > 0 ||
+    consumableOvrDelta > 0;
+
+  return {
+    baseOvr: player.ovr,
+    boostedBaseOvr,
+    consumableOvrDelta,
+    consumableDetails,
+    naturalPos: player.position,
+    slotPos,
+    positionPenaltyPct: compat.penaltyPct,
+    positionRawPenaltyPct: rawCompat.penaltyPct,
+    positionSeverity: compat.severity,
+    isOutOfPosition: compat.isOutOfPosition,
+    roleFitActive,
+    staminaPct,
+    fatiguePenaltyPct,
+    isKnocked,
+    knockPenaltyPct,
+    effectiveOvr,
+    hasAnyModifier,
+    lines,
+  };
+}
+
 /**
  * Computes the effective OVR of a player when deployed in a given tactical slot.
- * Incorporates temporary match consumables (`stat_boost`, `ovr_boost`, `role_fit` cancelling -5%),
- * out-of-position penalty, -12% knock penalty ('Tocado'), and progressive low-energy fatigue penalty.
+ * Delegates directly to `getEffectiveOvrBreakdown` so both can never diverge.
  */
 export function getEffectiveOvr(
   player: Pick<Player, 'position' | 'ovr'> &
     Partial<Pick<Player, 'id' | 'stats' | 'healthStatus' | 'injuryRoundsRemaining' | 'stamina'>>,
   slotPos: Position,
-  activeEffects?: readonly ActiveConsumableEffect[]
+  activeEffects?: readonly ActiveConsumableEffect[],
+  assistantCoachLevel = 0
 ): number {
-  const roleFit = hasActiveRoleFit(player.id, activeEffects);
-  const { multiplier } = getPositionCompatibility(player.position, slotPos, roleFit);
-  const baseOvr = getBoostedPlayerBaseOvr(player, activeEffects);
-  const knockMult = getPlayerHealthStatus(player) === 'knock' ? KNOCK_OVR_MULTIPLIER : 1;
-  const energyMult = getEnergyPerformanceMultiplier(player.stamina);
-  const totalMult = multiplier * knockMult * energyMult;
-  if (totalMult === 1) return baseOvr;
-  return Math.max(1, Math.round(baseOvr * totalMult));
+  return getEffectiveOvrBreakdown(player, slotPos, activeEffects, assistantCoachLevel).effectiveOvr;
 }
 
 /**
@@ -571,7 +798,8 @@ export function getEffectiveTeamOvr(
     | null
   )[],
   formation: FormationId,
-  activeEffects?: readonly ActiveConsumableEffect[]
+  activeEffects?: readonly ActiveConsumableEffect[],
+  assistantCoachLevel = 0
 ): number {
   if (starters.length === 0) return 0;
   const slots = FORMATIONS[formation].slots;
@@ -582,7 +810,7 @@ export function getEffectiveTeamOvr(
   const limit = Math.min(starters.length, slots.length);
   for (let i = 0; i < limit; i++) {
     const p = starters[i];
-    if (p) total += getEffectiveOvr(p, slots[i].position, activeEffects);
+    if (p) total += getEffectiveOvr(p, slots[i].position, activeEffects, assistantCoachLevel);
   }
   return Math.round(total / denom);
 }
@@ -594,22 +822,23 @@ export function getOutOfPositionTooltip(
   player: Pick<Player, 'position' | 'ovr'> &
     Partial<Pick<Player, 'id' | 'stats' | 'healthStatus' | 'injuryRoundsRemaining' | 'stamina'>>,
   slotPos: Position,
-  activeEffects?: readonly ActiveConsumableEffect[]
+  activeEffects?: readonly ActiveConsumableEffect[],
+  assistantCoachLevel = 0
 ): string | null {
   const roleFit = hasActiveRoleFit(player.id, activeEffects);
-  const rawCompat = getPositionCompatibility(player.position, slotPos, false);
-  const compat = getPositionCompatibility(player.position, slotPos, roleFit);
+  const rawCompat = getPositionCompatibility(player.position, slotPos, false, assistantCoachLevel);
+  const compat = getPositionCompatibility(player.position, slotPos, roleFit, assistantCoachLevel);
   const fatiguePct = getEnergyFatiguePenaltyPct(player.stamina);
   const isKnocked = getPlayerHealthStatus(player) === 'knock';
   const boostedBaseOvr = getBoostedPlayerBaseOvr(player, activeEffects);
   const hasOvrBoost = boostedBaseOvr > player.ovr;
-  const roleFitCancelled = roleFit && rawCompat.penaltyPct === 5;
+  const roleFitCancelled = roleFit && rawCompat.severity === 'minor';
 
   if (!compat.isOutOfPosition && fatiguePct === 0 && !isKnocked && !hasOvrBoost && !roleFitCancelled) {
     return null;
   }
 
-  const effOvr = getEffectiveOvr(player, slotPos, activeEffects);
+  const effOvr = getEffectiveOvr(player, slotPos, activeEffects, assistantCoachLevel);
   if (compat.isOutOfPosition && fatiguePct === 0 && !isKnocked && !hasOvrBoost) {
     const label =
       compat.severity === 'minor'
@@ -623,7 +852,7 @@ export function getOutOfPositionTooltip(
     reasons.push(`Potenciador activo (+${boostedBaseOvr - player.ovr} OVR)`);
   }
   if (roleFitCancelled) {
-    reasons.push(`Ajuste de Rol activo (anula -5% en ${slotPos})`);
+    reasons.push(`Ajuste de Rol activo (anula -${rawCompat.penaltyPct}% en ${slotPos})`);
   }
   if (compat.isOutOfPosition) {
     const label =
@@ -666,81 +895,81 @@ export const FORMATIONS: Record<
   '4-4-2': {
     label: '4-4-2 Clásico',
     slots: [
-      { position: 'POR', x: 50, y: 90 },
-      { position: 'LI', x: 15, y: 71 },
-      { position: 'DFC', x: 38, y: 73 },
-      { position: 'DFC', x: 62, y: 73 },
-      { position: 'LD', x: 85, y: 71 },
-      { position: 'MI', x: 15, y: 45 },
-      { position: 'MC', x: 38, y: 47 },
-      { position: 'MC', x: 62, y: 47 },
-      { position: 'MD', x: 85, y: 45 },
-      { position: 'DC', x: 35, y: 17 },
-      { position: 'DC', x: 65, y: 17 },
+      { position: 'POR', x: 50, y: 91 },
+      { position: 'LI', x: 15, y: 70 },
+      { position: 'DFC', x: 38, y: 72 },
+      { position: 'DFC', x: 62, y: 72 },
+      { position: 'LD', x: 85, y: 70 },
+      { position: 'MI', x: 15, y: 44 },
+      { position: 'MC', x: 38, y: 46 },
+      { position: 'MC', x: 62, y: 46 },
+      { position: 'MD', x: 85, y: 44 },
+      { position: 'DC', x: 35, y: 15 },
+      { position: 'DC', x: 65, y: 15 },
     ],
   },
   '4-3-3': {
     label: '4-3-3 Ofensivo',
     slots: [
-      { position: 'POR', x: 50, y: 90 },
-      { position: 'LI', x: 15, y: 71 },
-      { position: 'DFC', x: 38, y: 73 },
-      { position: 'DFC', x: 62, y: 73 },
-      { position: 'LD', x: 85, y: 71 },
-      { position: 'MC', x: 24, y: 46 },
-      { position: 'MC', x: 50, y: 49 },
-      { position: 'MC', x: 76, y: 46 },
-      { position: 'EI', x: 18, y: 20 },
-      { position: 'DC', x: 50, y: 14 },
-      { position: 'ED', x: 82, y: 20 },
+      { position: 'POR', x: 50, y: 91 },
+      { position: 'LI', x: 15, y: 70 },
+      { position: 'DFC', x: 38, y: 72 },
+      { position: 'DFC', x: 62, y: 72 },
+      { position: 'LD', x: 85, y: 70 },
+      { position: 'MC', x: 24, y: 44 },
+      { position: 'MC', x: 50, y: 47 },
+      { position: 'MC', x: 76, y: 44 },
+      { position: 'EI', x: 18, y: 18 },
+      { position: 'DC', x: 50, y: 13 },
+      { position: 'ED', x: 82, y: 18 },
     ],
   },
   '3-5-2': {
     label: '3-5-2 Control',
     slots: [
-      { position: 'POR', x: 50, y: 90 },
-      { position: 'DFC', x: 23, y: 72 },
-      { position: 'DFC', x: 50, y: 73 },
-      { position: 'DFC', x: 77, y: 72 },
-      { position: 'MI', x: 12, y: 47 },
-      { position: 'MC', x: 34, y: 53 },
-      { position: 'MC', x: 66, y: 53 },
+      { position: 'POR', x: 50, y: 91 },
+      { position: 'DFC', x: 23, y: 70 },
+      { position: 'DFC', x: 50, y: 70 },
+      { position: 'DFC', x: 77, y: 70 },
+      { position: 'MI', x: 12, y: 46 },
+      { position: 'MC', x: 33, y: 51 },
+      { position: 'MC', x: 67, y: 51 },
       { position: 'MCO', x: 50, y: 34 },
-      { position: 'MD', x: 88, y: 47 },
-      { position: 'DC', x: 35, y: 15 },
-      { position: 'DC', x: 65, y: 15 },
+      { position: 'MD', x: 88, y: 46 },
+      { position: 'DC', x: 35, y: 13 },
+      { position: 'DC', x: 65, y: 13 },
     ],
   },
   '5-3-2': {
     label: '5-3-2 Cerrojazo',
     slots: [
-      { position: 'POR', x: 50, y: 90 },
-      { position: 'LI', x: 11, y: 65 },
-      { position: 'DFC', x: 31, y: 73 },
-      { position: 'DFC', x: 50, y: 74 },
-      { position: 'DFC', x: 69, y: 73 },
-      { position: 'LD', x: 89, y: 65 },
-      { position: 'MCD', x: 50, y: 53 },
-      { position: 'MC', x: 26, y: 41 },
-      { position: 'MC', x: 74, y: 41 },
-      { position: 'DC', x: 35, y: 16 },
-      { position: 'DC', x: 65, y: 16 },
+      { position: 'POR', x: 50, y: 91 },
+      { position: 'LI', x: 11, y: 61 },
+      { position: 'DFC', x: 30, y: 69 },
+      { position: 'DFC', x: 50, y: 70 },
+      { position: 'DFC', x: 70, y: 69 },
+      { position: 'LD', x: 89, y: 61 },
+      { position: 'MCD', x: 50, y: 47 },
+      { position: 'MC', x: 25, y: 35 },
+      { position: 'MC', x: 75, y: 35 },
+      { position: 'DC', x: 35, y: 13 },
+      { position: 'DC', x: 65, y: 13 },
     ],
   },
   '4-2-3-1': {
     label: '4-2-3-1 Equilibrio',
     slots: [
-      { position: 'POR', x: 50, y: 90 },
+      { position: 'POR', x: 50, y: 91 },
       { position: 'LI', x: 15, y: 72 },
-      { position: 'DFC', x: 38, y: 74 },
-      { position: 'DFC', x: 62, y: 74 },
+      { position: 'DFC', x: 38, y: 73 },
+      { position: 'DFC', x: 62, y: 73 },
       { position: 'LD', x: 85, y: 72 },
-      { position: 'MCD', x: 34, y: 54 },
-      { position: 'MCD', x: 66, y: 54 },
-      { position: 'MI', x: 18, y: 34 },
+      { position: 'MCD', x: 34, y: 53 },
+      { position: 'MCD', x: 66, y: 53 },
+      { position: 'MI', x: 17, y: 33 },
       { position: 'MCO', x: 50, y: 33 },
-      { position: 'MD', x: 82, y: 34 },
-      { position: 'DC', x: 50, y: 14 },
+      { position: 'MD', x: 83, y: 33 },
+      { position: 'DC', x: 50, y: 12 },
     ],
   },
 };
@@ -1453,6 +1682,7 @@ export function calculateStadiumCapacity(level: number): number {
 
 export function calculateStadiumUpgradeCost(currentLevel: number): number {
   if (currentLevel >= 10) return 0;
+  if (currentLevel === 1) return STADIUM_LEVEL_2_UPGRADE_COST;
   return Math.round((1_200_000 * Math.pow(1.48, currentLevel - 1)) / 50_000) * 50_000;
 }
 
@@ -1480,10 +1710,29 @@ export function calculateAttendanceAndGateReceipts(
 export function calculateFanHappinessDelta(
   matchOutcome: 'win' | 'draw' | 'loss',
   ticketPrice: TicketPriceLevel,
-  isHome: boolean
+  isHome: boolean,
+  options?: {
+    dynamicTicketingEnabled?: boolean;
+    marketingDirectorLevel?: number;
+  }
 ): number {
-  const resultDelta = matchOutcome === 'win' ? 6 : matchOutcome === 'draw' ? 1 : -6;
-  const ticketDelta = isHome ? TICKET_PRICES[ticketPrice].happinessMod : 0;
+  let resultDelta = matchOutcome === 'win' ? 6 : matchOutcome === 'draw' ? 1 : -6;
+  if (matchOutcome === 'loss' && options?.marketingDirectorLevel) {
+    const clamped = Math.max(
+      0,
+      Math.min(
+        STAFF_EFFECT_TABLES.marketingLossHappinessCushion.length - 1,
+        Math.floor(options.marketingDirectorLevel)
+      )
+    );
+    const cushion = STAFF_EFFECT_TABLES.marketingLossHappinessCushion[clamped];
+    resultDelta = Math.min(0, resultDelta + cushion);
+  }
+  const ticketDelta = isHome
+    ? options?.dynamicTicketingEnabled
+      ? DYNAMIC_TICKET_TIERS[ticketPrice].happinessMod
+      : TICKET_PRICES[ticketPrice].happinessMod
+    : 0;
   return resultDelta + ticketDelta;
 }
 
@@ -2176,6 +2425,20 @@ export function migrateLeagueState(league: LeagueState): LeagueState {
     const cleanPendingConsPacks = c.isBot ? [] : sanitizePendingConsumablePacks(c.pendingConsumablePacks);
     const cleanActiveEffects = c.isBot ? [] : sanitizeActiveEffects(c.activeConsumableEffects);
 
+    const hasBotEconomyJunk =
+      c.isBot &&
+      Boolean(
+        c.staff ||
+          c.loan ||
+          c.youthTrial ||
+          c.scoutPrivateOffer ||
+          c.seenDilemmaIds?.length ||
+          c.activeDilemmaEffects?.length ||
+          c.pendingDilemmaBets?.length ||
+          c.dynamicSponsors?.length
+      );
+    const hasDefaultStaff = !c.isBot && Boolean(c.staff && isClubStaffDefault(c.staff));
+
     const hasValidConsumables =
       c.isBot
         ? !c.consumables?.length && !c.pendingConsumablePacks?.length && !c.activeConsumableEffects?.length
@@ -2192,7 +2455,9 @@ export function migrateLeagueState(league: LeagueState): LeagueState {
       c.crestPattern === sanitized.pattern &&
       hasValidMailbox &&
       hasValidPacks &&
-      hasValidConsumables;
+      hasValidConsumables &&
+      !hasBotEconomyJunk &&
+      !hasDefaultStaff;
     if (alreadySynced) return c;
     clubsChanged = true;
     const nextClub: Club = {
@@ -2209,6 +2474,21 @@ export function migrateLeagueState(league: LeagueState): LeagueState {
     else delete nextClub.pendingConsumablePacks;
     if (cleanActiveEffects.length > 0) nextClub.activeConsumableEffects = cleanActiveEffects;
     else delete nextClub.activeConsumableEffects;
+    if (c.isBot) {
+      delete nextClub.staff;
+      delete nextClub.loan;
+      delete nextClub.youthTrial;
+      delete nextClub.youthTrialTriggersDone;
+      delete nextClub.nextYouthTrialOvrBonus;
+      delete nextClub.scoutPrivateOffer;
+      delete nextClub.seenDilemmaIds;
+      delete nextClub.roundsSinceLastDilemma;
+      delete nextClub.activeDilemmaEffects;
+      delete nextClub.pendingDilemmaBets;
+      delete nextClub.dynamicSponsors;
+    } else if (hasDefaultStaff) {
+      delete nextClub.staff;
+    }
     return nextClub;
   });
 
@@ -2216,6 +2496,13 @@ export function migrateLeagueState(league: LeagueState): LeagueState {
   const hasOffers = Array.isArray(league.transferOffers);
   const hasInitialBudget = typeof league.initialBudget === 'number' && league.initialBudget > 0;
   const hasFranchiseFlag = typeof league.franchisePlayerEnabled === 'boolean';
+  const hasEconomyFlags =
+    typeof league.dynamicTicketingEnabled === 'boolean' &&
+    typeof league.dynamicSponsorsEnabled === 'boolean' &&
+    typeof league.extraRevenueEnabled === 'boolean' &&
+    typeof league.bankLoansEnabled === 'boolean' &&
+    typeof league.clubStaffEnabled === 'boolean' &&
+    typeof league.randomDilemmasEnabled === 'boolean';
   const hasStateVersion =
     typeof league.stateVersion === 'number' &&
     Number.isFinite(league.stateVersion) &&
@@ -2278,6 +2565,7 @@ export function migrateLeagueState(league: LeagueState): LeagueState {
     hasOffers &&
     hasInitialBudget &&
     hasFranchiseFlag &&
+    hasEconomyFlags &&
     hasStateVersion &&
     hasGameMode &&
     hasReadyIds
@@ -2291,6 +2579,12 @@ export function migrateLeagueState(league: LeagueState): LeagueState {
     arcadeReadyClubIds: hasReadyIds ? league.arcadeReadyClubIds : [],
     initialBudget: hasInitialBudget ? league.initialBudget : DEFAULT_INITIAL_BUDGET,
     franchisePlayerEnabled: hasFranchiseFlag ? league.franchisePlayerEnabled : false,
+    dynamicTicketingEnabled: typeof league.dynamicTicketingEnabled === 'boolean' ? league.dynamicTicketingEnabled : false,
+    dynamicSponsorsEnabled: typeof league.dynamicSponsorsEnabled === 'boolean' ? league.dynamicSponsorsEnabled : false,
+    extraRevenueEnabled: typeof league.extraRevenueEnabled === 'boolean' ? league.extraRevenueEnabled : false,
+    bankLoansEnabled: typeof league.bankLoansEnabled === 'boolean' ? league.bankLoansEnabled : false,
+    clubStaffEnabled: typeof league.clubStaffEnabled === 'boolean' ? league.clubStaffEnabled : false,
+    randomDilemmasEnabled: typeof league.randomDilemmasEnabled === 'boolean' ? league.randomDilemmasEnabled : false,
     stateVersion: hasStateVersion ? Math.floor(league.stateVersion) : 1,
     clubs: clubsChanged ? migratedClubs : league.clubs,
     players: changed ? migratedPlayers : league.players,
@@ -2397,4 +2691,939 @@ export function calculateTopScorers(
   return Array.from(acc.values())
     .map((v) => v.entry)
     .sort((a, b) => b.goals - a.goals || b.ovr - a.ovr || a.playerName.localeCompare(b.playerName));
+}
+
+export interface PlayerSeasonStats {
+  playerId: string;
+  goals: number;
+  assists: number;
+  matchesPlayed: number;
+  averageRating: number | null;
+  ratingSum: number;
+  ratingCount: number;
+  saves: number;
+  cleanSheets: number;
+}
+
+/**
+ * Pure zero-write season statistics aggregator for every player in `clubId` during `season`.
+ * - Goals use the exact same event-resolution rules as `calculateTopScorers` (Pichichi).
+ * - Assists, appearances (PJ), average rating, saves and clean sheets match `MatchSummaryView`
+ *   ("Notas de Jugadores"), supporting both full persisted analytics and optional on-demand
+ *   reconstruction for compacted historical matches.
+ * - In preseason / before Round 1, returns clean 0 / null values with zero `NaN`.
+ */
+export function getSquadSeasonStats(
+  matches: readonly MatchRecord[],
+  _clubs: readonly Club[],
+  players: readonly Player[],
+  clubId: string,
+  season: number,
+  reconstructAnalytics?: (match: MatchRecord) => MatchAnalytics | null
+): Record<string, PlayerSeasonStats> {
+  const clubPlayers = players.filter((p) => p.ownerClubId === clubId);
+  const statsById: Record<string, PlayerSeasonStats> = {};
+  for (const p of clubPlayers) {
+    statsById[p.id] = {
+      playerId: p.id,
+      goals: 0,
+      assists: 0,
+      matchesPlayed: 0,
+      averageRating: null,
+      ratingSum: 0,
+      ratingCount: 0,
+      saves: 0,
+      cleanSheets: 0,
+    };
+  }
+
+  if (clubPlayers.length === 0 || matches.length === 0) {
+    return statsById;
+  }
+
+  const playerById = new Map(players.map((p) => [p.id, p]));
+  const playerByClubAndName = new Map<string, Player>();
+  for (const p of players) {
+    if (p.ownerClubId) {
+      playerByClubAndName.set(`${p.ownerClubId}__${p.name}`, p);
+    }
+  }
+
+  for (const m of matches) {
+    if (m.season !== season || m.status !== 'finished') continue;
+
+    const hasTimeline = Array.isArray(m.timeline) && m.timeline.length > 0;
+    if (hasTimeline) {
+      for (const ev of m.timeline) {
+        if ((ev.kind !== 'goal' && ev.kind !== 'penalty_goal') || ev.team === 'neutral') continue;
+        const evClubId = ev.team === 'home' ? m.homeClubId : m.awayClubId;
+
+        const scorer =
+          (ev.playerId ? playerById.get(ev.playerId) : undefined) ??
+          (ev.playerName ? playerByClubAndName.get(`${evClubId}__${ev.playerName}`) : undefined);
+        if (scorer && statsById[scorer.id]) {
+          statsById[scorer.id].goals += 1;
+        }
+
+        if (ev.kind === 'goal') {
+          const assister =
+            (ev.assistPlayerId ? playerById.get(ev.assistPlayerId) : undefined) ??
+            (ev.assistPlayerName
+              ? playerByClubAndName.get(`${evClubId}__${ev.assistPlayerName}`)
+              : undefined);
+          if (assister && statsById[assister.id]) {
+            statsById[assister.id].assists += 1;
+          }
+        }
+      }
+    }
+
+    if (m.forfeit) continue;
+
+    let ratings = m.analytics?.playerRatings;
+    const involvesClub = m.homeClubId === clubId || m.awayClubId === clubId;
+    if ((!ratings || ratings.length <= 1) && involvesClub && reconstructAnalytics) {
+      const rebuilt = reconstructAnalytics(m);
+      if (rebuilt && rebuilt.playerRatings.length > 0) {
+        ratings = rebuilt.playerRatings;
+      }
+    }
+
+    if (ratings && ratings.length > 0) {
+      const seenInMatch = new Set<string>();
+      for (const r of ratings) {
+        const entry = statsById[r.playerId];
+        if (!entry || seenInMatch.has(r.playerId)) continue;
+        if (typeof r.minutesPlayed === 'number' && r.minutesPlayed <= 0) continue;
+        seenInMatch.add(r.playerId);
+
+        entry.matchesPlayed += 1;
+        if (Number.isFinite(r.rating)) {
+          entry.ratingSum += r.rating;
+          entry.ratingCount += 1;
+        }
+        entry.saves += Math.max(0, r.saves ?? 0);
+        const conceded = r.clubId === m.homeClubId ? m.awayScore : m.homeScore;
+        if (conceded === 0) {
+          entry.cleanSheets += 1;
+        }
+        if (!hasTimeline) {
+          entry.goals += Math.max(0, r.goals ?? 0);
+          entry.assists += Math.max(0, r.assists ?? 0);
+        }
+      }
+    } else if (m.lineups && involvesClub) {
+      const sideLineup = m.homeClubId === clubId ? m.lineups.home : m.lineups.away;
+      const conceded = m.homeClubId === clubId ? m.awayScore : m.homeScore;
+      const seenInMatch = new Set<string>();
+      for (const pid of sideLineup) {
+        if (!pid || seenInMatch.has(pid)) continue;
+        const entry = statsById[pid];
+        if (!entry) continue;
+        seenInMatch.add(pid);
+        entry.matchesPlayed += 1;
+        if (conceded === 0) {
+          entry.cleanSheets += 1;
+        }
+      }
+    }
+  }
+
+  for (const entry of Object.values(statsById)) {
+    entry.averageRating =
+      entry.ratingCount > 0 ? Math.round((entry.ratingSum / entry.ratingCount) * 10) / 10 : null;
+  }
+
+  return statsById;
+}
+
+export interface PlayerSeasonProgressionSummary {
+  ovrDelta: number;
+  netStatSum: number;
+  statChips: { statKey: StatKey; label: string; delta: number }[];
+  hasSeasonChange: boolean;
+  hasCareerProgression: boolean;
+}
+
+const PROGRESSION_STAT_KEYS: readonly StatKey[] = ['atk', 'def', 'gk', 'pas', 'dri'];
+
+/**
+ * Computes inline season progression summary for `Vista Detallada` without opening popovers.
+ * Uses full cumulative deltas when all progression belongs to `season` (e.g. T1 or single-season),
+ * and filters by `season` events when multi-season history is present.
+ */
+export function getPlayerSeasonProgressionSummary(
+  player: Pick<Player, 'ovr' | 'progression'>,
+  season: number
+): PlayerSeasonProgressionSummary {
+  const prog = player.progression;
+  if (!prog) {
+    return {
+      ovrDelta: 0,
+      netStatSum: 0,
+      statChips: [],
+      hasSeasonChange: false,
+      hasCareerProgression: false,
+    };
+  }
+
+  const careerOvrDelta = player.ovr - prog.baseOvr;
+  const careerStatSum = PROGRESSION_STAT_KEYS.reduce((acc, k) => acc + (prog.statDeltas[k] ?? 0), 0);
+  const hasCareerProgression =
+    prog.events.length > 0 ||
+    careerOvrDelta !== 0 ||
+    PROGRESSION_STAT_KEYS.some((k) => (prog.statDeltas[k] ?? 0) !== 0);
+
+  if (!hasCareerProgression) {
+    return {
+      ovrDelta: 0,
+      netStatSum: 0,
+      statChips: [],
+      hasSeasonChange: false,
+      hasCareerProgression: false,
+    };
+  }
+
+  const hasEventsFromOtherSeason = prog.events.some((ev) => ev.season !== season);
+  if (!hasEventsFromOtherSeason && (season <= 1 || prog.events.length === 0 || prog.events.every((ev) => ev.season === season))) {
+    const statChips = PROGRESSION_STAT_KEYS.map((k) => ({
+      statKey: k,
+      label: STAT_SHORT_LABELS[k],
+      delta: prog.statDeltas[k] ?? 0,
+    }))
+      .filter((c) => c.delta !== 0)
+      .sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta));
+
+    return {
+      ovrDelta: careerOvrDelta,
+      netStatSum: careerStatSum,
+      statChips,
+      hasSeasonChange: careerOvrDelta !== 0 || statChips.length > 0,
+      hasCareerProgression: true,
+    };
+  }
+
+  const seasonEvents = prog.events.filter((ev) => ev.season === season);
+  const statMap: Record<StatKey, number> = { atk: 0, def: 0, gk: 0, pas: 0, dri: 0 };
+  let ovrDelta = 0;
+  for (const ev of seasonEvents) {
+    statMap[ev.statKey] += ev.delta;
+    ovrDelta += ev.ovrAfter - ev.ovrBefore;
+  }
+  const statChips = PROGRESSION_STAT_KEYS.map((k) => ({
+    statKey: k,
+    label: STAT_SHORT_LABELS[k],
+    delta: statMap[k],
+  }))
+    .filter((c) => c.delta !== 0)
+    .sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta));
+  const netStatSum = statChips.reduce((acc, c) => acc + c.delta, 0);
+
+  return {
+    ovrDelta,
+    netStatSum,
+    statChips,
+    hasSeasonChange: ovrDelta !== 0 || statChips.length > 0,
+    hasCareerProgression: true,
+  };
+}
+
+
+// ============================================================================
+// MODULAR ECONOMY HELPERS (TICKETING, SPONSORS, MERCH, TV, BANK, SCOUT)
+// ============================================================================
+
+export function resolveLeagueEconomyModules(
+  league?: Partial<LeagueEconomyModules> | null
+): LeagueEconomyModules {
+  return {
+    dynamicTicketingEnabled: Boolean(league?.dynamicTicketingEnabled),
+    dynamicSponsorsEnabled: Boolean(league?.dynamicSponsorsEnabled),
+    extraRevenueEnabled: Boolean(league?.extraRevenueEnabled),
+    bankLoansEnabled: Boolean(league?.bankLoansEnabled),
+    clubStaffEnabled: Boolean(league?.clubStaffEnabled),
+    randomDilemmasEnabled: Boolean(league?.randomDilemmasEnabled),
+  };
+}
+
+export function shouldShowClubTab(league?: Partial<LeagueEconomyModules> | null): boolean {
+  return Boolean(league?.clubStaffEnabled || league?.bankLoansEnabled);
+}
+
+/**
+ * Returns consecutive win/loss streak for `clubId` in the current season's finished matches.
+ */
+export function getClubRecentStreak(
+  league: Pick<LeagueState, 'currentSeason' | 'matches'>,
+  clubId: string
+): { winStreak: number; lossStreak: number } {
+  const played = league.matches
+    .filter(
+      (m) =>
+        m.season === league.currentSeason &&
+        m.status === 'finished' &&
+        (m.homeClubId === clubId || m.awayClubId === clubId)
+    )
+    .sort((a, b) => b.round - a.round);
+
+  let winStreak = 0;
+  let lossStreak = 0;
+  for (const m of played) {
+    const isHome = m.homeClubId === clubId;
+    const doubleForfeit = Boolean(m.forfeit?.homeForfeit && m.forfeit?.awayForfeit);
+    const gf = isHome ? m.homeScore : m.awayScore;
+    const ga = isHome ? m.awayScore : m.homeScore;
+    const won = !doubleForfeit && gf > ga;
+    const lost = doubleForfeit || gf < ga;
+    if (winStreak === 0 && lossStreak === 0) {
+      if (won) winStreak = 1;
+      else if (lost) lossStreak = 1;
+      else break;
+    } else if (winStreak > 0) {
+      if (won) winStreak += 1;
+      else break;
+    } else if (lossStreak > 0) {
+      if (lost) lossStreak += 1;
+      else break;
+    }
+  }
+  return { winStreak, lossStreak };
+}
+
+/**
+ * Computes the Match Appeal Index (0..100) for a home match with full explainable factor breakdown.
+ */
+export function calculateMatchAppeal(
+  league: Pick<LeagueState, 'clubs' | 'matches' | 'currentSeason' | 'extraRevenueEnabled' | 'featuredMatchId'>,
+  homeClub: Club,
+  awayClub?: Club | null,
+  matchId?: string
+): MatchAppealBreakdown {
+  const factors: MatchAppealFactor[] = [];
+  let score = MATCH_APPEAL_CONFIG.baseScore;
+
+  // 1. Fan happiness (-28..+28)
+  const happinessDelta = Math.round(
+    (Math.max(0, Math.min(100, homeClub.fanHappiness)) - 50) * MATCH_APPEAL_CONFIG.happinessSlope
+  );
+  score += happinessDelta;
+  if (happinessDelta !== 0) {
+    factors.push({ label: 'Afición', delta: happinessDelta });
+  }
+
+  const standings = sortStandings(league.clubs);
+  const totalTeams = standings.length;
+  const hasTableSpread = standings.some((c) => c.standing.played > 0 || c.standing.points > 0);
+  const rankOf = (id: string) => standings.findIndex((c) => c.id === id) + 1;
+
+  // 2. Rival stature
+  if (awayClub) {
+    const awayRank = rankOf(awayClub.id);
+    const awayIsTop3 = hasTableSpread && awayRank >= 1 && awayRank <= 3;
+    const awayIsBottom3 = hasTableSpread && totalTeams >= 6 && awayRank > totalTeams - 3;
+    let rivalDelta = 0;
+    let rivalLabel = 'Rival';
+    if (!awayClub.isBot) {
+      if (awayIsTop3) {
+        rivalDelta = MATCH_APPEAL_CONFIG.rivalBonus.humanTop3;
+        rivalLabel = 'Rival humano Top 3';
+      } else {
+        rivalDelta = MATCH_APPEAL_CONFIG.rivalBonus.humanOther;
+        rivalLabel = 'Rival humano';
+      }
+    } else if (awayIsTop3) {
+      rivalDelta = MATCH_APPEAL_CONFIG.rivalBonus.botTop3;
+      rivalLabel = 'Rival Top 3';
+    } else if (awayIsBottom3) {
+      rivalDelta = MATCH_APPEAL_CONFIG.rivalBonus.botBottom3;
+      rivalLabel = 'Rival zona baja';
+    }
+    score += rivalDelta;
+    if (rivalDelta !== 0) {
+      factors.push({ label: rivalLabel, delta: rivalDelta });
+    }
+  }
+
+  // 3. Own standing
+  if (hasTableSpread) {
+    const homeRank = rankOf(homeClub.id);
+    if (homeRank >= 1 && homeRank <= 3) {
+      score += MATCH_APPEAL_CONFIG.ownStandingBonus.top3;
+      factors.push({ label: 'Tu puesto (Top 3)', delta: MATCH_APPEAL_CONFIG.ownStandingBonus.top3 });
+    } else if (totalTeams >= 6 && homeRank > totalTeams - 3) {
+      score += MATCH_APPEAL_CONFIG.ownStandingBonus.bottom3;
+      factors.push({
+        label: 'Zona baja propia',
+        delta: MATCH_APPEAL_CONFIG.ownStandingBonus.bottom3,
+      });
+    }
+  }
+
+  // 4. Own consecutive streak
+  const streak = getClubRecentStreak(league, homeClub.id);
+  if (streak.winStreak > 0) {
+    const delta = Math.min(
+      MATCH_APPEAL_CONFIG.streakBonus.winMax,
+      streak.winStreak * MATCH_APPEAL_CONFIG.streakBonus.winStep
+    );
+    score += delta;
+    factors.push({ label: `Racha (${streak.winStreak}V)`, delta });
+  } else if (streak.lossStreak > 0) {
+    const delta = Math.max(
+      MATCH_APPEAL_CONFIG.streakBonus.lossMin,
+      streak.lossStreak * MATCH_APPEAL_CONFIG.streakBonus.lossStep
+    );
+    score += delta;
+    factors.push({ label: `Mala racha (${streak.lossStreak}D)`, delta });
+  }
+
+  // 5. Partidazo TV bonus (+10 only when extraRevenueEnabled === true)
+  const isFeaturedTv = Boolean(
+    league.extraRevenueEnabled && matchId && league.featuredMatchId === matchId
+  );
+  if (isFeaturedTv) {
+    score += MATCH_APPEAL_CONFIG.featuredTvBonus;
+    factors.push({ label: 'Partidazo TV', delta: MATCH_APPEAL_CONFIG.featuredTvBonus });
+  }
+
+  const clamped = Math.max(0, Math.min(100, Math.round(score)));
+  const tierMeta =
+    MATCH_APPEAL_TIERS.find((t) => clamped >= t.minScore && clamped <= t.maxScore) ??
+    MATCH_APPEAL_TIERS[1];
+
+  return {
+    score: clamped,
+    tier: tierMeta.tier as MatchAppealTier,
+    tierLabel: tierMeta.label,
+    factors,
+    isBoycott: homeClub.fanHappiness < MATCH_APPEAL_CONFIG.boycottHappinessThreshold,
+    isFeaturedTv,
+  };
+}
+
+export interface DynamicTicketingResult {
+  attendance: number;
+  capacity: number;
+  occupancyPct: number;
+  gateReceipts: number;
+  perSeatEuro: number;
+  happinessMod: number;
+  isBoycott: boolean;
+}
+
+/**
+ * Calculates attendance and gate receipts under Dynamic Ticketing (`dynamicTicketingEnabled === true`),
+ * applying smooth linear elasticity + <20% fan boycott (-35% on High/Abusive) + optional dilemma modifiers.
+ */
+export function calculateDynamicTicketing(
+  stadiumLevel: number,
+  ticketPrice: TicketPriceLevel,
+  fanHappiness: number,
+  matchAppeal: number,
+  dilemmaModifiers?: {
+    attendancePctDelta?: number;
+    ticketRevenuePctDelta?: number;
+  }
+): DynamicTicketingResult {
+  const capacity = calculateStadiumCapacity(stadiumLevel);
+  const cfg = DYNAMIC_TICKET_TIERS[ticketPrice];
+  let occ = interpolateTicketOccupancy(ticketPrice, matchAppeal);
+  const isBoycott = fanHappiness < MATCH_APPEAL_CONFIG.boycottHappinessThreshold;
+
+  if (isBoycott && cfg.affectedByBoycott) {
+    occ *= MATCH_APPEAL_CONFIG.boycottAttendanceMultiplier;
+  }
+
+  if (dilemmaModifiers?.attendancePctDelta) {
+    occ *= Math.max(0.1, 1 + dilemmaModifiers.attendancePctDelta / 100);
+  }
+
+  occ = Math.max(0.01, Math.min(1, occ));
+  const attendance = Math.round(capacity * occ);
+  let gateReceipts = attendance * cfg.euro;
+  if (dilemmaModifiers?.ticketRevenuePctDelta) {
+    gateReceipts = Math.max(
+      0,
+      Math.round(gateReceipts * Math.max(0.1, 1 + dilemmaModifiers.ticketRevenuePctDelta / 100))
+    );
+  }
+  const perSeatEuro = capacity > 0 ? Math.round((gateReceipts / capacity) * 100) / 100 : 0;
+
+  return {
+    attendance,
+    capacity,
+    occupancyPct: Math.round(occ * 100),
+    gateReceipts,
+    perSeatEuro,
+    happinessMod: cfg.happinessMod,
+    isBoycott: isBoycott && cfg.affectedByBoycott,
+  };
+}
+
+/**
+ * Scales dynamic sponsor contract length to league size (<=22 rounds vs >22 rounds)
+ * and ensures all contracts expire cleanly by the end of the current season.
+ */
+export function calculateDynamicSponsorDuration(
+  tier: SponsorDurationTier,
+  totalRounds: number,
+  currentRound: number
+): number {
+  const safeTotal = Math.max(1, totalRounds || 18);
+  const safeRound = Math.max(1, currentRound || 1);
+  const remainingInSeason = Math.max(1, safeTotal - safeRound + 1);
+  if (tier === 'season') {
+    return remainingInSeason;
+  }
+  const isShortLeague = safeTotal <= DYNAMIC_SPONSOR_RULES.shortLeagueMaxRounds;
+  const raw =
+    tier === 'short'
+      ? isShortLeague
+        ? DYNAMIC_SPONSOR_RULES.shortDurationShortLeague
+        : DYNAMIC_SPONSOR_RULES.shortDurationLongLeague
+      : isShortLeague
+        ? DYNAMIC_SPONSOR_RULES.mediumDurationShortLeague
+        : DYNAMIC_SPONSOR_RULES.mediumDurationLongLeague;
+  return Math.min(raw, remainingInSeason);
+}
+
+export function calculateSponsorTerminationPenalty(
+  contract: Pick<DynamicSponsorContract, 'perRoundPayout'>
+): number {
+  return Math.round(contract.perRoundPayout * DYNAMIC_SPONSOR_RULES.terminationPenaltyRounds);
+}
+
+export function getClubActiveSponsorPerRound(
+  club: Pick<Club, 'isBot' | 'sponsors' | 'dynamicSponsors'>,
+  totalRounds: number,
+  dynamicSponsorsEnabled: boolean
+): number {
+  if (dynamicSponsorsEnabled && !club.isBot) {
+    return (club.dynamicSponsors ?? []).reduce((acc, s) => acc + s.perRoundPayout, 0);
+  }
+  return calculateProratedSponsorIncome(club.sponsors, totalRounds);
+}
+
+export function getClubActiveSponsorCount(
+  club: Pick<Club, 'isBot' | 'sponsors' | 'dynamicSponsors'>,
+  dynamicSponsorsEnabled: boolean
+): number {
+  if (dynamicSponsorsEnabled && !club.isBot) {
+    return (club.dynamicSponsors ?? []).length;
+  }
+  return club.sponsors.length;
+}
+
+export interface MerchandisingBreakdown {
+  total: number;
+  squadBase: number;
+  franchiseBonus: number;
+  pichichiBonus: number;
+  happinessMult: number;
+  standingMult: number;
+  marketingMult: number;
+  dilemmaMult: number;
+  hasPichichi: boolean;
+}
+
+/**
+ * Calculates per-round Merchandising income (paid both home & away when `extraRevenueEnabled === true`).
+ */
+export function calculateClubMerchandising(
+  league: Pick<
+    LeagueState,
+    'clubs' | 'players' | 'matches' | 'currentSeason' | 'extraRevenueEnabled' | 'clubStaffEnabled'
+  >,
+  club: Club,
+  clubPlayers: Player[],
+  options?: { ignoreModuleFlag?: boolean }
+): MerchandisingBreakdown {
+  if (!options?.ignoreModuleFlag && !league.extraRevenueEnabled) {
+    return {
+      total: 0,
+      squadBase: 0,
+      franchiseBonus: 0,
+      pichichiBonus: 0,
+      happinessMult: 1,
+      standingMult: 1,
+      marketingMult: 1,
+      dilemmaMult: 1,
+      hasPichichi: false,
+    };
+  }
+
+  let squadBase = 0;
+  let franchiseBonus = 0;
+  for (const p of clubPlayers) {
+    const tierBase = MERCHANDISING_BALANCE.perTierBase[getTierFromOvr(p.ovr)];
+    squadBase += tierBase;
+    if (p.isFranchisePlayer) {
+      franchiseBonus += Math.round(tierBase * MERCHANDISING_BALANCE.franchiseExtraRatio);
+    }
+  }
+
+  const topScorers = calculateTopScorers(
+    league.matches,
+    league.clubs,
+    league.players,
+    league.currentSeason
+  );
+  const pichichi = topScorers[0];
+  const hasPichichi = Boolean(pichichi && pichichi.goals > 0 && pichichi.clubId === club.id);
+  const pichichiBonus = hasPichichi ? MERCHANDISING_BALANCE.pichichiBonusPerRound : 0;
+
+  const clampedHappy = Math.max(0, Math.min(100, club.fanHappiness));
+  const happinessMult =
+    MERCHANDISING_BALANCE.happinessMinMult +
+    (clampedHappy / 100) *
+      (MERCHANDISING_BALANCE.happinessMaxMult - MERCHANDISING_BALANCE.happinessMinMult);
+
+  const standings = sortStandings(league.clubs);
+  const totalTeams = Math.max(1, standings.length);
+  const hasTableSpread = standings.some((c) => c.standing.played > 0 || c.standing.points > 0);
+  const rank = standings.findIndex((c) => c.id === club.id) + 1;
+  let standingMult: number = MERCHANDISING_BALANCE.standingMultipliers.topHalf;
+  if (hasTableSpread && rank >= 1) {
+    if (rank <= 3) standingMult = MERCHANDISING_BALANCE.standingMultipliers.top3;
+    else if (rank <= Math.ceil(totalTeams / 2))
+      standingMult = MERCHANDISING_BALANCE.standingMultipliers.topHalf;
+    else standingMult = MERCHANDISING_BALANCE.standingMultipliers.bottomHalf;
+  }
+
+  const marketingLvl = club.isBot
+    ? 0
+    : getClubStaffLevel(club.staff, 'marketingDirector', Boolean(league.clubStaffEnabled));
+  const marketingMult = 1 + marketingLvl * STAFF_EFFECT_TABLES.marketingMerchBonusPerLevel;
+
+  const merchBonusPct = (club.activeDilemmaEffects ?? [])
+    .filter((e) => e.kind === 'merch_bonus_pct' && e.remainingMatches > 0)
+    .reduce((acc, e) => acc + e.amount, 0);
+  const dilemmaMult = Math.max(0.25, 1 + merchBonusPct / 100);
+
+  const rawBase = squadBase + franchiseBonus + pichichiBonus;
+  const total = Math.round(rawBase * happinessMult * standingMult * marketingMult * dilemmaMult);
+
+  return {
+    total,
+    squadBase,
+    franchiseBonus,
+    pichichiBonus,
+    happinessMult: Math.round(happinessMult * 100) / 100,
+    standingMult,
+    marketingMult: Math.round(marketingMult * 100) / 100,
+    dilemmaMult: Math.round(dilemmaMult * 100) / 100,
+    hasPichichi,
+  };
+}
+
+/**
+ * Deterministically picks exactly 1 match in `targetRound` as "Partidazo TV":
+ * - Priority 1: Highest-ranked Human vs Human clash (lowest rank sum; tie-break Top-4 count & streak).
+ * - Priority 2: Human vs highest-ranked AI Bot (or title clash).
+ * - Priority 3: Fallback lowest rank sum if no human clubs exist.
+ */
+export function selectFeaturedMatchId(
+  league: Pick<LeagueState, 'clubs' | 'matches' | 'currentSeason' | 'extraRevenueEnabled'>,
+  targetRound: number
+): string | undefined {
+  if (!league.extraRevenueEnabled) return undefined;
+  const roundMatches = league.matches.filter(
+    (m) => m.season === league.currentSeason && m.round === targetRound
+  );
+  if (roundMatches.length === 0) return undefined;
+
+  const standings = sortStandings(league.clubs);
+  const rankById = new Map<string, number>();
+  standings.forEach((c, idx) => rankById.set(c.id, idx + 1));
+  const clubById = new Map(league.clubs.map((c) => [c.id, c]));
+
+  const scoreMatch = (m: MatchRecord) => {
+    const home = clubById.get(m.homeClubId);
+    const away = clubById.get(m.awayClubId);
+    const hHuman = Boolean(home && !home.isBot);
+    const aHuman = Boolean(away && !away.isBot);
+    const hRank = rankById.get(m.homeClubId) ?? 99;
+    const aRank = rankById.get(m.awayClubId) ?? 99;
+    const priority = hHuman && aHuman ? 0 : hHuman || aHuman ? 1 : 2;
+    const top4Count = (hRank <= 4 ? 1 : 0) + (aRank <= 4 ? 1 : 0);
+    const streakSum =
+      getClubRecentStreak(league, m.homeClubId).winStreak +
+      getClubRecentStreak(league, m.awayClubId).winStreak;
+    const botRank = priority === 1 ? (hHuman ? aRank : hRank) : 99;
+    return {
+      matchId: m.id,
+      priority,
+      rankSum: hRank + aRank,
+      botRank,
+      top4Count,
+      streakSum,
+    };
+  };
+
+  const scored = roundMatches.map(scoreMatch).sort((a, b) => {
+    if (a.priority !== b.priority) return a.priority - b.priority;
+    if (a.priority === 0) {
+      if (a.rankSum !== b.rankSum) return a.rankSum - b.rankSum;
+      if (b.top4Count !== a.top4Count) return b.top4Count - a.top4Count;
+      if (b.streakSum !== a.streakSum) return b.streakSum - a.streakSum;
+      return a.matchId.localeCompare(b.matchId);
+    }
+    if (a.priority === 1) {
+      if (a.botRank !== b.botRank) return a.botRank - b.botRank;
+      if (a.rankSum !== b.rankSum) return a.rankSum - b.rankSum;
+      if (b.streakSum !== a.streakSum) return b.streakSum - a.streakSum;
+      return a.matchId.localeCompare(b.matchId);
+    }
+    return a.rankSum - b.rankSum || a.matchId.localeCompare(b.matchId);
+  });
+
+  return scored[0]?.matchId;
+}
+
+/**
+ * TV payout credited to both clubs participating in Partidazo TV (€180K..€300K).
+ */
+export function getFeaturedMatchTvBonus(
+  league: Pick<LeagueState, 'currentSeason' | 'players' | 'extraRevenueEnabled'>
+): number {
+  if (!league.extraRevenueEnabled) return 0;
+  const owned = league.players.filter((p) => p.ownerClubId !== null);
+  const avgOvr =
+    owned.length > 0 ? owned.reduce((acc, p) => acc + p.ovr, 0) / owned.length : FEATURED_TV_BALANCE.ovrBaseline;
+  const seasonAdd = Math.max(0, (league.currentSeason || 1) - 1) * FEATURED_TV_BALANCE.perSeasonStep;
+  const ovrAdd = Math.max(0, avgOvr - FEATURED_TV_BALANCE.ovrBaseline) * FEATURED_TV_BALANCE.perOvrStep;
+  const raw = FEATURED_TV_BALANCE.basePayout + seasonAdd + ovrAdd;
+  const rounded = Math.round(raw / 5_000) * 5_000;
+  return Math.max(FEATURED_TV_BALANCE.basePayout, Math.min(FEATURED_TV_BALANCE.maxPayout, rounded));
+}
+
+// ============================================================================
+// BANKING HELPERS (FLUCTUATING RATES + 5 EQUILIBRIUM LOCKS)
+// ============================================================================
+
+export function getBankInterestRateForRound(
+  leagueId: string,
+  season: number,
+  round: number,
+  bankId: BankId
+): { ratePct: number; status: BankRateStatus; statusLabel: string } {
+  const bank = BANK_MAP[bankId];
+  const bucket = Math.floor(Math.max(0, (round || 1) - 1) / BANK_CONSTRAINTS.interestFluctuationRounds);
+  const hash = deterministicHash(`bank_rate_${leagueId}_s${season}_b${bucket}_${bankId}`);
+  const span = bank.maxInterestPct - bank.minInterestPct;
+  const stepOffset = span > 0 ? hash % (span + 1) : 0;
+  const ratePct = bank.minInterestPct + stepOffset;
+  const ratio = span > 0 ? stepOffset / span : 0.5;
+  if (ratio <= 0.34) {
+    return { ratePct, status: 'favorable', statusLabel: 'Favorable' };
+  }
+  if (ratio >= 0.67) {
+    return { ratePct, status: 'high', statusLabel: 'Alto' };
+  }
+  return { ratePct, status: 'standard', statusLabel: 'Estándar' };
+}
+
+export function calculateClubEstimatedRecurringIncomePerRound(
+  league: LeagueState,
+  club: Club,
+  clubPlayers: Player[]
+): number {
+  const totalRounds = league.totalRounds || 18;
+  const sponsorsPerRound = getClubActiveSponsorPerRound(
+    club,
+    totalRounds,
+    Boolean(league.dynamicSponsorsEnabled)
+  );
+  const merchPerRound = league.extraRevenueEnabled
+    ? calculateClubMerchandising(league, club, clubPlayers).total
+    : 0;
+
+  let avgHomeGate: number;
+  if (league.dynamicTicketingEnabled) {
+    // Estimate average home gate using current appeal baseline (~50 adjusted by happiness)
+    const neutralAppeal = Math.max(
+      0,
+      Math.min(100, Math.round(50 + (club.fanHappiness - 50) * MATCH_APPEAL_CONFIG.happinessSlope))
+    );
+    avgHomeGate = calculateDynamicTicketing(
+      club.stadiumLevel,
+      club.ticketPrice,
+      club.fanHappiness,
+      neutralAppeal
+    ).gateReceipts;
+  } else {
+    avgHomeGate = calculateAttendanceAndGateReceipts(
+      club.stadiumLevel,
+      club.ticketPrice,
+      club.fanHappiness
+    ).gateReceipts;
+  }
+
+  return sponsorsPerRound + merchPerRound + Math.round(avgHomeGate * 0.5);
+}
+
+export interface LoanOfferEvaluation {
+  eligible: boolean;
+  reason?: string;
+  interestRatePct: number;
+  rateStatus: BankRateStatus;
+  rateStatusLabel: string;
+  principal: number;
+  totalInterest: number;
+  totalRepayable: number;
+  installments: number;
+  installmentAmount: number;
+  estimatedRecurringIncome: number;
+  maxAllowedInstallment: number;
+}
+
+export function evaluateLoanOffer(
+  league: LeagueState,
+  club: Club,
+  clubPlayers: Player[],
+  bankId: BankId,
+  principal: number
+): LoanOfferEvaluation {
+  const bank = BANK_MAP[bankId];
+  const rateInfo = getBankInterestRateForRound(
+    league.id,
+    league.currentSeason,
+    league.currentRound || 1,
+    bankId
+  );
+  const cleanPrincipal = Math.round(principal);
+  const totalInterest = Math.round((cleanPrincipal * rateInfo.ratePct) / 100);
+  const totalRepayable = cleanPrincipal + totalInterest;
+  const installmentAmount = Math.ceil(totalRepayable / bank.installments);
+  const estimatedRecurringIncome = calculateClubEstimatedRecurringIncomePerRound(
+    league,
+    club,
+    clubPlayers
+  );
+  const maxAllowedInstallment = Math.floor(
+    estimatedRecurringIncome * BANK_CONSTRAINTS.solvencyMaxInstallmentRatio
+  );
+
+  let reason: string | undefined;
+  if (!league.bankLoansEnabled) {
+    reason = 'Módulo de Banca desactivado en esta liga.';
+  } else if (club.isBot) {
+    reason = 'Los Bots IA no pueden contratar créditos.';
+  } else if (club.loan) {
+    reason = 'Ya tienes un crédito activo. Liquídalo antes de solicitar otro.';
+  } else if (club.stadiumLevel < bank.minStadiumLevel) {
+    reason = `Requiere Estadio Nivel ${bank.minStadiumLevel}.`;
+  } else if (cleanPrincipal < bank.minAmount || cleanPrincipal > bank.maxAmount) {
+    reason = `Importe fuera de rango (${formatExactMoney(bank.minAmount)} – ${formatExactMoney(bank.maxAmount)}).`;
+  } else if (
+    league.status === 'active' &&
+    league.totalRounds > 0 &&
+    league.totalRounds - league.currentRound <= BANK_CONSTRAINTS.finalSprintRemainingRoundsLock &&
+    !bank.allowedInFinalSprint
+  ) {
+    reason = `Bloqueado en las últimas ${BANK_CONSTRAINTS.finalSprintRemainingRoundsLock} jornadas (solo Caja Vecinal disponible).`;
+  } else if (installmentAmount > maxAllowedInstallment) {
+    reason = 'Ingresos insuficientes para asumir esta cuota';
+  }
+
+  return {
+    eligible: !reason,
+    reason,
+    interestRatePct: rateInfo.ratePct,
+    rateStatus: rateInfo.status,
+    rateStatusLabel: rateInfo.statusLabel,
+    principal: cleanPrincipal,
+    totalInterest,
+    totalRepayable,
+    installments: bank.installments,
+    installmentAmount,
+    estimatedRecurringIncome,
+    maxAllowedInstallment,
+  };
+}
+
+export function calculateEarlyRepaymentAmount(loan: ClubLoan): {
+  payoffAmount: number;
+  interestPaid: number;
+  interestSaved: number;
+} {
+  const interestPaid = Math.round(
+    loan.remainingInterest * BANK_CONSTRAINTS.earlyRepaymentInterestShare
+  );
+  const interestSaved = Math.max(0, loan.remainingInterest - interestPaid);
+  const payoffAmount = Math.max(0, Math.round(loan.remainingPrincipal + interestPaid));
+  return { payoffAmount, interestPaid, interestSaved };
+}
+
+export interface ClubPerRoundCashflowSummary {
+  sponsorIncome: number;
+  merchandisingIncome: number;
+  salaryExpense: number;
+  loanPayment: number;
+  netBase: number;
+}
+
+/**
+ * Unified per-round recurring cashflow summary (excluding variable home gate receipts & TV bonus)
+ * conditioned strictly on which modules are active in `league`.
+ */
+export function getClubRecurringPerRoundBreakdown(
+  league: LeagueState,
+  club: Club,
+  clubPlayers: Player[]
+): ClubPerRoundCashflowSummary {
+  const totalRounds = league.totalRounds || 18;
+  const sponsorIncome = getClubActiveSponsorPerRound(
+    club,
+    totalRounds,
+    Boolean(league.dynamicSponsorsEnabled)
+  );
+  const merchandisingIncome = league.extraRevenueEnabled
+    ? calculateClubMerchandising(league, club, clubPlayers).total
+    : 0;
+  const salaryExpense = calculateProratedSalaryExpense(clubPlayers, totalRounds);
+  const loanPayment =
+    league.bankLoansEnabled && club.loan && club.loan.remainingInstallments > 0
+      ? Math.min(
+          club.loan.installmentAmount,
+          club.loan.remainingPrincipal + club.loan.remainingInterest
+        )
+      : 0;
+
+  return {
+    sponsorIncome,
+    merchandisingIncome,
+    salaryExpense,
+    loanPayment,
+    netBase: sponsorIncome + merchandisingIncome - salaryExpense - loanPayment,
+  };
+}
+
+// ============================================================================
+// CHIEF SCOUT HELPERS (MIN BID 95%, COMPETITION THERMOMETER)
+// ============================================================================
+
+export function getClubMinBidAmount(
+  player: Pick<Player, 'marketValue'>,
+  club: Pick<Club, 'isBot' | 'staff'>,
+  clubStaffEnabled: boolean
+): number {
+  if (!club.isBot && getClubStaffLevel(club.staff, 'chiefScout', clubStaffEnabled) >= STAFF_EFFECT_TABLES.scout.transferDiscountMinLevel) {
+    return Math.round(player.marketValue * STAFF_EFFECT_TABLES.scout.minBidRatio);
+  }
+  return player.marketValue;
+}
+
+export function getAuctionCompetitionThermometer(
+  bids: readonly MarketBid[],
+  playerId: string
+): { count: number; level: 'calm' | 'interest' | 'hot'; label: string } {
+  const uniqueClubs = new Set<string>();
+  for (const b of bids) {
+    if (b.playerId === playerId) uniqueClubs.add(b.clubId);
+  }
+  const count = uniqueClubs.size;
+  if (count >= 2) return { count, level: 'hot', label: 'Caliente 🔥' };
+  if (count === 1) return { count, level: 'interest', label: 'Con interés' };
+  return { count: 0, level: 'calm', label: 'Tranquilo' };
 }

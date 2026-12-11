@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { FastForward, Radio, Volume2, VolumeX, X } from 'lucide-react';
+import { FastForward, Radio, Tv, Volume2, VolumeX, X } from 'lucide-react';
 import type { Club, MatchEvent, MatchRecord, Player } from '../types/game';
 import {
   ARCADE_MATCH_DURATION_MS,
@@ -29,6 +29,9 @@ interface MatchSimulatorModalProps {
   isDemo: boolean;
   isAdmin: boolean;
   isArcade?: boolean;
+  isFeaturedMatch?: boolean;
+  clubStaffEnabled?: boolean;
+  extraRevenueEnabled?: boolean;
   arcadeReady?: ArcadeReadyControlProps;
   busyAction?: string | null;
   nowMs: number;
@@ -103,6 +106,9 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
   isDemo,
   isAdmin,
   isArcade = false,
+  isFeaturedMatch = false,
+  clubStaffEnabled = false,
+  extraRevenueEnabled = false,
   arcadeReady,
   busyAction,
   nowMs,
@@ -570,6 +576,12 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
                 Match Center · Acta Final, Estadísticas y MVP
               </span>
             )}
+            {isFeaturedMatch && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#FEF3C7]/15 border border-[#F5C84B]/55 text-[#FDE047] font-mono text-[10px] font-bold whitespace-nowrap shrink-0">
+                <Tv className="w-3 h-3" />
+                PARTIDAZO TV
+              </span>
+            )}
           </div>
 
           <div className="flex items-center gap-1 shrink-0 ml-auto">
@@ -611,6 +623,8 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
             isDemo={isDemo}
             isAdmin={isAdmin}
             isArcade={isArcade}
+            isFeaturedMatch={isFeaturedMatch}
+            clubStaffEnabled={clubStaffEnabled}
             arcadeReady={arcadeReady}
             busyAction={busyAction}
             nowMs={nowMs}
@@ -852,6 +866,8 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
               myClubId={myClubId}
               canSettle={isDemo || isAdmin}
               isArcade={isArcade}
+              isFeaturedMatch={isFeaturedMatch}
+              extraRevenueEnabled={extraRevenueEnabled}
               arcadeReady={arcadeReady}
               settledClicked={settledClicked}
               busyAction={busyAction}

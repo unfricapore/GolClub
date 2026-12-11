@@ -91,7 +91,7 @@ export interface ClubCrestConfig {
   textBanner: CrestTextBanner;
   emblem: CrestEmblem;
 }
-export type TabId = 'dashboard' | 'league' | 'stadium' | 'squad' | 'training' | 'market';
+export type TabId = 'dashboard' | 'league' | 'stadium' | 'club' | 'squad' | 'training' | 'market';
 export type CountryCode =
   | 'ES'
   | 'AR'
@@ -128,7 +128,7 @@ export interface PlayerStats {
 
 export type StatKey = keyof PlayerStats;
 
-export type PlayerProgressionSource = 'match' | 'training' | 'age' | 'consumable';
+export type PlayerProgressionSource = 'match' | 'training' | 'age' | 'consumable' | 'dilemma';
 export type PlayerHealthStatus = 'healthy' | 'knock' | 'injured';
 export type SuspensionReason = 'red_direct' | 'double_yellow' | 'yellow_accumulation';
 
@@ -285,7 +285,228 @@ export type ClubMailCategory =
   | 'retirement_notice'
   | 'youth_promotion'
   | 'consumable_pack'
+  | 'dilemma'
+  | 'sponsor'
   | 'system';
+
+export type EconomyModuleKey =
+  | 'dynamicTicketingEnabled'
+  | 'dynamicSponsorsEnabled'
+  | 'extraRevenueEnabled'
+  | 'bankLoansEnabled'
+  | 'clubStaffEnabled'
+  | 'randomDilemmasEnabled';
+
+export interface LeagueEconomyModules {
+  dynamicTicketingEnabled: boolean;
+  dynamicSponsorsEnabled: boolean;
+  extraRevenueEnabled: boolean;
+  bankLoansEnabled: boolean;
+  clubStaffEnabled: boolean;
+  randomDilemmasEnabled: boolean;
+}
+
+export type MatchAppealTier = 'cold' | 'normal' | 'big' | 'club_day';
+
+export interface MatchAppealFactor {
+  label: string;
+  delta: number;
+}
+
+export interface MatchAppealBreakdown {
+  score: number; // 0..100
+  tier: MatchAppealTier;
+  tierLabel: string;
+  factors: MatchAppealFactor[];
+  isBoycott: boolean;
+  isFeaturedTv: boolean;
+}
+
+export type SponsorDurationTier = 'short' | 'medium' | 'season';
+
+export type SponsorMissionKind =
+  | 'end_happiness_min'          // #1 Bambo: afición >= 65% al terminar
+  | 'home_wins'                  // #2 Estrella Sureña: 2 victorias como local
+  | 'goals_scored_stretch'       // #3 Telemasa: 9+ (corta) / 15+ (larga) goles
+  | 'u23_starters_ratio'         // #4 Cacaolux: 2+ titulares <23 en 60% de jornadas
+  | 'clean_sheets'               // #5 Pumex: 3 porterías a cero
+  | 'zero_red_cards'             // #6 Decatlonis: 0 tarjetas rojas en todo el tramo
+  | 'unbeaten_streak'            // #7 UbiEats: 4 partidos seguidos sin perder
+  | 'points_vs_top3_or_human'    // #8 MoviSat: puntuar 2 veces vs Top 3 o humano
+  | 'win_streak'                 // #9 Pirello: 3 victorias consecutivas
+  | 'wins_by_2plus'              // #10 Soundify: 2 victorias por +2 o más goles
+  | 'finish_top_half'            // #11 Banco Cantabria: acabar mitad superior
+  | 'away_wins'                  // #12 DXL: ganar 3 partidos como visitante
+  | 'finish_podium'              // #13 Fly Ibérica: acabar Top 3
+  | 'wins_vs_human_or_tv'        // #14 PlayZone: ganar 2 partidos vs humano o Partidazo TV
+  | 'avg_goals_per_match'        // #15 Toro Rojo: media >= 2.0 goles en el tramo
+  | 'wins_and_clean_sheets'      // #16 Rakutek: 6 victorias y 3 porterías a cero
+  | 'lead_rounds_and_top2'       // #17 Qatir: liderar 5 jornadas y acabar campeón/subcampeón
+  | 'podium_happiness_and_star'; // #18 Adidax: Top 3 + afición media >= 75% + 1 Oro/Diamante titular
+
+export interface DynamicSponsorContract {
+  id: string;
+  name: string;
+  sector: string;
+  minStadiumLevel: number;
+  durationTier: SponsorDurationTier;
+  /** Annualized fixed payout already incorporating Marketing Director bonus locked at signing. */
+  seasonPayout: number;
+  /** Fixed payout per round locked at signing. */
+  perRoundPayout: number;
+  bonusPayout: number;
+  signedSeason: number;
+  signedRound: number;
+  durationRounds: number;
+  roundsRemaining: number;
+  missionKind: SponsorMissionKind;
+  missionDescription: string;
+  missionTarget: number;
+  missionSecondaryTarget?: number;
+  missionProgress: number;
+  missionSecondaryProgress?: number;
+  missionRoundsTracked: number;
+  missionHappinessSum?: number;
+  missionCurrentStreak?: number;
+  missionBestStreak?: number;
+  missionFailed?: boolean;
+  missionCompleted?: boolean;
+  bonusPaid?: boolean;
+}
+
+export type BankId = 'bank_caja_vecinal' | 'bank_cantabria' | 'bank_bbvia' | 'bank_prestige';
+
+export type BankRateStatus = 'favorable' | 'standard' | 'high';
+
+export interface ClubLoan {
+  id: string;
+  bankId: BankId;
+  bankName: string;
+  principal: number;
+  interestRatePct: number;
+  totalRepayable: number;
+  totalInstallments: number;
+  remainingInstallments: number;
+  installmentAmount: number;
+  remainingPrincipal: number;
+  remainingInterest: number;
+  takenSeason: number;
+  takenRound: number;
+}
+
+export type StaffRole =
+  | 'fitnessCoach'
+  | 'chiefScout'
+  | 'chiefMedic'
+  | 'marketingDirector'
+  | 'youthDirector'
+  | 'assistantCoach';
+
+export interface ClubStaffState {
+  fitnessCoach: number;
+  chiefScout: number;
+  chiefMedic: number;
+  marketingDirector: number;
+  youthDirector: number;
+  assistantCoach: number;
+}
+
+export interface YouthTrialState {
+  id: string;
+  season: number;
+  round: number;
+  trigger: 'season_start' | 'hire' | 'midseason' | 'demo';
+  candidates: Player[];
+}
+
+export interface ScoutPrivateOffer {
+  id: string;
+  season: number;
+  round: number;
+  player: Player;
+  price: number;
+  expiresAfterRound: number;
+}
+
+export type DilemmaCategory =
+  | 'board'
+  | 'finance'
+  | 'dressing_room'
+  | 'fans_press'
+  | 'scouting_youth'
+  | 'medical_fitness'
+  | 'stadium'
+  | 'federation_travel';
+
+export interface ActiveDilemmaEffect {
+  id: string;
+  dilemmaId: string;
+  kind:
+    | 'team_perf_pct'
+    | 'home_perf_pct'
+    | 'away_perf_pct'
+    | 'home_atk_pas_pct'
+    | 'def_perf_pct'
+    | 'player_perf_pct'
+    | 'injury_risk_pct'
+    | 'card_risk_pct'
+    | 'ticket_revenue_pct'
+    | 'attendance_pct'
+    | 'merch_bonus_pct'
+    | 'infiltrated_knock'
+    | 'bonus_progression';
+  amount: number; // Percentage delta (e.g. +4, -3, -25) or relapse pct (55)
+  remainingMatches: number;
+  playerId?: string;
+  homeOnly?: boolean;
+  awayOnly?: boolean;
+}
+
+export type PendingDilemmaBetKind =
+  | 'win_bonus_loss_happy'      // #1 Prima del Presidente
+  | 'goals_2plus_vs_0'          // #2 Exigencia de Juego Vistoso
+  | 'clean_sheet_vs_concede2'   // #7 Bonificación por Portería a Cero
+  | 'sub_starts_promise'        // #16 Suplente pide minutos
+  | 'heated_press_conference';  // #24 Rueda de Prensa Caliente
+
+export interface PendingDilemmaBet {
+  id: string;
+  dilemmaId: string;
+  kind: PendingDilemmaBetKind;
+  season: number;
+  round: number;
+  playerId?: string;
+  playerName?: string;
+  rivalName?: string;
+}
+
+export interface ClubDilemmaOptionView {
+  id: string;
+  label: string;
+  summary: string;
+  cost?: number;
+}
+
+export interface ClubDilemmaMailData {
+  dilemmaId: string;
+  category: DilemmaCategory;
+  season: number;
+  round: number;
+  options: ClubDilemmaOptionView[];
+  defaultOptionId: string;
+  context?: {
+    starPlayerId?: string;
+    youngPlayerId?: string;
+    veteranPlayerId?: string;
+    subPlayerId?: string;
+    injuredPlayerId?: string;
+    rivalClubId?: string;
+    rivalName?: string;
+  };
+  resolvedOptionId?: string;
+  resolvedSummary?: string;
+  autoResolved?: boolean;
+}
 
 export interface ClubMailClaimedPackSummary {
   playerName: string;
@@ -312,6 +533,8 @@ export interface ClubMailMessage {
   claimedSummary?: ClubMailClaimedPackSummary;
   /** Optional linked post-match 1-of-3 consumable pack ID (auto-cleaned on completion). */
   consumablePackId?: string;
+  /** Optional interactive Club Dilemma payload ("estilo Reigns"). */
+  dilemma?: ClubDilemmaMailData;
 }
 
 export interface SponsorContract {
@@ -367,6 +590,18 @@ export interface Club {
   consumables?: ConsumableItem[]; // Locker inventory (max 10; human clubs only)
   pendingConsumablePacks?: PendingConsumablePack[]; // Post-match 1-of-3 consumable packs awaiting choice
   activeConsumableEffects?: ActiveConsumableEffect[]; // Active temporary match boosts (max 3; human clubs only)
+  // Economy & Club Management modular fields (omitted on wire when empty/default)
+  dynamicSponsors?: DynamicSponsorContract[];
+  loan?: ClubLoan | null;
+  staff?: ClubStaffState;
+  youthTrial?: YouthTrialState | null;
+  youthTrialTriggersDone?: string[]; // e.g. ["s1_start", "s1_mid"]
+  nextYouthTrialOvrBonus?: number; // From dilemma #38 (+2 min OVR on next trial)
+  scoutPrivateOffer?: ScoutPrivateOffer | null;
+  seenDilemmaIds?: string[];
+  roundsSinceLastDilemma?: number;
+  activeDilemmaEffects?: ActiveDilemmaEffect[];
+  pendingDilemmaBets?: PendingDilemmaBet[];
 }
 
 export interface MinigameDailyScore {
@@ -527,6 +762,11 @@ export interface MatchEconomicsBreakdown {
   attendance: number;
   sponsorIncome: number;
   salaryExpense: number;
+  merchandisingIncome?: number;
+  tvBonusIncome?: number;
+  loanPaymentExpense?: number;
+  sponsorMissionBonus?: number;
+  matchAppeal?: number;
   netBalance: number;
   fanHappinessDelta: number;
 }
@@ -597,6 +837,15 @@ export interface LeagueState {
   initialBudget?: number;  // Default €2.500.000
   /** When true, launching Season 1 grants every club an untradeable Franchise Star (82-86 OVR, 19-22y). */
   franchisePlayerEnabled?: boolean;
+  // 6 Modular Economy & Club Management flags (editable only in lobby T1; true on new leagues, false on legacy migration)
+  dynamicTicketingEnabled?: boolean;
+  dynamicSponsorsEnabled?: boolean;
+  extraRevenueEnabled?: boolean;
+  bankLoansEnabled?: boolean;
+  clubStaffEnabled?: boolean;
+  randomDilemmasEnabled?: boolean;
+  /** Match ID selected as "Partidazo TV" for the current round (when extraRevenueEnabled === true). */
+  featuredMatchId?: string;
   stateVersion: number;    // Monotonic optimistic concurrency version (starts at 1)
   currentSeason: number;
   totalRounds: number;

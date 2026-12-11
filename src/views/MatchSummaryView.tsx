@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Award, BarChart3, Check, Crown, FastForward, Play, TrendingDown, TrendingUp, Users } from 'lucide-react';
+import { Award, BarChart3, Check, Crown, FastForward, Play, TrendingDown, TrendingUp, Tv, Users } from 'lucide-react';
 import type { Club, MatchPlayerRating, MatchRecord, Player } from '../types/game';
 import {
   formatExactMoney,
@@ -12,6 +12,7 @@ import { computeMatchAnalytics } from '../engine/matchSimulator';
 import { ClubCrest } from '../components/ClubCrest';
 import { CountryFlag } from '../components/CountryFlag';
 import { PlayerAvatar } from '../components/PlayerAvatar';
+import { AssistBootIcon } from '../components/AssistBootIcon';
 import type { ArcadeReadyControlProps } from './MatchPreviewView';
 
 interface MatchSummaryViewProps {
@@ -23,40 +24,14 @@ interface MatchSummaryViewProps {
   myClubId: string;
   canSettle: boolean;
   isArcade?: boolean;
+  isFeaturedMatch?: boolean;
+  extraRevenueEnabled?: boolean;
   arcadeReady?: ArcadeReadyControlProps;
   settledClicked: boolean;
   busyAction?: string | null;
   onSettleRound: () => void;
   onClose: () => void;
 }
-
-/**
- * Clean football boot SVG icon used for assists in Match Summary ratings
- * (clearly distinct from yellow/red disciplinary cards).
- */
-const AssistBootIcon: React.FC<{ className?: string }> = ({ className = 'w-3.5 h-3.5' }) => (
-  <svg
-    viewBox="0 0 20 14"
-    fill="none"
-    aria-hidden="true"
-    className={`inline-block shrink-0 ${className}`}
-  >
-    <path
-      d="M2 3.2C2 2.4 2.7 2 3.4 2.3L5.6 3.5C6.4 3.9 7.3 3.7 7.8 3L8.5 2.1C8.9 1.6 9.7 1.7 10 2.3L12.1 5.6C12.7 6.5 13.7 7.1 14.8 7.3L17.3 7.7C18.3 7.9 19 8.7 19 9.7C19 10.7 18.2 11.4 17.2 11.4H3.2C2.5 11.4 2 10.9 2 10.2V3.2Z"
-      fill="currentColor"
-    />
-    <path
-      d="M9.7 4.4L11 5.1M11.1 5.9L12.4 6.5"
-      stroke="#0B1410"
-      strokeWidth="1.2"
-      strokeLinecap="round"
-    />
-    <rect x="3.2" y="11.4" width="1.6" height="2" rx="0.4" fill="currentColor" />
-    <rect x="6.6" y="11.4" width="1.6" height="2" rx="0.4" fill="currentColor" />
-    <rect x="11.8" y="11.4" width="1.6" height="2" rx="0.4" fill="currentColor" />
-    <rect x="15.4" y="11.4" width="1.6" height="2" rx="0.4" fill="currentColor" />
-  </svg>
-);
 
 function getRatingPillClass(rating: number): string {
   if (rating >= 8.0) {
@@ -103,6 +78,8 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
   myClubId,
   canSettle,
   isArcade = false,
+  isFeaturedMatch = false,
+  extraRevenueEnabled = false,
   arcadeReady,
   settledClicked,
   busyAction,
@@ -447,9 +424,17 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
       <div className="p-4 bg-[#14231B] border border-[#2A4236] rounded-xl">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h4 className="font-display text-xl font-bold text-white">
-              Resumen Post-Partido · Jornada {match.round}
-            </h4>
+            <div className="flex flex-wrap items-center gap-2">
+              <h4 className="font-display text-xl font-bold text-white">
+                Resumen Post-Partido · Jornada {match.round}
+              </h4>
+              {(isFeaturedMatch || (myEcon?.tvBonusIncome ?? 0) > 0) && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#FEF3C7]/15 border border-[#F5C84B]/55 text-[#FDE047] font-mono text-[10px] font-bold">
+                  <Tv className="w-3 h-3" />
+                  PARTIDAZO TV
+                </span>
+              )}
+            </div>
             <p className="text-xs text-[#9BB0A4]">
               {settledClicked
                 ? isArcade
@@ -572,7 +557,7 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
         )}
 
         {myEcon && (
-          <div className="mt-3 pt-3 border-t border-[#24372D] grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs font-mono tabular-nums">
+          <div className="mt-3 pt-3 border-t border-[#24372D] grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 text-xs font-mono tabular-nums">
             <div>
               <div className="text-[#8DA497]">Taquilla ({myEcon.attendance.toLocaleString('es-ES')} esp.)</div>
               <div className="text-[#86EFAC] font-bold">+{formatExactMoney(myEcon.gateReceipts)}</div>
@@ -580,11 +565,40 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
             <div>
               <div className="text-[#8DA497]">Patrocinadores</div>
               <div className="text-[#86EFAC] font-bold">+{formatExactMoney(myEcon.sponsorIncome)}</div>
+              {(myEcon.sponsorMissionBonus ?? 0) > 0 && (
+                <div className="text-[10px] text-[#FDE047]">
+                  Prima misión +{formatExactMoney(myEcon.sponsorMissionBonus ?? 0)}
+                </div>
+              )}
             </div>
+            {(extraRevenueEnabled || (myEcon.merchandisingIncome ?? 0) > 0) && (
+              <div>
+                <div className="text-[#8DA497]">Merchandising</div>
+                <div className="text-[#86EFAC] font-bold">
+                  +{formatExactMoney(myEcon.merchandisingIncome ?? 0)}
+                </div>
+              </div>
+            )}
+            {(myEcon.tvBonusIncome ?? 0) > 0 && (
+              <div>
+                <div className="text-[#FDE047]">Partidazo TV</div>
+                <div className="text-[#FDE047] font-bold">
+                  +{formatExactMoney(myEcon.tvBonusIncome ?? 0)}
+                </div>
+              </div>
+            )}
             <div>
               <div className="text-[#8DA497]">Salarios Jornada</div>
               <div className="text-[#FCA5A5] font-bold">-{formatExactMoney(myEcon.salaryExpense)}</div>
             </div>
+            {(myEcon.loanPaymentExpense ?? 0) > 0 && (
+              <div>
+                <div className="text-[#8DA497]">Cuota Crédito</div>
+                <div className="text-[#FCA5A5] font-bold">
+                  -{formatExactMoney(myEcon.loanPaymentExpense ?? 0)}
+                </div>
+              </div>
+            )}
             <div>
               <div className="text-[#8DA497]">Balance Neto</div>
               <div className={`font-bold ${myEcon.netBalance >= 0 ? 'text-[#FDE047]' : 'text-[#FCA5A5]'}`}>

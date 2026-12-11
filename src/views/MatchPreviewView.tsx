@@ -1,12 +1,14 @@
 import React, { useMemo } from 'react';
-import { Check, Clock, FastForward, Play, Shield, Users, Zap } from 'lucide-react';
-import type { ArcadeRoundPhase, Club, MatchRecord, Mentality, Player } from '../types/game';
+import { Check, ClipboardList, Clock, FastForward, Play, Shield, Tv, Users, Zap } from 'lucide-react';
+import type { ArcadeRoundPhase, Club, MatchRecord, Mentality, Player, PositionLine } from '../types/game';
 import {
   FORMATIONS,
-  getOutOfPositionTooltip,
+  getEffectiveOvrBreakdown,
   getPlayerActiveConsumableEffects,
   getPositionFullName,
+  getPositionLine,
 } from '../engine/calculations';
+import { getClubStaffLevel } from '../config/staffBalance';
 import {
   resolveEffectiveMatchLineup,
   type EffectiveMatchLineup,
@@ -15,6 +17,8 @@ import { PlayerStatusBadges } from '../components/PlayerStatusBadges';
 import { ConsumableEffectMicroBadge } from '../components/consumables/ConsumableVisual';
 import { ClubCrest } from '../components/ClubCrest';
 import { CountryFlag } from '../components/CountryFlag';
+import { EffectiveOvrBadge } from '../components/EffectiveOvrBadge';
+import { EnergyBar } from '../components/EnergyBar';
 import {
   getOvrBadgeClass,
   getTierFromOvr,
@@ -45,6 +49,8 @@ interface MatchPreviewViewProps {
   isDemo: boolean;
   isAdmin: boolean;
   isArcade?: boolean;
+  isFeaturedMatch?: boolean;
+  clubStaffEnabled?: boolean;
   arcadeReady?: ArcadeReadyControlProps;
   busyAction?: string | null;
   nowMs: number;
@@ -81,19 +87,24 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
   isDemo,
   isAdmin,
   isArcade = false,
+  isFeaturedMatch = false,
+  clubStaffEnabled = false,
   arcadeReady,
   busyAction,
   nowMs,
   onAdjustLineup,
   onStartMatch,
 }) => {
+  const homeAssistantLevel = getClubStaffLevel(homeClub.staff, 'assistantCoach', clubStaffEnabled);
+  const awayAssistantLevel = getClubStaffLevel(awayClub.staff, 'assistantCoach', clubStaffEnabled);
+
   const homeEffective = useMemo(
-    () => resolveEffectiveMatchLineup(homeClub, homePlayers),
-    [homeClub, homePlayers]
+    () => resolveEffectiveMatchLineup(homeClub, homePlayers, { clubStaffEnabled }),
+    [homeClub, homePlayers, clubStaffEnabled]
   );
   const awayEffective = useMemo(
-    () => resolveEffectiveMatchLineup(awayClub, awayPlayers),
-    [awayClub, awayPlayers]
+    () => resolveEffectiveMatchLineup(awayClub, awayPlayers, { clubStaffEnabled }),
+    [awayClub, awayPlayers, clubStaffEnabled]
   );
 
   const homeAvgOvr = useMemo(
@@ -129,12 +140,61 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
   const totalAvg = homeAvgOvr + awayAvgOvr || 1;
   const homeSharePct = Math.round((homeAvgOvr / totalAvg) * 100);
 
+  // Assistant Coach Lv2+ Tactical Scouting Report against Bot IA opponents
+  const botScoutingReport = useMemo(() => {
+    if (!clubStaffEnabled || !involvesMyClub) return null;
+    const mySideClub = homeClub.id === myClubId ? homeClub : awayClub;
+    const oppClub = homeClub.id === myClubId ? awayClub : homeClub;
+    const oppEffective = homeClub.id === myClubId ? awayEffective : homeEffective;
+    const myAssistantLevel = getClubStaffLevel(mySideClub.staff, 'assistantCoach', true);
+    if (myAssistantLevel < 2 || !oppClub.isBot) return null;
+
+    const lineBuckets: Record<PositionLine, number[]> = { POR: [], DEF: [], MED: [], DEL: [] };
+    for (const slot of oppEffective.slots) {
+      if (!slot) continue;
+      lineBuckets[getPositionLine(slot.slotPosition)].push(slot.effectiveOvr);
+    }
+    const lineLabels: Record<PositionLine, string> = {
+      POR: 'Portería',
+      DEF: 'Defensa',
+      MED: 'Mediocampo',
+      DEL: 'Ataque',
+    };
+    const avgs = (Object.keys(lineBuckets) as PositionLine[])
+      .filter((k) => lineBuckets[k].length > 0)
+      .map((k) => ({
+        line: k,
+        label: lineLabels[k],
+        avg: Math.round(
+          lineBuckets[k].reduce((a, b) => a + b, 0) / lineBuckets[k].length
+        ),
+      }));
+    if (avgs.length === 0) return null;
+    const strongest = avgs.reduce((a, b) => (b.avg > a.avg ? b : a), avgs[0]);
+    const weakest = avgs.reduce((a, b) => (b.avg < a.avg ? b : a), avgs[0]);
+    const tip =
+      oppClub.tactics.mentality === 'offensive'
+        ? 'El rival deja espacios atrás: una mentalidad equilibrada o contragolpe puede castigarlos.'
+        : oppClub.tactics.mentality === 'defensive'
+          ? 'Bloque bajo rival: conviene apostar por mentalidad ofensiva para romper líneas.'
+          : 'Planteamiento equilibrado: explotar su línea más débil marcará la diferencia.';
+    return {
+      oppName: oppClub.clubName,
+      formation: oppClub.tactics.formation,
+      mentality: mentalityLabel(oppClub.tactics.mentality),
+      strongest,
+      weakest,
+      tip,
+    };
+  }, [awayClub, awayEffective, clubStaffEnabled, homeClub, homeEffective, involvesMyClub, myClubId]);
+
   const renderLineupColumn = (
     club: Club,
     effective: EffectiveMatchLineup,
     avgOvr: number,
     rank: number,
-    sideLabel: string
+    sideLabel: string,
+    assistantLevel: number
   ) => {
     const slotsDef = FORMATIONS[club.tactics.formation].slots;
     const filledCount = effective.slots.filter(Boolean).length;
@@ -232,8 +292,14 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
               p.id,
               club.activeConsumableEffects
             );
-            const tooltip =
-              getOutOfPositionTooltip(p, slotPosition, club.activeConsumableEffects) ?? undefined;
+            const breakdown = getEffectiveOvrBreakdown(
+              p,
+              slotPosition,
+              club.activeConsumableEffects,
+              assistantLevel
+            );
+            const isFatigued = breakdown.fatiguePenaltyPct > 0;
+            const isHeavyFatigue = p.stamina < 30;
             const alertPillClass = isSevere
               ? 'bg-[rgba(220,38,38,0.25)] border border-[#EF4444] text-[#FCA5A5]'
               : isMinor
@@ -244,6 +310,9 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
               : isMinor
                 ? 'bg-[rgba(245,158,11,0.2)] border border-[#FBBF24]/80 text-[#FEF9C3] font-bold'
                 : 'bg-[rgba(245,158,11,0.28)] border border-[#F59E0B] text-[#FEF3C7] font-bold';
+            const fatigueOvrClass = isHeavyFatigue
+              ? 'bg-[rgba(220,38,38,0.28)] border border-[#EF4444] text-[#FEE2E2] font-bold'
+              : 'bg-[rgba(245,158,11,0.22)] border border-[#F59E0B] text-[#FEF3C7] font-bold';
             const avatarHaloClass = outOfPos
               ? isSevere
                 ? 'rounded-md ring-2 ring-[#EF4444] shadow-[0_0_10px_rgba(239,68,68,0.55)]'
@@ -254,7 +323,6 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
             return (
               <div
                 key={p.id}
-                title={tooltip}
                 className="px-3.5 py-2 flex items-center justify-between gap-2.5 hover:bg-[#192C22] transition-colors"
               >
                 <div className="flex items-center gap-2.5 min-w-0">
@@ -288,32 +356,42 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
                         </span>
                       )}
                     </div>
-                    <div className="text-[10px] font-mono text-[#8DA497]">
+                    <div className="mt-0.5 flex items-center gap-1.5 flex-wrap text-[10px] font-mono text-[#8DA497]">
                       <span
                         title={getPositionFullName(p.position)}
                         className="text-[#C4D4CA] font-bold cursor-help"
                       >
                         {p.position}
                       </span>
-                      {' · '}
-                      <span>{p.age}a</span>
-                      {' · '}
+                      <span>· {p.age}a</span>
+                      <span>·</span>
                       <span className={tier === 'gold' ? 'text-[#FDE047]' : tier === 'diamond' ? 'text-[#7DD3FC]' : tier === 'silver' ? 'text-[#CBD5E1]' : 'text-[#FDBA74]'}>
                         {tier === 'diamond' ? 'Diamante' : tier === 'gold' ? 'Oro' : tier === 'silver' ? 'Plata' : 'Bronce'}
                       </span>
-                      {' · '}
-                      {Math.round(p.stamina)}% E.
                     </div>
                   </div>
                 </div>
-                <span
-                  title={tooltip}
-                  className={`font-mono text-xs px-2 py-0.5 rounded shrink-0 tabular-nums ${
-                    outOfPos ? alertOvrClass : tierTheme.ovrBadge
-                  }`}
-                >
-                  {effectiveOvr}
-                </span>
+                <div className="flex items-center gap-2 shrink-0">
+                  <EnergyBar
+                    stamina={p.stamina}
+                    variant="table"
+                    forceDark
+                  />
+                  <EffectiveOvrBadge
+                    breakdown={breakdown}
+                    playerName={`${p.name} · ${slotPosition}`}
+                    forceDark
+                    badgeClassName={`font-mono text-xs px-2 py-0.5 rounded shrink-0 tabular-nums ${
+                      outOfPos
+                        ? alertOvrClass
+                        : isFatigued
+                          ? fatigueOvrClass
+                          : tierTheme.ovrBadge
+                    }`}
+                  >
+                    {effectiveOvr}
+                  </EffectiveOvrBadge>
+                </div>
               </div>
             );
           })}
@@ -329,7 +407,7 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
                   {/* Matchup Context & Comparative XI OVR Bar */}
                   <div className="p-4 bg-[#14231B] border border-[#24392E] rounded-xl space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div className="flex items-center gap-2 text-xs text-[#A3B8AC]">
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-[#A3B8AC]">
                         <Shield className="w-4 h-4 text-[#86EFAC] shrink-0" />
                         <span>
                           {isArcade ? (
@@ -346,6 +424,12 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
                             </>
                           )}
                         </span>
+                        {isFeaturedMatch && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#FEF3C7]/15 border border-[#F5C84B]/55 text-[#FDE047] font-mono text-[10px] font-bold">
+                            <Tv className="w-3 h-3" />
+                            PARTIDAZO TV
+                          </span>
+                        )}
                       </div>
 
                       <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#0B1410] border border-[#24392E] text-xs font-mono text-[#86EFAC] tabular-nums">
@@ -393,10 +477,36 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
                       </div>
                     </div>
 
+                      {/* Assistant Coach Lv2+ Tactical Scouting Report (Bot IA opponents only) */}
+                      {botScoutingReport && (
+                        <div className="p-3.5 bg-[#12251C] border border-[#3E8E52]/55 rounded-xl space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="inline-flex items-center gap-1.5 text-xs font-bold text-[#86EFAC]">
+                              <ClipboardList className="w-4 h-4 shrink-0" />
+                              <span>Informe Táctico del Rival · {botScoutingReport.oppName} (Bot IA)</span>
+                            </div>
+                            <span className="font-mono text-[11px] text-[#C4D4CA]">
+                              {botScoutingReport.formation} · {botScoutingReport.mentality}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+                            <span className="px-2 py-0.5 rounded bg-[#15803D]/25 border border-[#4ADE80]/45 text-[#DCFCE7]">
+                              Línea fuerte: {botScoutingReport.strongest.label} ({botScoutingReport.strongest.avg})
+                            </span>
+                            <span className="px-2 py-0.5 rounded bg-[#B45309]/25 border border-[#F59E0B]/45 text-[#FDE68A]">
+                              Punto débil: {botScoutingReport.weakest.label} ({botScoutingReport.weakest.avg})
+                            </span>
+                          </div>
+                          <p className="text-xs text-[#B5C7BD] leading-snug">
+                            {botScoutingReport.tip}
+                          </p>
+                        </div>
+                      )}
+
                       {/* Side-by-Side Starting XIs (full 11 players each, scrolled together by the modal body) */}
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        {renderLineupColumn(homeClub, homeEffective, homeAvgOvr, homeRank, `Local · ${homeClub.isBot ? 'IA Bot' : homeClub.managerName}`)}
-                        {renderLineupColumn(awayClub, awayEffective, awayAvgOvr, awayRank, `Visitante · ${awayClub.isBot ? 'IA Bot' : awayClub.managerName}`)}
+                        {renderLineupColumn(homeClub, homeEffective, homeAvgOvr, homeRank, `Local · ${homeClub.isBot ? 'IA Bot' : homeClub.managerName}`, homeAssistantLevel)}
+                        {renderLineupColumn(awayClub, awayEffective, awayAvgOvr, awayRank, `Visitante · ${awayClub.isBot ? 'IA Bot' : awayClub.managerName}`, awayAssistantLevel)}
                       </div>
                     </div>
 

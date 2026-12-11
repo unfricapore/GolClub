@@ -1,6 +1,8 @@
 import type {
   ActiveConsumableEffect,
   Club,
+  ClubLoan,
+  LeagueState,
   MatchAnalytics,
   MatchEconomicsBreakdown,
   MatchEvent,
@@ -18,12 +20,16 @@ import {
   applyAgeRecoveryMultiplier,
   applyMatchPerformanceDeltaToPlayer,
   calculateAttendanceAndGateReceipts,
+  calculateClubMerchandising,
+  calculateDynamicTicketing,
   calculateFanHappinessDelta,
+  calculateMatchAppeal,
   calculateProratedSalaryExpense,
-  calculateProratedSponsorIncome,
   FORMATIONS,
+  getClubActiveSponsorPerRound,
   getEffectiveOvr,
   getEffectivePlayerStats,
+  getFeaturedMatchTvBonus,
   getMatchPerformanceStatChange,
   getPlayerHealthStatus,
   getPlayerInjuryRounds,
@@ -49,6 +55,7 @@ import {
   ENERGY_BALANCE,
   getEnergyPerformanceMultiplier,
 } from '../config/careerBalance';
+import { getClubStaffLevel, STAFF_EFFECT_TABLES } from '../config/staffBalance';
 
 export const REAL_MATCH_DURATION_MS = 6 * 60 * 1000; // 6 real minutes (360s) = 94 match minutes (~3.83s/match min)
 export const ARCADE_MATCH_DURATION_MS = 60 * 1000; // 1 real minute (60s) = 94 match minutes (~0.64s/match min)
@@ -134,6 +141,45 @@ function getPlayerStaminaFactor(p: Player): number {
   return getEnergyPerformanceMultiplier(p.stamina);
 }
 
+export interface MatchSimOptions {
+  dynamicTicketingEnabled?: boolean;
+  clubStaffEnabled?: boolean;
+}
+
+function getDilemmaSumPct(
+  club: Club,
+  kind: NonNullable<Club['activeDilemmaEffects']>[number]['kind'],
+  filter?: { playerId?: string; isHome?: boolean }
+): number {
+  const list = club.activeDilemmaEffects;
+  if (!list || list.length === 0) return 0;
+  let sum = 0;
+  for (const eff of list) {
+    if (eff.kind !== kind || eff.remainingMatches <= 0) continue;
+    if (filter?.playerId && eff.playerId !== filter.playerId) continue;
+    if (eff.homeOnly && filter?.isHome === false) continue;
+    if (eff.awayOnly && filter?.isHome === true) continue;
+    sum += eff.amount;
+  }
+  return sum;
+}
+
+function hasInfiltratedKnockEffect(club: Club, playerId: string): boolean {
+  return Boolean(
+    club.activeDilemmaEffects?.some(
+      (e) => e.kind === 'infiltrated_knock' && e.playerId === playerId && e.remainingMatches > 0
+    )
+  );
+}
+
+function hasBonusProgressionDilemma(club: Club | undefined, playerId: string): boolean {
+  return Boolean(
+    club?.activeDilemmaEffects?.some(
+      (e) => e.kind === 'bonus_progression' && e.playerId === playerId && e.remainingMatches > 0
+    )
+  );
+}
+
 /**
  * Picks the best available substitute from `bench` for a specific tactical slot position,
  * maximizing effective OVR (with out-of-position penalties, stamina factor, and -12% knock penalty),
@@ -142,7 +188,8 @@ function getPlayerStaminaFactor(p: Player): number {
 export function pickBestInjurySubstitute(
   bench: Player[],
   slotPosition: Position,
-  activeEffects?: readonly ActiveConsumableEffect[]
+  activeEffects?: readonly ActiveConsumableEffect[],
+  assistantCoachLevel = 0
 ): Player | null {
   const eligible = bench.filter((p) => isPlayerAvailableForMatch(p));
   if (eligible.length === 0) return null;
@@ -151,7 +198,7 @@ export function pickBestInjurySubstitute(
   let bestScore = -Infinity;
 
   for (const candidate of eligible) {
-    const effOvr = getEffectiveOvr(candidate, slotPosition, activeEffects);
+    const effOvr = getEffectiveOvr(candidate, slotPosition, activeEffects, assistantCoachLevel);
     const knockBias = isPlayerKnocked(candidate) ? -1.5 : 0;
     const score = effOvr + knockBias;
     if (score > bestScore) {
@@ -166,16 +213,20 @@ export function pickBestInjurySubstitute(
  * Resolves a club's effective matchday lineup applying "Segundo Entrenador" (Option A):
  * - Any injured or suspended player left in `club.tactics.starterIds` is automatically replaced
  *   by the best available bench player maximizing effective OVR for that exact tactical slot.
- * - Incorporates active club consumables (`stat_boost`, `ovr_boost`, `role_fit`).
+ * - Incorporates active club consumables (`stat_boost`, `ovr_boost`, `role_fit`) and Assistant Coach level.
  * - If total available players are 7..10, unfilled slots remain `null` (0 effective OVR).
  * - If total available players < 7, `isForfeit` is true (triggers automatic 0-3 defeat).
  */
 export function resolveEffectiveMatchLineup(
   club: Club,
-  clubPlayers: Player[]
+  clubPlayers: Player[],
+  options?: { clubStaffEnabled?: boolean }
 ): EffectiveMatchLineup {
   const slotsDef = FORMATIONS[club.tactics.formation].slots;
   const activeEffects = club.activeConsumableEffects;
+  const assistantLvl = club.isBot
+    ? 0
+    : getClubStaffLevel(club.staff, 'assistantCoach', options?.clubStaffEnabled ?? true);
   const byId = new Map(clubPlayers.map((p) => [p.id, p]));
   const availablePlayers = clubPlayers.filter((p) => isPlayerAvailableForMatch(p));
   const availableCount = availablePlayers.length;
@@ -196,8 +247,8 @@ export function resolveEffectiveMatchLineup(
         slotIndex: i,
         slotPosition,
         player: p,
-        compatibility: getPositionCompatibility(p.position, slotPosition, roleFit),
-        effectiveOvr: getEffectiveOvr(p, slotPosition, activeEffects),
+        compatibility: getPositionCompatibility(p.position, slotPosition, roleFit, assistantLvl),
+        effectiveOvr: getEffectiveOvr(p, slotPosition, activeEffects, assistantLvl),
       };
     } else {
       vacantSlotIndices.push({ slotIndex: i, replacedPlayer: p ?? null });
@@ -215,7 +266,7 @@ export function resolveEffectiveMatchLineup(
   for (const vacant of vacantSlotIndices) {
     const slotPosition = slotsDef[vacant.slotIndex].position;
     const remainingPool = availablePlayers.filter((p) => !usedIds.has(p.id));
-    const sub = pickBestInjurySubstitute(remainingPool, slotPosition, activeEffects);
+    const sub = pickBestInjurySubstitute(remainingPool, slotPosition, activeEffects, assistantLvl);
     if (!sub) continue;
     usedIds.add(sub.id);
     const roleFit = hasActiveRoleFit(sub.id, activeEffects);
@@ -223,8 +274,8 @@ export function resolveEffectiveMatchLineup(
       slotIndex: vacant.slotIndex,
       slotPosition,
       player: sub,
-      compatibility: getPositionCompatibility(sub.position, slotPosition, roleFit),
-      effectiveOvr: getEffectiveOvr(sub, slotPosition, activeEffects),
+      compatibility: getPositionCompatibility(sub.position, slotPosition, roleFit, assistantLvl),
+      effectiveOvr: getEffectiveOvr(sub, slotPosition, activeEffects, assistantLvl),
     };
     if (vacant.replacedPlayer) {
       autoReplacements.push({
@@ -268,18 +319,43 @@ function computeRatingsFromSlots(
   club: Club,
   slots: (StartingXISlot | null)[],
   isHome: boolean,
-  knockedRuntimeIds?: ReadonlySet<string>
+  knockedRuntimeIds?: ReadonlySet<string>,
+  options?: MatchSimOptions
 ): TeamRatings {
   const slotsDef = FORMATIONS[club.tactics.formation].slots;
   const activeEffects = club.activeConsumableEffects;
-  const homeBonus = isHome ? 1.02 + (club.fanHappiness / 100) * 0.05 : 1.0;
+  // When Dynamic Ticketing is enabled, NO fan-happiness on-pitch home buff ("Efecto Caldera" excluded by design)
+  const homeBonus = isHome
+    ? options?.dynamicTicketingEnabled
+      ? 1.02
+      : 1.02 + (club.fanHappiness / 100) * 0.05
+    : 1.0;
+
+  // Club-level temporary dilemma performance modifiers
+  const teamDilemmaPct =
+    getDilemmaSumPct(club, 'team_perf_pct', { isHome }) +
+    (isHome ? getDilemmaSumPct(club, 'home_perf_pct', { isHome: true }) : 0) +
+    (!isHome ? getDilemmaSumPct(club, 'away_perf_pct', { isHome: false }) : 0);
+  const teamDilemmaMult = Math.max(0.75, 1 + teamDilemmaPct / 100);
+  const atkPasDilemmaMult = isHome
+    ? Math.max(0.8, 1 + getDilemmaSumPct(club, 'home_atk_pas_pct', { isHome: true }) / 100)
+    : 1.0;
+  const defDilemmaMult = Math.max(0.8, 1 + getDilemmaSumPct(club, 'def_perf_pct', { isHome }) / 100);
+
   const mods = getMentalityMods(club.tactics.mentality, hasActiveMasterPlan(activeEffects));
   const statsOf = (p: Player) => getEffectivePlayerStats(p, activeEffects);
 
   const playerMult = (s: StartingXISlot) => {
-    const knock =
-      isPlayerKnocked(s.player) || knockedRuntimeIds?.has(s.player.id) ? 0.88 : 1.0;
-    return s.compatibility.multiplier * knock * getPlayerStaminaFactor(s.player);
+    const isKnockedNow = isPlayerKnocked(s.player) || knockedRuntimeIds?.has(s.player.id);
+    // Dilemma #42 (Infiltración): cancels -12% knock penalty for this match
+    const infiltrated = isKnockedNow && hasInfiltratedKnockEffect(club, s.player.id);
+    const knock = isKnockedNow && !infiltrated ? 0.88 : 1.0;
+    const playerDilemmaPct = getDilemmaSumPct(club, 'player_perf_pct', {
+      playerId: s.player.id,
+      isHome,
+    });
+    const playerDilemmaMult = Math.max(0.8, 1 + playerDilemmaPct / 100);
+    return s.compatibility.multiplier * knock * getPlayerStaminaFactor(s.player) * playerDilemmaMult;
   };
 
   // Average over ALL formation slots of that line (null slots count as 0!)
@@ -322,21 +398,31 @@ function computeRatingsFromSlots(
       return st.atk * 0.65 + st.dri * 0.35;
     }) *
     mods.atk *
-    homeBonus;
+    homeBonus *
+    teamDilemmaMult *
+    atkPasDilemmaMult;
   const mid =
     avgOverLine(medIndices.length ? medIndices : allIndices, (p) => {
       const st = statsOf(p);
       return st.pas * 0.55 + st.dri * 0.45;
     }) *
-    homeBonus;
+    homeBonus *
+    teamDilemmaMult *
+    atkPasDilemmaMult;
   const def =
     avgOverLine(defIndices.length ? defIndices : allIndices, (p) => {
       const st = statsOf(p);
       return st.def * 0.75 + st.pas * 0.25;
     }) *
     mods.def *
-    homeBonus;
-  const gk = avgOverLine(gkIndices.length ? gkIndices : allIndices, (p) => statsOf(p).gk) * homeBonus;
+    homeBonus *
+    teamDilemmaMult *
+    defDilemmaMult;
+  const gk =
+    avgOverLine(gkIndices.length ? gkIndices : allIndices, (p) => statsOf(p).gk) *
+    homeBonus *
+    teamDilemmaMult *
+    defDilemmaMult;
 
   const attackers = activeSlots
     .filter((s) => {
@@ -377,9 +463,14 @@ function computeRatingsFromSlots(
   };
 }
 
-export function computeTeamRatings(club: Club, clubPlayers: Player[], isHome: boolean): TeamRatings {
-  const effective = resolveEffectiveMatchLineup(club, clubPlayers);
-  return computeRatingsFromSlots(club, effective.slots, isHome);
+export function computeTeamRatings(
+  club: Club,
+  clubPlayers: Player[],
+  isHome: boolean,
+  options?: MatchSimOptions
+): TeamRatings {
+  const effective = resolveEffectiveMatchLineup(club, clubPlayers, options);
+  return computeRatingsFromSlots(club, effective.slots, isHome, undefined, options);
 }
 
 /**
@@ -924,14 +1015,16 @@ export function simulateDeterministicMatch(
   awayClub: Club,
   homePlayers: Player[],
   awayPlayers: Player[],
-  totalRounds = 18
+  totalRounds = 18,
+  options?: MatchSimOptions
 ): MatchRecord {
   const rng = createSeededRng(
     `match_${match.id}_s${match.season}_r${match.round}_${homeClub.id}_${awayClub.id}`
   );
+  const staffEnabled = Boolean(options?.clubStaffEnabled);
 
-  const homeEff = resolveEffectiveMatchLineup(homeClub, homePlayers);
-  const awayEff = resolveEffectiveMatchLineup(awayClub, awayPlayers);
+  const homeEff = resolveEffectiveMatchLineup(homeClub, homePlayers, options);
+  const awayEff = resolveEffectiveMatchLineup(awayClub, awayPlayers, options);
 
   const recordedLineups = {
     home: homeEff.slots.map((s) => s?.player.id ?? null),
@@ -1007,20 +1100,34 @@ export function simulateDeterministicMatch(
   const hurtThisMatchSet = new Set<string>();
   const knockedRuntimeIds = new Set<string>();
 
-  // Pre-schedule ~30% relapse risk for any player entering the match already 'Tocado'
+  const getKnockRelapseProbFor = (club: Club, playerId: string): number => {
+    if (hasInfiltratedKnockEffect(club, playerId)) return 0.55;
+    if (!club.isBot && staffEnabled) {
+      const medicLvl = getClubStaffLevel(club.staff, 'chiefMedic', true);
+      return STAFF_EFFECT_TABLES.medicKnockRelapseProb[medicLvl];
+    }
+    return 0.3;
+  };
+
+  // Pre-schedule knock relapse risk for any player entering the match already 'Tocado'
   const scheduledRelapseMinute = new Map<string, number>();
-  for (const s of [...homeSlots, ...awaySlots]) {
-    if (s && isPlayerKnocked(s.player) && rng() < 0.3) {
-      scheduledRelapseMinute.set(s.player.id, 18 + Math.floor(rng() * 65)); // min 18..82
+  for (const [club, slotsArr] of [
+    [homeClub, homeSlots] as const,
+    [awayClub, awaySlots] as const,
+  ]) {
+    for (const s of slotsArr) {
+      if (s && isPlayerKnocked(s.player) && rng() < getKnockRelapseProbFor(club, s.player.id)) {
+        scheduledRelapseMinute.set(s.player.id, 18 + Math.floor(rng() * 65)); // min 18..82
+      }
     }
   }
 
-  let homeR = computeRatingsFromSlots(homeClub, homeSlots, true, knockedRuntimeIds);
-  let awayR = computeRatingsFromSlots(awayClub, awaySlots, false, knockedRuntimeIds);
+  let homeR = computeRatingsFromSlots(homeClub, homeSlots, true, knockedRuntimeIds, options);
+  let awayR = computeRatingsFromSlots(awayClub, awaySlots, false, knockedRuntimeIds, options);
 
   const refreshRatings = () => {
-    homeR = computeRatingsFromSlots(homeClub, homeSlots, true, knockedRuntimeIds);
-    awayR = computeRatingsFromSlots(awayClub, awaySlots, false, knockedRuntimeIds);
+    homeR = computeRatingsFromSlots(homeClub, homeSlots, true, knockedRuntimeIds, options);
+    awayR = computeRatingsFromSlots(awayClub, awaySlots, false, knockedRuntimeIds, options);
   };
 
   const timeline: MatchEvent[] = [];
@@ -1080,7 +1187,15 @@ export function simulateDeterministicMatch(
 
     if (incident.forcedSub) {
       if (subsUsed[side] < MAX_INJURY_SUBS_PER_TEAM) {
-        const sub = pickBestInjurySubstitute(benchArr, slot.slotPosition, club.activeConsumableEffects);
+        const assistantLvl = club.isBot
+          ? 0
+          : getClubStaffLevel(club.staff, 'assistantCoach', staffEnabled);
+        const sub = pickBestInjurySubstitute(
+          benchArr,
+          slot.slotPosition,
+          club.activeConsumableEffects,
+          assistantLvl
+        );
         if (sub) {
           const bIdx = benchArr.findIndex((b) => b.id === sub.id);
           if (bIdx >= 0) benchArr.splice(bIdx, 1);
@@ -1090,10 +1205,20 @@ export function simulateDeterministicMatch(
             slotIndex: slotIdx,
             slotPosition: slot.slotPosition,
             player: sub,
-            compatibility: getPositionCompatibility(sub.position, slot.slotPosition, subRoleFit),
-            effectiveOvr: getEffectiveOvr(sub, slot.slotPosition, club.activeConsumableEffects),
+            compatibility: getPositionCompatibility(
+              sub.position,
+              slot.slotPosition,
+              subRoleFit,
+              assistantLvl
+            ),
+            effectiveOvr: getEffectiveOvr(
+              sub,
+              slot.slotPosition,
+              club.activeConsumableEffects,
+              assistantLvl
+            ),
           };
-          if (isPlayerKnocked(sub) && minute < 78 && rng() < 0.3) {
+          if (isPlayerKnocked(sub) && minute < 78 && rng() < getKnockRelapseProbFor(club, sub.id)) {
             scheduledRelapseMinute.set(
               sub.id,
               Math.min(88, minute + 6 + Math.floor(rng() * Math.max(1, 82 - minute)))
@@ -1189,6 +1314,13 @@ export function simulateDeterministicMatch(
 
     const chanceProb = 0.088 + Math.max(-0.03, Math.min(0.05, (atkR.atk - defR.def) / 360));
     const roll = rng();
+
+    const defCardMult = Math.max(
+      0.35,
+      1 + getDilemmaSumPct(defClub, 'card_risk_pct', { isHome: defendingTeam === 'home' }) / 100
+    );
+    const cardWindow = 0.036 * defCardMult;
+    const injuryWindow = 0.0032;
 
     if (roll < 0.0022) {
       // Rare Penalty kick (~18-20% of matches)
@@ -1321,7 +1453,7 @@ export function simulateDeterministicMatch(
           awayScore,
         });
       }
-    } else if (roll < chanceProb + 0.036) {
+    } else if (roll < chanceProb + cardWindow) {
       // Realistic card frequency (~3-4 yellows total per match; ~0.13-0.15 reds including double yellows)
       const offender = pickActive(defR.defenders, defR.outfield);
       const offenderName = offender?.name ?? defClub.shortName;
@@ -1386,21 +1518,30 @@ export function simulateDeterministicMatch(
           awayScore,
         });
       }
-    } else if (roll < chanceProb + 0.0392 && hurtThisMatchSet.size < 3 && minute > 8 && minute < 88) {
-      // Medical incident (~0.18-0.22/match base, dynamically weighted by low stamina & age)
+    } else if (roll < chanceProb + cardWindow + injuryWindow && hurtThisMatchSet.size < 3 && minute > 8 && minute < 88) {
+      // Medical incident (~0.18-0.22/match base, dynamically weighted by low stamina, age, Chief Medic & dilemmas)
       const side: 'home' | 'away' = rng() < 0.5 ? attackingTeam : defendingTeam;
+      const targetClub = side === 'home' ? homeClub : awayClub;
       const slotsArr = side === 'home' ? homeSlots : awaySlots;
       const candidateIndices = slotsArr
         .map((s, idx) => (s && !redSet.has(s.player.id) && !hurtThisMatchSet.has(s.player.id) ? idx : -1))
         .filter((idx) => idx >= 0);
 
       if (candidateIndices.length > 0) {
-        // Weighted pick favoring tired (<45% / <25%) and older (>=31) players
+        // Weighted pick favoring tired (<50% / <30%) and older (>=31) players
         const weights = candidateIndices.map((idx) => getMedicalRiskMultiplier(slotsArr[idx]!.player));
         const totalWeight = weights.reduce((a, b) => a + b, 0);
         const avgMult = totalWeight / weights.length;
-        // Base acceptance scales gently with team fatigue/age average
-        if (rng() < Math.min(1, 0.65 * avgMult)) {
+        const medicLvl = targetClub.isBot
+          ? 0
+          : getClubStaffLevel(targetClub.staff, 'chiefMedic', staffEnabled);
+        const medicMult = STAFF_EFFECT_TABLES.medicInjuryRiskMultiplier[medicLvl];
+        const dilemmaInjMult = Math.max(
+          0.35,
+          1 + getDilemmaSumPct(targetClub, 'injury_risk_pct', { isHome: side === 'home' }) / 100
+        );
+        // Base acceptance scales gently with team fatigue/age average, Chief Medic & dilemmas
+        if (rng() < Math.min(1, 0.65 * avgMult * medicMult * dilemmaInjMult)) {
           let target = rng() * totalWeight;
           let chosenIdx = candidateIndices[0];
           for (let k = 0; k < candidateIndices.length; k++) {
@@ -1505,7 +1646,10 @@ export function applyMatchSettlement(
   clubs: Club[],
   players: Player[],
   totalRounds: number,
-  options?: { applyPerformanceStats?: boolean }
+  options?: {
+    applyPerformanceStats?: boolean;
+    leagueContext?: LeagueState;
+  }
 ): {
   updatedMatch: MatchRecord;
   updatedClubs: Club[];
@@ -1524,6 +1668,13 @@ export function applyMatchSettlement(
       incidents: [],
     };
   }
+
+  const lgCtx = options?.leagueContext;
+  const dynamicTicketing = Boolean(lgCtx?.dynamicTicketingEnabled);
+  const dynamicSponsors = Boolean(lgCtx?.dynamicSponsorsEnabled);
+  const extraRevenue = Boolean(lgCtx?.extraRevenueEnabled);
+  const bankLoans = Boolean(lgCtx?.bankLoansEnabled);
+  const clubStaff = Boolean(lgCtx?.clubStaffEnabled);
 
   const doubleForfeit = Boolean(match.forfeit?.homeForfeit && match.forfeit?.awayForfeit);
   const homeOutcome: 'win' | 'draw' | 'loss' = doubleForfeit
@@ -1544,16 +1695,103 @@ export function applyMatchSettlement(
   const homePlayers = players.filter((p) => p.ownerClubId === home.id);
   const awayPlayers = players.filter((p) => p.ownerClubId === away.id);
 
-  const homeGate = match.forfeit
-    ? { attendance: 0, gateReceipts: 0 }
-    : calculateAttendanceAndGateReceipts(home.stadiumLevel, home.ticketPrice, home.fanHappiness);
-  const homeSponsor = calculateProratedSponsorIncome(home.sponsors, totalRounds);
-  const homeSalary = calculateProratedSalaryExpense(homePlayers, totalRounds);
-  const homeHappyDelta = calculateFanHappinessDelta(homeOutcome, home.ticketPrice, true);
+  // 1. Gate receipts (Dynamic Ticketing vs Classic) + home dilemma modifiers
+  const homeAttendancePctDelta = getDilemmaSumPct(home, 'attendance_pct', { isHome: true });
+  const homeTicketRevPctDelta = getDilemmaSumPct(home, 'ticket_revenue_pct', { isHome: true });
+  let matchAppealScore: number | undefined;
+  let homeGate: { attendance: number; gateReceipts: number };
 
-  const awaySponsor = calculateProratedSponsorIncome(away.sponsors, totalRounds);
+  if (match.forfeit) {
+    homeGate = { attendance: 0, gateReceipts: 0 };
+  } else if (dynamicTicketing && lgCtx) {
+    const appeal = calculateMatchAppeal(lgCtx, home, away, match.id);
+    matchAppealScore = appeal.score;
+    const dyn = calculateDynamicTicketing(
+      home.stadiumLevel,
+      home.ticketPrice,
+      home.fanHappiness,
+      appeal.score,
+      {
+        attendancePctDelta: homeAttendancePctDelta,
+        ticketRevenuePctDelta: homeTicketRevPctDelta,
+      }
+    );
+    homeGate = { attendance: dyn.attendance, gateReceipts: dyn.gateReceipts };
+  } else {
+    const baseGate = calculateAttendanceAndGateReceipts(
+      home.stadiumLevel,
+      home.ticketPrice,
+      home.fanHappiness
+    );
+    const att = homeAttendancePctDelta
+      ? Math.max(0, Math.min(baseGate.capacity, Math.round(baseGate.attendance * (1 + homeAttendancePctDelta / 100))))
+      : baseGate.attendance;
+    const scaledRev = baseGate.attendance > 0 ? Math.round((baseGate.gateReceipts / baseGate.attendance) * att) : 0;
+    const finalRev = homeTicketRevPctDelta
+      ? Math.max(0, Math.round(scaledRev * Math.max(0.1, 1 + homeTicketRevPctDelta / 100)))
+      : scaledRev;
+    homeGate = { attendance: att, gateReceipts: finalRev };
+  }
+
+  // 2. Sponsors, Salaries, Merchandising, Partidazo TV & Bank Loan Installments
+  const homeSponsor = getClubActiveSponsorPerRound(home, totalRounds, dynamicSponsors);
+  const homeSalary = calculateProratedSalaryExpense(homePlayers, totalRounds);
+  const homeMarketingLvl = home.isBot
+    ? 0
+    : getClubStaffLevel(home.staff, 'marketingDirector', clubStaff);
+  const homeHappyDelta = calculateFanHappinessDelta(homeOutcome, home.ticketPrice, true, {
+    dynamicTicketingEnabled: dynamicTicketing,
+    marketingDirectorLevel: homeMarketingLvl,
+  });
+
+  const awaySponsor = getClubActiveSponsorPerRound(away, totalRounds, dynamicSponsors);
   const awaySalary = calculateProratedSalaryExpense(awayPlayers, totalRounds);
-  const awayHappyDelta = calculateFanHappinessDelta(awayOutcome, away.ticketPrice, false);
+  const awayMarketingLvl = away.isBot
+    ? 0
+    : getClubStaffLevel(away.staff, 'marketingDirector', clubStaff);
+  const awayHappyDelta = calculateFanHappinessDelta(awayOutcome, away.ticketPrice, false, {
+    dynamicTicketingEnabled: dynamicTicketing,
+    marketingDirectorLevel: awayMarketingLvl,
+  });
+
+  const homeMerch =
+    extraRevenue && lgCtx ? calculateClubMerchandising(lgCtx, home, homePlayers).total : 0;
+  const awayMerch =
+    extraRevenue && lgCtx ? calculateClubMerchandising(lgCtx, away, awayPlayers).total : 0;
+
+  const isFeaturedTvMatch = Boolean(extraRevenue && lgCtx?.featuredMatchId === match.id);
+  const tvBonus = isFeaturedTvMatch && lgCtx ? getFeaturedMatchTvBonus(lgCtx) : 0;
+
+  const computeLoanTick = (club: Club): { payment: number; nextLoan: ClubLoan | null | undefined } => {
+    if (!bankLoans || club.isBot || !club.loan || club.loan.remainingInstallments <= 0) {
+      return { payment: 0, nextLoan: club.loan };
+    }
+    const loan = club.loan;
+    const totalLeft = loan.remainingPrincipal + loan.remainingInterest;
+    const payment = Math.min(loan.installmentAmount, totalLeft);
+    const interestRatio = totalLeft > 0 ? loan.remainingInterest / totalLeft : 0;
+    const interestPart = Math.min(loan.remainingInterest, Math.round(payment * interestRatio));
+    const principalPart = Math.min(loan.remainingPrincipal, Math.max(0, payment - interestPart));
+    const nextRemPrincipal = Math.max(0, loan.remainingPrincipal - principalPart);
+    const nextRemInterest = Math.max(0, loan.remainingInterest - interestPart);
+    const nextRemInstallments = Math.max(0, loan.remainingInstallments - 1);
+
+    if (nextRemInstallments <= 0 || nextRemPrincipal + nextRemInterest <= 0) {
+      return { payment, nextLoan: undefined };
+    }
+    return {
+      payment,
+      nextLoan: {
+        ...loan,
+        remainingInstallments: nextRemInstallments,
+        remainingPrincipal: nextRemPrincipal,
+        remainingInterest: nextRemInterest,
+      },
+    };
+  };
+
+  const homeLoanTick = computeLoanTick(home);
+  const awayLoanTick = computeLoanTick(away);
 
   const homeEcon: MatchEconomicsBreakdown = {
     clubId: home.id,
@@ -1561,7 +1799,12 @@ export function applyMatchSettlement(
     attendance: homeGate.attendance,
     sponsorIncome: homeSponsor,
     salaryExpense: homeSalary,
-    netBalance: homeGate.gateReceipts + homeSponsor - homeSalary,
+    ...(extraRevenue ? { merchandisingIncome: homeMerch } : {}),
+    ...(tvBonus > 0 ? { tvBonusIncome: tvBonus } : {}),
+    ...(homeLoanTick.payment > 0 ? { loanPaymentExpense: homeLoanTick.payment } : {}),
+    ...(typeof matchAppealScore === 'number' ? { matchAppeal: matchAppealScore } : {}),
+    netBalance:
+      homeGate.gateReceipts + homeSponsor + homeMerch + tvBonus - homeSalary - homeLoanTick.payment,
     fanHappinessDelta: homeHappyDelta,
   };
 
@@ -1571,7 +1814,10 @@ export function applyMatchSettlement(
     attendance: 0,
     sponsorIncome: awaySponsor,
     salaryExpense: awaySalary,
-    netBalance: awaySponsor - awaySalary,
+    ...(extraRevenue ? { merchandisingIncome: awayMerch } : {}),
+    ...(tvBonus > 0 ? { tvBonusIncome: tvBonus } : {}),
+    ...(awayLoanTick.payment > 0 ? { loanPaymentExpense: awayLoanTick.payment } : {}),
+    netBalance: awaySponsor + awayMerch + tvBonus - awaySalary - awayLoanTick.payment,
     fanHappinessDelta: awayHappyDelta,
   };
 
@@ -1580,12 +1826,13 @@ export function applyMatchSettlement(
     gf: number,
     ga: number,
     econ: MatchEconomicsBreakdown,
-    isDoubleForfeit: boolean
+    isDoubleForfeit: boolean,
+    nextLoan: ClubLoan | null | undefined
   ): Club => {
     const win = !isDoubleForfeit && gf > ga ? 1 : 0;
     const draw = !isDoubleForfeit && gf === ga ? 1 : 0;
     const loss = isDoubleForfeit || gf < ga ? 1 : 0;
-    return {
+    const nextClub: Club = {
       ...club,
       budget: Math.round(club.budget + econ.netBalance),
       fanHappiness: Math.max(0, Math.min(100, club.fanHappiness + econ.fanHappinessDelta)),
@@ -1599,11 +1846,18 @@ export function applyMatchSettlement(
         points: club.standing.points + win * 3 + draw,
       },
     };
+    if (nextLoan) nextClub.loan = nextLoan;
+    else delete nextClub.loan;
+    return nextClub;
   };
 
   const updatedClubs = clubs.map((c) => {
-    if (c.id === home.id) return updateStanding(c, match.homeScore, match.awayScore, homeEcon, doubleForfeit);
-    if (c.id === away.id) return updateStanding(c, match.awayScore, match.homeScore, awayEcon, doubleForfeit);
+    if (c.id === home.id) {
+      return updateStanding(c, match.homeScore, match.awayScore, homeEcon, doubleForfeit, homeLoanTick.nextLoan);
+    }
+    if (c.id === away.id) {
+      return updateStanding(c, match.awayScore, match.homeScore, awayEcon, doubleForfeit, awayLoanTick.nextLoan);
+    }
     return c;
   });
 
@@ -1685,8 +1939,14 @@ export function applyMatchSettlement(
     const part = participation.get(p.id);
     const minutesPlayed = part?.minutesPlayed ?? 0;
 
-    // 1. Proportional stamina drain (~7% per 90') or bench recovery (+17% for 0 min) from ENERGY_BALANCE
-    const staminaDelta = computeMatchStaminaDelta(minutesPlayed);
+    // 1. Proportional stamina drain (~3.5% per 90', scaled multiplicatively by Fitness Coach) or bench recovery (+17%)
+    const ownerForStamina = clubById.get(p.ownerClubId);
+    const fitnessLvl =
+      ownerForStamina && !ownerForStamina.isBot
+        ? getClubStaffLevel(ownerForStamina.staff, 'fitnessCoach', clubStaff)
+        : 0;
+    const drainMult = STAFF_EFFECT_TABLES.fitnessDrainMultiplier[fitnessLvl];
+    const staminaDelta = computeMatchStaminaDelta(minutesPlayed, drainMult);
     const nextStamina = Math.max(
       ENERGY_BALANCE.minStamina,
       Math.min(ENERGY_BALANCE.maxStamina, p.stamina + staminaDelta)
@@ -1779,13 +2039,19 @@ export function applyMatchSettlement(
     if (suspReason && suspRounds > 0) nextPlayer.suspensionReason = suspReason;
     else delete nextPlayer.suspensionReason;
 
-    // 5. Arcade Mode match performance stat progression (positive gains weighted by age curve;
+    // 5. Arcade Mode match performance stat progression (positive gains weighted by age curve + Assistant Coach U23 bonus;
     //    Doble Progresión consumable bypasses 30+ age penalty and adds +1 guaranteed when earning a positive gain)
     const perfChange = perfDeltaByPlayerId.get(p.id);
     if (perfChange) {
       const perfAgeRng = createSeededRng(`perf_age_${match.id}_s${match.season}_r${match.round}_${p.id}`);
       const ownerClub = clubById.get(p.ownerClubId);
       const hasDoubleProg = hasActiveDoubleProgression(p.id, ownerClub?.activeConsumableEffects);
+      const hasDilemmaProg = hasBonusProgressionDilemma(ownerClub, p.id);
+      const assistantLvl =
+        ownerClub && !ownerClub.isBot
+          ? getClubStaffLevel(ownerClub.staff, 'assistantCoach', clubStaff)
+          : 0;
+      const u23BonusProb = STAFF_EFFECT_TABLES.assistantU23BonusProb[assistantLvl];
       let effectiveDelta: number;
       if (perfChange.delta > 0) {
         if (hasDoubleProg) {
@@ -1793,10 +2059,18 @@ export function applyMatchSettlement(
           const baseWeighted =
             nextPlayer.age >= 30
               ? perfChange.delta
-              : applyAgeWeightedStatGain(perfChange.delta, nextPlayer.age, perfAgeRng);
+              : applyAgeWeightedStatGain(perfChange.delta, nextPlayer.age, perfAgeRng, u23BonusProb);
           effectiveDelta = baseWeighted + 1;
         } else {
-          effectiveDelta = applyAgeWeightedStatGain(perfChange.delta, nextPlayer.age, perfAgeRng);
+          effectiveDelta = applyAgeWeightedStatGain(
+            perfChange.delta,
+            nextPlayer.age,
+            perfAgeRng,
+            u23BonusProb
+          );
+        }
+        if (hasDilemmaProg && effectiveDelta > 0) {
+          effectiveDelta += 1;
         }
       } else {
         effectiveDelta = perfChange.delta;

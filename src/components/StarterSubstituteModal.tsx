@@ -3,7 +3,7 @@ import { ArrowLeftRight, Ban, ChevronDown, ChevronUp, Users, X } from 'lucide-re
 import type { ActiveConsumableEffect, Club, Player, Position, PositionLine } from '../types/game';
 import {
   getEffectiveOvr,
-  getOutOfPositionTooltip,
+  getEffectiveOvrBreakdown,
   getPlayerActiveConsumableEffects,
   getPositionCompatibility,
   getPositionFullName,
@@ -14,8 +14,9 @@ import {
   isPlayerKnocked,
   type PositionCompatibility,
 } from '../engine/calculations';
-import { getEnergyFatiguePenaltyPct } from '../config/careerBalance';
 import { CountryFlag } from './CountryFlag';
+import { EffectiveOvrBadge } from './EffectiveOvrBadge';
+import { EnergyBar } from './EnergyBar';
 import {
   getOvrBadgeClass,
   getTierFromOvr,
@@ -156,10 +157,11 @@ export const StarterSubstituteModal: React.FC<StarterSubstituteModalProps> = ({
     () => getPlayerActiveConsumableEffects(starter.id, club.activeConsumableEffects),
     [starter.id, club.activeConsumableEffects]
   );
-  const starterEffOvr = useMemo(
-    () => getEffectiveOvr(starter, slotPosition, club.activeConsumableEffects),
+  const starterBreakdown = useMemo(
+    () => getEffectiveOvrBreakdown(starter, slotPosition, club.activeConsumableEffects),
     [starter, slotPosition, club.activeConsumableEffects]
   );
+  const starterEffOvr = starterBreakdown.effectiveOvr;
   const starterCompat = useMemo(
     () =>
       getPositionCompatibility(
@@ -171,7 +173,6 @@ export const StarterSubstituteModal: React.FC<StarterSubstituteModalProps> = ({
   );
   const starterTier = getTierFromOvr(starter.ovr);
   const starterTierTheme = TIER_STYLES[starterTier];
-  const starterFatiguePct = getEnergyFatiguePenaltyPct(starter.stamina);
   const starterUnavailable = !isPlayerAvailableForMatch(starter);
 
   const grouped = useMemo(
@@ -226,9 +227,13 @@ export const StarterSubstituteModal: React.FC<StarterSubstituteModalProps> = ({
     const { player, effectiveOvr, ovrDiff, compat, isAvailable, isExactPosition } = item;
     const tier = getTierFromOvr(player.ovr);
     const tierTheme = TIER_STYLES[tier];
-    const fatiguePct = getEnergyFatiguePenaltyPct(player.stamina);
     const isKnocked = isPlayerKnocked(player);
-    const tooltip = getOutOfPositionTooltip(player, slotPosition) ?? undefined;
+    const subBreakdown = getEffectiveOvrBreakdown(
+      player,
+      slotPosition,
+      club.activeConsumableEffects
+    );
+    const tooltip = subBreakdown.lines.map((l) => `${l.label}: ${l.value}`).join(' · ');
     const showEffectiveDiffFromBase = effectiveOvr !== player.ovr;
 
     const diffLabel = !isAvailable
@@ -313,17 +318,13 @@ export const StarterSubstituteModal: React.FC<StarterSubstituteModalProps> = ({
               <span className={`font-semibold font-sans ${tierTheme.badgeText}`}>
                 · {getTierLabel(tier)}
               </span>
-              <span
-                className={
-                  fatiguePct > 0
-                    ? player.stamina < 30
-                      ? 'font-semibold text-[#DC2626] dark:text-[#FCA5A5]'
-                      : 'font-semibold text-[#B45309] dark:text-[#FCD34D]'
-                    : undefined
-                }
-              >
-                · {Math.round(player.stamina)}%
-              </span>
+            </div>
+            <div className="mt-1 flex items-center">
+              <EnergyBar
+                stamina={player.stamina}
+                variant="table"
+                interactive={false}
+              />
             </div>
           </div>
         </div>
@@ -440,30 +441,25 @@ export const StarterSubstituteModal: React.FC<StarterSubstituteModalProps> = ({
                   <span className={`font-sans font-semibold ${starterTierTheme.badgeText}`}>
                     · {getTierLabel(starterTier)}
                   </span>
-                  <span
-                    className={
-                      starterFatiguePct > 0
-                        ? starter.stamina < 30
-                          ? 'font-semibold text-[#DC2626] dark:text-[#FCA5A5]'
-                          : 'font-semibold text-[#B45309] dark:text-[#FCD34D]'
-                        : undefined
-                    }
-                  >
-                    · {Math.round(starter.stamina)}%
-                  </span>
+                </div>
+                <div className="mt-1 flex items-center">
+                  <EnergyBar
+                    stamina={starter.stamina}
+                    variant="table"
+                  />
                 </div>
               </div>
             </div>
             <div className="flex flex-col items-end shrink-0">
-              <span
-                className={`font-mono text-sm font-bold tabular-nums px-2 py-0.5 rounded-md ${
+              <EffectiveOvrBadge
+                breakdown={starterBreakdown}
+                playerName={`${starter.name} · ${slotPosition}`}
+                badgeClassName={`font-mono text-sm font-bold tabular-nums px-2 py-0.5 rounded-md ${
                   starterUnavailable
                     ? 'bg-[#DC2626] text-white'
                     : getOvrBadgeClass(starterEffOvr)
                 }`}
-              >
-                {starterEffOvr}
-              </span>
+              />
               {starterEffOvr !== starter.ovr && (
                 <span className="font-mono text-[10px] text-[var(--text-muted)] tabular-nums mt-0.5">
                   Base {starter.ovr}
