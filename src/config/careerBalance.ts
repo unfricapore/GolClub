@@ -369,3 +369,24 @@ export function computeMatchStaminaDelta(minutesPlayed: number, drainMultiplier 
   const scaled = ENERGY_BALANCE.FULL_MATCH_ENERGY_DRAIN * (minutesPlayed / 90) * safeMult;
   return -Math.max(0.25, Math.round(scaled * 4) / 4);
 }
+
+/**
+ * ============================================================================
+ * ARCADE MATCH PERFORMANCE PROGRESSION THRESHOLDS
+ * ============================================================================
+ * Balanced thresholds so positive progression is rewarding across all lines,
+ * a passing 5.0 rating stays safe, and severe regressions (-2) remain ultra-rare:
+ * - >= 8.5 (or MVP >= 8.0): +2 primary stat
+ * - >= 7.5 (or MVP >= 7.2): +1 primary stat
+ * - 5.0..7.4:               neutral (0)
+ * - <= 4.9:                 -1 primary stat (< 5.0 failing grade)
+ * - <= 3.5:                 -2 primary stat (very rare disaster)
+ */
+export const MATCH_PERFORMANCE_THRESHOLDS = {
+  plusTwo: 8.5,
+  plusTwoMvp: 8.0,
+  plusOne: 7.5,
+  plusOneMvp: 7.2,
+  minusOne: 4.9,
+  minusTwo: 3.5,
+} as const;

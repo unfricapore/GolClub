@@ -1203,12 +1203,14 @@ test('Arcade Mode: 3-friend Ready-Check rotates market + starts 1-min matches, t
   }
   assert.ok(changedPlayers > 0, 'Arcade settlement must evolve player stats based on match ratings');
 
-  // Verify performance stat thresholds & clamping directly
+  // Verify balanced performance stat thresholds & clamping directly
   assert.deepEqual(getMatchPerformanceStatChange(8.7, 'DC', false), { statKey: 'atk', delta: 2 });
   assert.deepEqual(getMatchPerformanceStatChange(7.6, 'DFC', false), { statKey: 'def', delta: 1 });
   assert.equal(getMatchPerformanceStatChange(6.5, 'MC', false), null);
-  assert.deepEqual(getMatchPerformanceStatChange(5.2, 'POR', false), { statKey: 'gk', delta: -1 });
-  assert.deepEqual(getMatchPerformanceStatChange(4.1, 'DC', false), { statKey: 'atk', delta: -2 });
+  assert.equal(getMatchPerformanceStatChange(5.0, 'DFC', false), null);
+  assert.deepEqual(getMatchPerformanceStatChange(4.9, 'POR', false), { statKey: 'gk', delta: -1 });
+  assert.deepEqual(getMatchPerformanceStatChange(3.8, 'DFC', false), { statKey: 'def', delta: -1 });
+  assert.deepEqual(getMatchPerformanceStatChange(3.5, 'DC', false), { statKey: 'atk', delta: -2 });
 
   const sampleRng = createSeededRng('arcade_perf_clamp');
   const dc = generatePlayerForTargetOvr('p_dc', c1.id, 'DC', 70, sampleRng);
@@ -3219,8 +3221,11 @@ test('Player Packs & Franchise Star: odds/bounds, T1 delivery (humans + Bots), a
   const franchisePackId = myClubBefore.pendingPacks![0].id;
   const openRes = openPendingClubPack(active, myClubBefore.id, franchisePackId);
   assert.ok(openRes.pack && openRes.rewards.length === 1);
-  assert.equal(openRes.rewards[0].kind, 'player');
-  const pulledStar = openRes.rewards[0].player;
+  const firstReward = openRes.rewards[0];
+  if (firstReward.kind !== 'player') {
+    assert.fail(`Expected franchise pack reward to be a player, got ${firstReward.kind}`);
+  }
+  const pulledStar = firstReward.player;
   assert.equal(pulledStar.isFranchisePlayer, true);
   assert.ok(pulledStar.ovr >= 82 && pulledStar.ovr <= 86);
   assert.ok(pulledStar.age >= 19 && pulledStar.age <= 22);
@@ -4349,6 +4354,116 @@ test('Consumables: retrocompatible migration, compact syncCodec v4 round-trip (o
   );
   assert.ok(playerModalHtml.includes(injuredFieldPlayer.name));
   assert.ok(playerModalHtml.includes('Fisioterapia'));
+});
+
+test('Post-match ratings & Arcade performance deltas stay balanced across lines and avoid mass defense penalties on losses', () => {
+  const lobby = createNewLeagueLobby({
+    leagueName: 'Rating Balance Check',
+    gameMode: 'arcade',
+    maxTeams: 10,
+    matchesPerDay: 1,
+    marketSize: 20,
+    adminId: 'u_bal',
+    managerName: 'Coach',
+    clubName: 'FC Balance',
+    shortName: 'BAL',
+    primaryColor: '#16a34a',
+    secondaryColor: '#ffffff',
+  });
+  const league = startLeagueSeason(lobby);
+
+  let losses = 0;
+  let totalDefNegOnLoss = 0;
+  let allDefNegLosses = 0;
+  let totalRatings = 0;
+  let totalMinusTwo = 0;
+  const lineTotals: Record<'POR' | 'DEF' | 'MED' | 'DEL', { n: number; sumDelta: number; sumRating: number; plusTwo: number }> = {
+    POR: { n: 0, sumDelta: 0, sumRating: 0, plusTwo: 0 },
+    DEF: { n: 0, sumDelta: 0, sumRating: 0, plusTwo: 0 },
+    MED: { n: 0, sumDelta: 0, sumRating: 0, plusTwo: 0 },
+    DEL: { n: 0, sumDelta: 0, sumRating: 0, plusTwo: 0 },
+  };
+
+  for (const m of league.matches) {
+    const home = league.clubs.find((c) => c.id === m.homeClubId)!;
+    const away = league.clubs.find((c) => c.id === m.awayClubId)!;
+    const sim = simulateDeterministicMatch(
+      m,
+      home,
+      away,
+      league.players.filter((p) => p.ownerClubId === home.id),
+      league.players.filter((p) => p.ownerClubId === away.id),
+      league.totalRounds
+    );
+    if (sim.forfeit || !sim.analytics) continue;
+
+    for (const side of ['home', 'away'] as const) {
+      const clubId = side === 'home' ? home.id : away.id;
+      const gf = side === 'home' ? sim.homeScore : sim.awayScore;
+      const ga = side === 'home' ? sim.awayScore : sim.homeScore;
+      const lost = gf < ga;
+      const sideRatings = sim.analytics.playerRatings.filter((r) => r.clubId === clubId);
+      let defCount = 0;
+      let defNeg = 0;
+
+      for (const r of sideRatings) {
+        const line = getPositionLine(r.position);
+        const ch = getMatchPerformanceStatChange(r.rating, r.position, r.playerId === sim.analytics.mvpPlayerId);
+        const delta = ch?.delta ?? 0;
+        totalRatings++;
+        if (delta <= -2) totalMinusTwo++;
+        lineTotals[line].n++;
+        lineTotals[line].sumDelta += delta;
+        lineTotals[line].sumRating += r.rating;
+        if (delta >= 2) lineTotals[line].plusTwo++;
+
+        if (line === 'DEF') {
+          defCount++;
+          if (delta < 0) defNeg++;
+        }
+      }
+
+      if (lost) {
+        losses++;
+        totalDefNegOnLoss += defNeg;
+        if (defCount > 0 && defNeg === defCount) allDefNegLosses++;
+      }
+    }
+  }
+
+  assert.ok(losses > 20, 'Expected sufficient losing matches in full season simulation');
+  const avgDefNegOnLoss = totalDefNegOnLoss / losses;
+  const allDefNegRate = allDefNegLosses / losses;
+  assert.ok(
+    avgDefNegOnLoss < 0.75,
+    `Average defenders penalized on a loss should be < 0.75, got ${avgDefNegOnLoss.toFixed(2)}`
+  );
+  assert.ok(
+    allDefNegRate < 0.05,
+    `All defenders penalized together should be very rare (<5% of losses), got ${(allDefNegRate * 100).toFixed(1)}%`
+  );
+  assert.ok(
+    totalMinusTwo / totalRatings < 0.003,
+    `-2 regressions must be ultra-rare (<0.3%), got ${((totalMinusTwo / totalRatings) * 100).toFixed(3)}%`
+  );
+
+  // All 4 position lines should have balanced positive progression and defenders should realistically earn +2 games
+  assert.ok(
+    lineTotals.DEF.plusTwo > 0,
+    'Defenders should be able to earn +2 masterclass performances over a full season'
+  );
+  for (const line of ['POR', 'DEF', 'MED', 'DEL'] as const) {
+    const avgNet = lineTotals[line].sumDelta / lineTotals[line].n;
+    const avgRating = lineTotals[line].sumRating / lineTotals[line].n;
+    assert.ok(
+      avgNet >= 0.04,
+      `Line ${line} net stat delta should stay solidly positive (>= 0.04) over a full season, got ${avgNet.toFixed(3)}`
+    );
+    assert.ok(
+      avgRating >= 6.1 && avgRating <= 6.8,
+      `Line ${line} average rating should stay in [6.1, 6.8], got ${avgRating.toFixed(2)}`
+    );
+  }
 });
 
 test('Economy Modules: 6 independent flags, lobby T1 lock, legacy migration, Club tab visibility & module coexistence', () => {
