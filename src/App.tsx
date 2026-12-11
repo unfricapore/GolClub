@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
 import {
   AlertTriangle,
+  Briefcase,
   Building2,
   Check,
   Dumbbell,
@@ -19,8 +20,10 @@ import {
 } from 'lucide-react';
 import { useTheme } from './context/ThemeContext';
 import type {
+  BankId,
   ClubCrestConfig,
   FormationId,
+  LeagueEconomyModules,
   LeagueGameMode,
   LeagueState,
   MatchRecord,
@@ -31,16 +34,17 @@ import type {
   PendingPack,
   Player,
   Position,
+  StaffRole,
   TabId,
   TicketPriceLevel,
   UserProfile,
 } from './types/game';
 import {
-  calculateProratedSalaryExpense,
-  calculateProratedSponsorIncome,
   compactLeagueForStorage,
   formatExactMoney,
+  getClubRecurringPerRoundBreakdown,
   getTrainingRoundKey,
+  shouldShowClubTab,
   sortStandings,
 } from './engine/calculations';
 import { createDemoLeagueState, generatePackRewardPlayer } from './engine/generators';
@@ -50,6 +54,7 @@ import {
   approvePendingMember,
   cancelDirectTransferOffer,
   cancelMarketBid,
+  chooseYouthTrialPlayer,
   claimConsumablePackChoice,
   completeCurrentRound,
   createNewLeagueLobby,
@@ -62,24 +67,35 @@ import {
   placeBlindMarketBid,
   recordMinigameAttempt,
   rejectOrRemoveMember,
+  repayBankLoanEarly,
   requestJoinLeague,
+  resolveClubDilemma,
   resolveManualMarketAndRotate,
   respondCpuOffer,
   respondDirectTransferOffer,
   revealPendingConsumablePack,
   sendDirectTransferOffer,
   setClubTicketPrice,
+  setLeagueEconomyModules,
   setLeagueFranchisePlayerEnabled,
   setLeagueGameMode,
   signClubSponsor,
+  signDynamicSponsor,
+  signPrivateScoutPlayer,
   startCurrentRoundMatches,
   startLeagueSeason,
+  takeBankLoan,
+  terminateDynamicSponsor,
   toggleArcadeReady,
   togglePlayerForSale,
   transferLeagueAdmin,
+  triggerDemoDilemma,
+  triggerDemoScoutPrivateOffer,
+  triggerDemoYouthTrial,
   updateClubIdentity,
   updateClubTactics,
   upgradeClubStadium,
+  upgradeClubStaff,
 } from './engine/leagueActions';
 import { auth, googleProvider } from './services/firebase';
 import {
@@ -100,6 +116,7 @@ import { AuthLanding } from './views/AuthLanding';
 import { DashboardTab } from './views/DashboardTab';
 import { LeagueTab } from './views/LeagueTab';
 import { StadiumTab } from './views/StadiumTab';
+import { ClubTab } from './views/ClubTab';
 import { SquadTab } from './views/SquadTab';
 import { TrainingTab } from './views/TrainingTab';
 import { MarketTab } from './views/MarketTab';
@@ -126,11 +143,17 @@ import { ConsumablePackModal } from './components/consumables/ConsumablePackModa
 import { warmupPackAudio } from './utils/packAudio';
 import { sfx } from './components/AudioFx';
 
-const TABS: { id: TabId; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
+const TABS: {
+  id: TabId;
+  label: string;
+  mobileLabel?: string;
+  icon: React.ComponentType<{ className?: string }>;
+}[] = [
   { id: 'dashboard', label: 'Inicio', icon: Home },
   { id: 'league', label: 'Liga', icon: Trophy },
   { id: 'stadium', label: 'Estadio', icon: Building2 },
-  { id: 'squad', label: 'Plantilla', icon: Users },
+  { id: 'club', label: 'Club', icon: Briefcase },
+  { id: 'squad', label: 'Plantilla', mobileLabel: 'Plant.', icon: Users },
   { id: 'training', label: 'Entreno', icon: Dumbbell },
   { id: 'market', label: 'Mercado', icon: ShoppingBag },
 ];
@@ -577,6 +600,7 @@ export default function App() {
     marketSize: number;
     initialBudget: number;
     franchisePlayerEnabled: boolean;
+    economyModules: LeagueEconomyModules;
     clubName: string;
     shortName: string;
     primaryColor: string;
@@ -629,6 +653,269 @@ export default function App() {
     },
     [mutateActiveLeague]
   );
+
+  const handleChangeEconomyModules = useCallback(
+    (patch: Partial<LeagueEconomyModules>) => {
+      const lg = activeLeagueRef.current;
+      if (!lg || lg.status !== 'lobby' || lg.currentSeason !== 1) return;
+      void mutateActiveLeague((cur) => setLeagueEconomyModules(cur, patch), {
+        conflictMode: 'strict_conflict',
+        requireAdmin: true,
+        actionKey: 'toggle_economy_modules',
+        actionName: 'toggle_economy_modules',
+      });
+    },
+    [mutateActiveLeague]
+  );
+
+  const handleSignDynamicSponsor = useCallback(
+    (sponsorId: string) => {
+      const lg = activeLeagueRef.current;
+      const uid = user?.uid;
+      if (!lg || !uid) return;
+      const myClubObj = lg.clubs.find((c) => c.userId === uid && !c.isBot);
+      if (!myClubObj) return;
+      void (async () => {
+        let changed = false;
+        const committed = await mutateActiveLeague(
+          (cur) => {
+            const next = signDynamicSponsor(cur, myClubObj.id, sponsorId);
+            changed = next !== cur;
+            return next;
+          },
+          { conflictMode: 'merge_retry', actionKey: 'sign_dynamic_sponsor', actionName: 'sign_dynamic_sponsor' }
+        );
+        if (committed && changed) {
+          showToast('info', 'Contrato de patrocinador firmado.');
+        }
+      })();
+    },
+    [mutateActiveLeague, showToast, user?.uid]
+  );
+
+  const handleTerminateDynamicSponsor = useCallback(
+    (sponsorId: string) => {
+      const lg = activeLeagueRef.current;
+      const uid = user?.uid;
+      if (!lg || !uid) return;
+      const myClubObj = lg.clubs.find((c) => c.userId === uid && !c.isBot);
+      if (!myClubObj) return;
+      void (async () => {
+        let changed = false;
+        const committed = await mutateActiveLeague(
+          (cur) => {
+            const next = terminateDynamicSponsor(cur, myClubObj.id, sponsorId);
+            changed = next !== cur;
+            return next;
+          },
+          { conflictMode: 'merge_retry', actionKey: 'terminate_sponsor', actionName: 'terminate_sponsor' }
+        );
+        if (committed && changed) {
+          showToast('info', 'Patrocinador rescindido (cláusula abonada).');
+        }
+      })();
+    },
+    [mutateActiveLeague, showToast, user?.uid]
+  );
+
+  const handleUpgradeStaff = useCallback(
+    (role: StaffRole) => {
+      const lg = activeLeagueRef.current;
+      const uid = user?.uid;
+      if (!lg || !uid) return;
+      const myClubObj = lg.clubs.find((c) => c.userId === uid && !c.isBot);
+      if (!myClubObj) return;
+      void (async () => {
+        let changed = false;
+        const committed = await mutateActiveLeague(
+          (cur) => {
+            const next = upgradeClubStaff(cur, myClubObj.id, role);
+            changed = next !== cur;
+            return next;
+          },
+          { conflictMode: 'merge_retry', actionKey: 'upgrade_staff', actionName: 'upgrade_staff' }
+        );
+        if (committed && changed) {
+          showToast('info', 'Mejora de cuerpo técnico completada.');
+        }
+      })();
+    },
+    [mutateActiveLeague, showToast, user?.uid]
+  );
+
+  const handleChooseYouthTrial = useCallback(
+    (candidateId: string) => {
+      const lg = activeLeagueRef.current;
+      const uid = user?.uid;
+      if (!lg || !uid) return;
+      const myClubObj = lg.clubs.find((c) => c.userId === uid && !c.isBot);
+      if (!myClubObj) return;
+      const chosenCand = myClubObj.youthTrial?.candidates.find((c) => c.id === candidateId);
+      void (async () => {
+        let changed = false;
+        const committed = await mutateActiveLeague(
+          (cur) => {
+            const next = chooseYouthTrialPlayer(cur, myClubObj.id, candidateId);
+            changed = next !== cur;
+            return next;
+          },
+          { conflictMode: 'merge_retry', actionKey: 'choose_youth_trial', actionName: 'choose_youth_trial' }
+        );
+        if (committed && changed) {
+          showToast('info', `${chosenCand?.name ?? 'Juvenil'} asciende al primer equipo.`);
+        }
+      })();
+    },
+    [mutateActiveLeague, showToast, user?.uid]
+  );
+
+  const handleSignPrivateScout = useCallback(() => {
+    const lg = activeLeagueRef.current;
+    const uid = user?.uid;
+    if (!lg || !uid) return;
+    const myClubObj = lg.clubs.find((c) => c.userId === uid && !c.isBot);
+    if (!myClubObj) return;
+    const targetName = myClubObj.scoutPrivateOffer?.player.name;
+    void (async () => {
+      let changed = false;
+      const committed = await mutateActiveLeague(
+        (cur) => {
+          const next = signPrivateScoutPlayer(cur, myClubObj.id);
+          changed = next !== cur;
+          return next;
+        },
+        { conflictMode: 'merge_retry', actionKey: 'sign_private_scout', actionName: 'sign_private_scout' }
+      );
+      if (committed && changed) {
+        showToast('info', `Fichaje exclusivo cerrado: ${targetName ?? 'Jugador'} se une a tu club.`);
+      }
+    })();
+  }, [mutateActiveLeague, showToast, user?.uid]);
+
+  const handleTakeLoan = useCallback(
+    (bankId: BankId, principal: number) => {
+      const lg = activeLeagueRef.current;
+      const uid = user?.uid;
+      if (!lg || !uid) return;
+      const myClubObj = lg.clubs.find((c) => c.userId === uid && !c.isBot);
+      if (!myClubObj) return;
+      void (async () => {
+        let changed = false;
+        const committed = await mutateActiveLeague(
+          (cur) => {
+            const next = takeBankLoan(cur, myClubObj.id, bankId, principal);
+            changed = next !== cur;
+            return next;
+          },
+          { conflictMode: 'merge_retry', actionKey: 'take_loan', actionName: 'take_loan' }
+        );
+        if (committed && changed) {
+          showToast('info', `Crédito de ${formatExactMoney(principal)} ingresado en tu caja.`);
+        }
+      })();
+    },
+    [mutateActiveLeague, showToast, user?.uid]
+  );
+
+  const handleRepayLoanEarly = useCallback(() => {
+    const lg = activeLeagueRef.current;
+    const uid = user?.uid;
+    if (!lg || !uid) return;
+    const myClubObj = lg.clubs.find((c) => c.userId === uid && !c.isBot);
+    if (!myClubObj) return;
+    void (async () => {
+      let changed = false;
+      const committed = await mutateActiveLeague(
+        (cur) => {
+          const next = repayBankLoanEarly(cur, myClubObj.id);
+          changed = next !== cur;
+          return next;
+        },
+        { conflictMode: 'merge_retry', actionKey: 'repay_loan', actionName: 'repay_loan' }
+      );
+      if (committed && changed) {
+        showToast('info', 'Crédito bancario amortizado anticipadamente.');
+      }
+    })();
+  }, [mutateActiveLeague, showToast, user?.uid]);
+
+  const handleResolveDilemma = useCallback(
+    (mailId: string, optionId: string) => {
+      const lg = activeLeagueRef.current;
+      const uid = user?.uid;
+      if (!lg || !uid) return;
+      const myClubObj = lg.clubs.find((c) => c.userId === uid && !c.isBot);
+      if (!myClubObj) return;
+      void (async () => {
+        let errorMsg: string | undefined;
+        let summaryMsg: string | undefined;
+        let okRes = false;
+        const committed = await mutateActiveLeague(
+          (cur) => {
+            const res = resolveClubDilemma(cur, myClubObj.id, mailId, optionId);
+            okRes = res.ok;
+            errorMsg = res.errorMessage;
+            summaryMsg = res.summary;
+            return res.ok ? res.league : cur;
+          },
+          { conflictMode: 'merge_retry', actionKey: 'resolve_dilemma', actionName: 'resolve_dilemma' }
+        );
+        if (committed && okRes) {
+          showToast('info', summaryMsg ?? 'Decisión registrada.');
+        } else if (errorMsg) {
+          showToast('error', errorMsg);
+        }
+      })();
+    },
+    [mutateActiveLeague, showToast, user?.uid]
+  );
+
+  // Demo-only testing triggers for the new Economy / Club / Dilemma systems
+  const handleDemoTriggerDilemma = useCallback(() => {
+    if (!user?.isDemo) return;
+    const lg = activeLeagueRef.current;
+    if (!lg) return;
+    const myClubObj = lg.clubs.find((c) => c.userId === user.uid && !c.isBot);
+    if (!myClubObj) return;
+    void (async () => {
+      let changed = false;
+      await mutateActiveLeague((cur) => {
+        const next = triggerDemoDilemma(cur, myClubObj.id);
+        changed = next !== cur;
+        return next;
+      });
+      if (changed) {
+        showToast('info', '¡Nuevo dilema recibido en el Correo del Club!');
+        setShowMailboxModal(true);
+      } else {
+        showToast('info', 'No había dilemas elegibles disponibles para las condiciones actuales.');
+      }
+    })();
+  }, [mutateActiveLeague, showToast, user?.isDemo, user?.uid]);
+
+  const handleDemoTriggerYouthTrial = useCallback(() => {
+    if (!user?.isDemo) return;
+    const lg = activeLeagueRef.current;
+    if (!lg) return;
+    const myClubObj = lg.clubs.find((c) => c.userId === user.uid && !c.isBot);
+    if (!myClubObj) return;
+    void (async () => {
+      await mutateActiveLeague((cur) => triggerDemoYouthTrial(cur, myClubObj.id));
+      showToast('info', 'Prueba del Equipo B generada (elige 1 de 3 juveniles).');
+    })();
+  }, [mutateActiveLeague, showToast, user?.isDemo, user?.uid]);
+
+  const handleDemoTriggerPrivateScout = useCallback(() => {
+    if (!user?.isDemo) return;
+    const lg = activeLeagueRef.current;
+    if (!lg) return;
+    const myClubObj = lg.clubs.find((c) => c.userId === user.uid && !c.isBot);
+    if (!myClubObj) return;
+    void (async () => {
+      await mutateActiveLeague((cur) => triggerDemoScoutPrivateOffer(cur, myClubObj.id));
+      showToast('info', 'Agenda Privada del Ojeador Jefe activada.');
+    })();
+  }, [mutateActiveLeague, showToast, user?.isDemo, user?.uid]);
 
   const handleOpenPendingPack = useCallback(
     (packId: string) => {
@@ -1182,19 +1469,27 @@ export default function App() {
     });
   };
 
-  // Arcade Mode derived state & real-time phase transition feedback
+  // Arcade Mode & Dynamic Club Tab visibility
   const isArcade = Boolean(activeLeague && isArcadeLeague(activeLeague));
+  const showClubTab = Boolean(activeLeague && shouldShowClubTab(activeLeague));
   const visibleTabs = useMemo(
-    () => (isArcade ? TABS.filter((t) => t.id !== 'training') : TABS),
-    [isArcade]
+    () =>
+      TABS.filter((t) => {
+        if (isArcade && t.id === 'training') return false;
+        if (!showClubTab && t.id === 'club') return false;
+        return true;
+      }),
+    [isArcade, showClubTab]
   );
 
-  // Redirect away from disabled Training tab when entering/switching to Arcade Mode
+  // Redirect away from hidden Training or Club tab when switching league/mode
   useEffect(() => {
     if (isArcade && activeTab === 'training') {
       setActiveTab('dashboard');
+    } else if (!showClubTab && activeTab === 'club') {
+      setActiveTab('dashboard');
     }
-  }, [activeTab, isArcade]);
+  }, [activeTab, isArcade, showClubTab]);
 
   const arcadePhase = useMemo(
     () => (activeLeague && isArcade ? getArcadeRoundPhase(activeLeague) : 'idle'),
@@ -1389,11 +1684,7 @@ export default function App() {
   );
   const perRoundNet = useMemo(() => {
     if (!activeLeague || !myClub) return 0;
-    const rounds = activeLeague.totalRounds || 18;
-    return (
-      calculateProratedSponsorIncome(myClub.sponsors, rounds) -
-      calculateProratedSalaryExpense(myPlayers, rounds)
-    );
+    return getClubRecurringPerRoundBreakdown(activeLeague, myClub, myPlayers).netBase;
   }, [activeLeague, myClub, myPlayers]);
 
   const nextMatchForBar = useMemo(() => {
@@ -1609,10 +1900,10 @@ export default function App() {
             <BrandLogo variant="lockup" />
           </button>
 
-          {/* Zone 2: Clean Single-Line Nav Tabs (Training hidden in Arcade Mode) */}
+          {/* Zone 2: Clean Single-Line Nav Tabs (Training hidden in Arcade Mode, Club hidden if Staff & Bank are OFF) */}
           <nav
             aria-label="Navegación principal"
-            className="hidden md:flex items-center gap-6 h-full"
+            className="hidden md:flex items-center gap-4 lg:gap-6 h-full"
           >
             {visibleTabs.map((tab) => {
               const active = activeTab === tab.id;
@@ -1739,7 +2030,12 @@ export default function App() {
           <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs font-mono tabular-nums">
             <div>
               <span className="text-[var(--text-muted)] font-sans mr-1.5">Presupuesto</span>
-              <strong className="text-sm text-[var(--text-primary)]" data-testid="club-budget">
+              <strong
+                className={`text-sm ${
+                  myClub.budget < 0 ? 'text-[var(--danger-text)]' : 'text-[var(--text-primary)]'
+                }`}
+                data-testid="club-budget"
+              >
                 {formatExactMoney(myClub.budget)}
               </strong>
             </div>
@@ -1931,6 +2227,25 @@ export default function App() {
                 actionName: 'sign_sponsor',
               })
             }
+            onSignDynamicSponsor={handleSignDynamicSponsor}
+            onTerminateDynamicSponsor={handleTerminateDynamicSponsor}
+          />
+        )}
+
+        {showClubTab && activeTab === 'club' && (
+          <ClubTab
+            league={activeLeague}
+            myClub={myClub}
+            isDemo={user.isDemo}
+            busyAction={busyAction}
+            onUpgradeStaff={handleUpgradeStaff}
+            onChooseYouthTrial={handleChooseYouthTrial}
+            onSignPrivateScout={handleSignPrivateScout}
+            onTakeLoan={handleTakeLoan}
+            onRepayLoanEarly={handleRepayLoanEarly}
+            onDemoTriggerDilemma={user.isDemo ? handleDemoTriggerDilemma : undefined}
+            onDemoTriggerYouthTrial={user.isDemo ? handleDemoTriggerYouthTrial : undefined}
+            onDemoTriggerPrivateScout={user.isDemo ? handleDemoTriggerPrivateScout : undefined}
           />
         )}
 
@@ -2056,6 +2371,7 @@ export default function App() {
             }
             onOpenPack={handleOpenPendingPack}
             onDemoOpenPack={user.isDemo ? handleDemoOpenPack : undefined}
+            onSignPrivateScout={handleSignPrivateScout}
             onInspectClub={handleInspectClub}
           />
         )}
@@ -2089,27 +2405,33 @@ export default function App() {
         </div>
       )}
 
-      {/* Mobile Bottom Navigation Bar (height 56px) */}
+      {/* Mobile Bottom Navigation Bar (height 56px, adapts cleanly to 5, 6 or 7 tabs) */}
       <nav
         aria-label="Navegación móvil"
         className={`md:hidden fixed bottom-0 inset-x-0 z-30 bg-[var(--bg-card)] border-t border-[var(--border-subtle)] h-14 grid ${
-          isArcade ? 'grid-cols-5' : 'grid-cols-6'
+          visibleTabs.length >= 7
+            ? 'grid-cols-7'
+            : visibleTabs.length === 6
+              ? 'grid-cols-6'
+              : 'grid-cols-5'
         } transition-colors duration-200`}
       >
         {visibleTabs.map((tab) => {
           const Icon = tab.icon;
           const active = activeTab === tab.id;
+          const displayLabel =
+            visibleTabs.length >= 7 && tab.mobileLabel ? tab.mobileLabel : tab.label;
           return (
             <button
               key={tab.id}
               type="button"
               onClick={() => handleTabChange(tab.id)}
-              className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold cursor-pointer min-w-0 px-0.5 ${
+              className={`flex flex-col items-center justify-center gap-0.5 text-[10px] leading-none font-semibold cursor-pointer min-w-0 px-0.5 ${
                 active ? 'text-[var(--accent-bright)]' : 'text-[var(--text-muted)]'
               }`}
             >
               <Icon className="w-4 h-4 shrink-0" />
-              <span className="truncate max-w-full">{tab.label}</span>
+              <span className="truncate max-w-full">{displayLabel}</span>
             </button>
           );
         })}
@@ -2131,6 +2453,7 @@ export default function App() {
           onCreateLeague={(params) => void handleCreateLeague(params)}
           onChangeGameMode={handleChangeGameMode}
           onChangeFranchisePlayerEnabled={handleChangeFranchisePlayerEnabled}
+          onChangeEconomyModules={handleChangeEconomyModules}
           onJoinByCode={handleJoinByCode}
           onUpdateClubIdentity={handleUpdateClubIdentity}
           onTransferAdmin={handleTransferAdmin}
@@ -2224,6 +2547,11 @@ export default function App() {
           isDemo={user.isDemo}
           isAdmin={isLeagueAdmin}
           isArcade={isArcade}
+          isFeaturedMatch={Boolean(
+            activeLeague.extraRevenueEnabled && activeLeague.featuredMatchId === activeMatchObj.id
+          )}
+          clubStaffEnabled={Boolean(activeLeague.clubStaffEnabled)}
+          extraRevenueEnabled={Boolean(activeLeague.extraRevenueEnabled)}
           arcadeReady={arcadeReadyProps}
           busyAction={busyAction}
           nowMs={nowMs}
@@ -2253,6 +2581,8 @@ export default function App() {
           onMarkRead={handleMarkMailRead}
           onOpenPack={handleOpenPendingPack}
           onOpenConsumablePack={handleOpenConsumablePack}
+          dilemmasEnabled={Boolean(activeLeague.randomDilemmasEnabled)}
+          onResolveDilemma={handleResolveDilemma}
           onClose={() => setShowMailboxModal(false)}
         />
       )}

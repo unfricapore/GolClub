@@ -6,9 +6,11 @@ import {
   CONSUMABLE_LOCKER_LIMIT,
   CONSUMABLE_RARITY_META,
   getConsumableDisplayLabels,
+  getConsumableEnergyGainPct,
   getPermanentConversionTargets,
   MAX_TEMP_CONSUMABLES_PER_MATCH,
 } from '../../config/consumableBalance';
+import { ENERGY_BALANCE } from '../../config/careerBalance';
 import {
   getEligibleConsumablesForPlayer,
   previewConsumableApplication,
@@ -19,6 +21,7 @@ import {
 } from '../../engine/calculations';
 import { getOvrBadgeClass, getTierFromOvr, PlayerAvatar } from '../PlayerAvatar';
 import { CountryFlag } from '../CountryFlag';
+import { EnergyBar } from '../EnergyBar';
 import { PlayerStatusBadges } from '../PlayerStatusBadges';
 import {
   ConsumableCard,
@@ -136,6 +139,19 @@ export const PlayerConsumableModal: React.FC<PlayerConsumableModalProps> = ({
     });
   }, [club, clubPlayers, isPermPos, player.id, selectedConsumable, selectedTargetPos]);
 
+  const selectedEnergyPreview = useMemo(() => {
+    if (!selectedConsumable || selectedConsumable.category !== 'energy_single' || !preview?.valid) {
+      return null;
+    }
+    const def = CONSUMABLE_DEF_MAP[selectedConsumable.defId];
+    const gain = getConsumableEnergyGainPct(def?.energyDrainMultiplier ?? 1);
+    const before = Math.round(player.stamina);
+    const after = Math.round(
+      Math.min(ENERGY_BALANCE.maxStamina, Math.round((player.stamina + gain) * 2) / 2)
+    );
+    return { before, after };
+  }, [player.stamina, preview?.valid, selectedConsumable]);
+
   const isBusy = submitting || Boolean(busyAction);
   const canConfirm = Boolean(selectedConsumable && preview?.valid && !isBusy);
   const otherLockerCount = Math.max(0, locker.length - eligibleConsumables.length);
@@ -203,7 +219,8 @@ export const PlayerConsumableModal: React.FC<PlayerConsumableModalProps> = ({
                   {player.position}
                 </span>
                 <span>· {player.age} años</span>
-                <span>· Energía {Math.round(player.stamina)}%</span>
+                <span>·</span>
+                <EnergyBar stamina={player.stamina} variant="table" className="w-14" />
                 <span className="text-[var(--accent-bright)] font-semibold">
                   · Activos {activeEffects.length}/{MAX_TEMP_CONSUMABLES_PER_MATCH}
                 </span>
@@ -371,17 +388,46 @@ export const PlayerConsumableModal: React.FC<PlayerConsumableModalProps> = ({
                       <span>{preview.errorMessage}</span>
                     </div>
                   ) : (
-                    <ul className="space-y-1">
-                      {preview.beforeAfterLines.map((line, i) => (
-                        <li
-                          key={i}
-                          className="flex items-start gap-1.5 text-xs text-[var(--text-primary)]"
-                        >
-                          <ArrowRight className="w-3.5 h-3.5 text-[var(--accent-bright)] shrink-0 mt-0.5" />
-                          <span>{line}</span>
-                        </li>
-                      ))}
-                    </ul>
+                    <div className="space-y-2">
+                      {selectedEnergyPreview && (
+                        <div className="p-2 rounded-lg bg-[var(--bg-card)] border border-[var(--border-subtle)] space-y-1.5">
+                          <div className="flex items-center justify-between gap-2 text-xs font-mono font-bold tabular-nums">
+                            <span className="font-sans text-[var(--text-secondary)] font-semibold">
+                              Energía
+                            </span>
+                            <span className="text-[var(--accent-bright)]">
+                              {selectedEnergyPreview.before}% → {selectedEnergyPreview.after}%
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <EnergyBar
+                              stamina={selectedEnergyPreview.before}
+                              variant="table"
+                              interactive={false}
+                              className="flex-1 w-full"
+                            />
+                            <ArrowRight className="w-3.5 h-3.5 text-[var(--accent-bright)] shrink-0" />
+                            <EnergyBar
+                              stamina={selectedEnergyPreview.after}
+                              variant="table"
+                              interactive={false}
+                              className="flex-1 w-full"
+                            />
+                          </div>
+                        </div>
+                      )}
+                      <ul className="space-y-1">
+                        {preview.beforeAfterLines.map((line, i) => (
+                          <li
+                            key={i}
+                            className="flex items-start gap-1.5 text-xs text-[var(--text-primary)]"
+                          >
+                            <ArrowRight className="w-3.5 h-3.5 text-[var(--accent-bright)] shrink-0 mt-0.5" />
+                            <span>{line}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
                   )}
 
                   {preview.spilloverNotice && (

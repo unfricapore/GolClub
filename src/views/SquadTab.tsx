@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ArrowLeftRight,
+  BarChart3,
   Check,
   GripVertical,
   Info,
@@ -26,12 +27,13 @@ import {
   calculateProratedSalaryExpense,
   FORMATIONS,
   formatExactMoney,
-  getEffectiveOvr,
+  getEffectiveOvrBreakdown,
   getEffectiveTeamOvr,
-  getFatigueTooltip,
-  getOutOfPositionTooltip,
   getPlayerActiveConsumableEffects,
   getPlayerAgeStage,
+  getPlayerHealthStatus,
+  getPlayerInjuryRounds,
+  getPlayerSuspensionRounds,
   getPositionCompatibility,
   getPositionFullName,
   getPositionLine,
@@ -42,7 +44,8 @@ import {
   isPlayerKnocked,
   POSITION_TACTICAL_ORDER,
 } from '../engine/calculations';
-import { ENERGY_BALANCE, getEnergyFatiguePenaltyPct } from '../config/careerBalance';
+import { ENERGY_BALANCE, getEnergyBandInfo } from '../config/careerBalance';
+import { getClubStaffLevel } from '../config/staffBalance';
 import {
   CONSUMABLE_LOCKER_LIMIT,
   MAX_TEMP_CONSUMABLES_PER_MATCH,
@@ -52,8 +55,14 @@ import { buildAutoLineup } from '../engine/generators';
 import { getEligibleConsumablesForPlayer } from '../engine/leagueActions';
 import { CountryFlag } from '../components/CountryFlag';
 import { CustomSelect } from '../components/CustomSelect';
+import {
+  EffectiveOvrBadge,
+  EffectiveOvrBreakdownCard,
+} from '../components/EffectiveOvrBadge';
+import { EnergyBar } from '../components/EnergyBar';
 import { PlayerProgressionBadge } from '../components/PlayerProgressionBadge';
 import { PlayerStatusBadges } from '../components/PlayerStatusBadges';
+import { SquadDetailedView } from '../components/SquadDetailedView';
 import { StarterSubstituteModal } from '../components/StarterSubstituteModal';
 import {
   ConsumableCardsIcon,
@@ -136,6 +145,7 @@ const TIER_GUIDE_ITEMS: {
 type RosterSortKey =
   | 'name'
   | 'position'
+  | 'stamina'
   | 'age'
   | 'tier'
   | 'ovr'
@@ -220,7 +230,7 @@ export const SquadTab: React.FC<SquadTabProps> = ({
   onApplyConsumable,
   onDiscardConsumable,
 }) => {
-  const [subTab, setSubTab] = useState<'lineup' | 'consumables'>('lineup');
+  const [subTab, setSubTab] = useState<'lineup' | 'detailed' | 'consumables'>('lineup');
   const [applyingConsumable, setApplyingConsumable] = useState<ConsumableItem | null>(null);
   const [consumableTargetPlayerId, setConsumableTargetPlayerId] = useState<string | null>(null);
   const [selectedPlayerId, setSelectedPlayerId] = useState<string | null>(null);
@@ -372,21 +382,40 @@ export const SquadTab: React.FC<SquadTabProps> = ({
     [consumableTargetPlayerId, playerMap]
   );
 
+  const assistantCoachLevel = getClubStaffLevel(
+    myClub.staff,
+    'assistantCoach',
+    Boolean(league.clubStaffEnabled)
+  );
+
   const teamOvr = useMemo(
-    () => getEffectiveTeamOvr(starters, draftTactics.formation, activeConsumableEffects),
-    [starters, draftTactics.formation, activeConsumableEffects]
+    () =>
+      getEffectiveTeamOvr(
+        starters,
+        draftTactics.formation,
+        activeConsumableEffects,
+        assistantCoachLevel
+      ),
+    [starters, draftTactics.formation, activeConsumableEffects, assistantCoachLevel]
   );
 
   const outOfPosCount = useMemo(() => {
     let count = 0;
     for (let i = 0; i < Math.min(starters.length, slots.length); i++) {
       const roleFit = hasActiveRoleFit(starters[i].id, activeConsumableEffects);
-      if (getPositionCompatibility(starters[i].position, slots[i].position, roleFit).isOutOfPosition) {
+      if (
+        getPositionCompatibility(
+          starters[i].position,
+          slots[i].position,
+          roleFit,
+          assistantCoachLevel
+        ).isOutOfPosition
+      ) {
         count++;
       }
     }
     return count;
-  }, [starters, slots, activeConsumableEffects]);
+  }, [starters, slots, activeConsumableEffects, assistantCoachLevel]);
 
   const totalSeasonSalary = myPlayers.reduce((acc, p) => acc + p.seasonSalary, 0);
   const salaryPerRound = calculateProratedSalaryExpense(myPlayers, league.totalRounds || 18);
@@ -760,6 +789,8 @@ export const SquadTab: React.FC<SquadTabProps> = ({
           const diff = POSITION_TACTICAL_ORDER[a.position] - POSITION_TACTICAL_ORDER[b.position];
           return diff !== 0 ? diff * dir : b.ovr - a.ovr;
         }
+        case 'stamina':
+          return (a.stamina - b.stamina) * dir || b.ovr - a.ovr;
         case 'age':
           return ((a.age ?? 24) - (b.age ?? 24)) * dir || b.ovr - a.ovr;
         case 'tier': {
@@ -825,12 +856,12 @@ export const SquadTab: React.FC<SquadTabProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Sub-navigation bar: Alineación y Plantilla | Consumibles */}
+      {/* Unified 3-sibling sub-navigation bar: Alineación | Vista Detallada | Consumibles */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div
           role="tablist"
           aria-label="Secciones de Plantilla"
-          className="inline-flex items-center gap-1 p-1 rounded-xl bg-[var(--bg-card)] border border-[var(--border-subtle)]"
+          className="grid grid-cols-3 sm:inline-flex items-center gap-1 p-1 rounded-xl bg-[var(--bg-pill)] border border-[var(--border-inner)] w-full sm:w-auto"
         >
           <button
             type="button"
@@ -838,13 +869,33 @@ export const SquadTab: React.FC<SquadTabProps> = ({
             aria-selected={subTab === 'lineup'}
             onClick={() => setSubTab('lineup')}
             data-testid="squad-subtab-lineup"
-            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${subTab === 'lineup'
-              ? 'bg-[var(--bg-highlight)] border border-[var(--accent-primary)]/45 text-[var(--accent-bright)] shadow-2xs'
-              : 'border border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+            className={`inline-flex items-center justify-center gap-1 sm:gap-1.5 px-2 sm:px-3.5 py-2 rounded-lg text-[11px] sm:text-xs font-semibold transition-colors cursor-pointer text-center leading-tight min-w-0 ${subTab === 'lineup'
+              ? 'bg-[var(--bg-card)] dark:bg-[#1E3529] text-[var(--text-primary)] shadow-xs'
+              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
               }`}
           >
-            <Users className="w-4 h-4" />
-            <span>Alineación y Plantilla</span>
+            <Users className="w-3.5 h-3.5 shrink-0 hidden sm:inline" />
+            <span className="truncate">Alineación</span>
+            {hasUnsavedChanges && subTab !== 'lineup' && (
+              <span
+                title="Tienes cambios sin guardar en el borrador de alineación"
+                className="w-1.5 h-1.5 rounded-full bg-[#CA8A04] dark:bg-[#FACC15] shrink-0"
+              />
+            )}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subTab === 'detailed'}
+            onClick={() => setSubTab('detailed')}
+            data-testid="squad-subtab-detailed"
+            className={`inline-flex items-center justify-center gap-1 sm:gap-1.5 px-2 sm:px-3.5 py-2 rounded-lg text-[11px] sm:text-xs font-semibold transition-colors cursor-pointer text-center leading-tight min-w-0 ${subTab === 'detailed'
+              ? 'bg-[var(--bg-card)] dark:bg-[#1E3529] text-[var(--text-primary)] shadow-xs'
+              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+              }`}
+          >
+            <BarChart3 className="w-3.5 h-3.5 shrink-0 hidden sm:inline" />
+            <span className="truncate">Vista Detallada</span>
           </button>
           <button
             type="button"
@@ -852,17 +903,19 @@ export const SquadTab: React.FC<SquadTabProps> = ({
             aria-selected={subTab === 'consumables'}
             onClick={() => setSubTab('consumables')}
             data-testid="squad-subtab-consumables"
-            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${subTab === 'consumables'
-              ? 'bg-[var(--bg-highlight)] border border-[var(--accent-primary)]/45 text-[var(--accent-bright)] shadow-2xs'
-              : 'border border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+            className={`inline-flex items-center justify-center gap-1 sm:gap-1.5 px-2 sm:px-3.5 py-2 rounded-lg text-[11px] sm:text-xs font-semibold transition-colors cursor-pointer text-center leading-tight min-w-0 ${subTab === 'consumables'
+              ? 'bg-[var(--bg-card)] dark:bg-[#1E3529] text-[var(--text-primary)] shadow-xs'
+              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
               }`}
           >
-            <ConsumableCardsIcon className="w-4 h-4" />
-            <span>Consumibles</span>
+            <ConsumableCardsIcon className="w-3.5 h-3.5 shrink-0 hidden sm:inline" />
+            <span className="truncate">Consumibles</span>
             {(lockerConsumables.length > 0 || activeConsumableEffects.length > 0) && (
-              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[var(--bg-highlight)] border border-[var(--accent-bright)]/40 font-mono text-[10px] font-bold text-[var(--accent-bright)] tabular-nums">
+              <span className="inline-flex items-center gap-0.5 px-1 sm:px-1.5 py-0.5 rounded-full bg-[var(--bg-highlight)] border border-[var(--accent-bright)]/40 font-mono text-[9px] sm:text-[10px] font-bold text-[var(--accent-bright)] tabular-nums shrink-0">
                 {lockerConsumables.length}/{CONSUMABLE_LOCKER_LIMIT}
-                {activeConsumableEffects.length > 0 && ` · ${activeConsumableEffects.length}⚡`}
+                {activeConsumableEffects.length > 0 && (
+                  <span className="hidden sm:inline"> · {activeConsumableEffects.length}⚡</span>
+                )}
               </span>
             )}
           </button>
@@ -883,7 +936,20 @@ export const SquadTab: React.FC<SquadTabProps> = ({
       </div>
 
       {/* =====================================================================
-          SUBTAB 2: PLANTILLA -> CONSUMIBLES (TAQUILLA 10/10 & ACTIVOS 3/3)
+          SUBTAB 2: PLANTILLA -> VISTA DETALLADA (0 FIRESTORE WRITES)
+          ===================================================================== */}
+      {subTab === 'detailed' && (
+        <SquadDetailedView
+          league={league}
+          myClub={myClub}
+          myPlayers={myPlayers}
+          draftStarterIds={draftTactics.starterIds}
+          draftFormation={draftTactics.formation}
+        />
+      )}
+
+      {/* =====================================================================
+          SUBTAB 3: PLANTILLA -> CONSUMIBLES (TAQUILLA 10/10 & ACTIVOS 3/3)
           ===================================================================== */}
       {subTab === 'consumables' && (
         <ConsumablesLockerTab
@@ -1025,8 +1091,8 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                 return null;
               })()}
 
-              {/* Interactive 2D Mowed-Grass Pitch (taller vertical ratio on mobile so 4-5 lines never overlap) */}
-              <div className="relative w-full min-h-[490px] sm:min-h-0 sm:aspect-[16/11] pitch-stripes rounded-lg border-2 border-[#14532D] overflow-visible select-none">
+              {/* Interactive 2D Mowed-Grass Pitch (balanced vertical height across desktop & mobile so all 5 formations never overlap) */}
+              <div className="relative w-full min-h-[520px] sm:min-h-[500px] sm:aspect-[4/3] pitch-stripes rounded-lg border-2 border-[#14532D] overflow-visible select-none">
                 {/* Clipped pitch markings */}
                 <div className="absolute inset-0 rounded-[6px] overflow-hidden pointer-events-none">
                   <div className="absolute inset-3 border border-white/50 rounded-sm" />
@@ -1042,39 +1108,55 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                   const isSelected = selectedPlayerId === player.id || substituteModalSlotIdx === idx;
                   const isDragging = activeDrag?.playerId === player.id;
                   const isDropHighlight = overPlayerId === player.id && !isDragging;
-                  const roleFit = hasActiveRoleFit(player.id, activeConsumableEffects);
-                  const compat = getPositionCompatibility(player.position, slot.position, roleFit);
-                  const effOvr = getEffectiveOvr(player, slot.position, activeConsumableEffects);
+                  const breakdown = getEffectiveOvrBreakdown(
+                    player,
+                    slot.position,
+                    activeConsumableEffects,
+                    assistantCoachLevel
+                  );
+                  const effOvr = breakdown.effectiveOvr;
                   const playerEffects = getPlayerActiveConsumableEffects(
                     player.id,
                     activeConsumableEffects
                   );
-                  const outOfPos = compat.isOutOfPosition;
-                  const isMinor = compat.severity === 'minor';
-                  const isSevere = compat.severity === 'severe' || compat.severity === 'critical';
-                  const fatiguePct = getEnergyFatiguePenaltyPct(player.stamina);
+                  const roleFitEffect =
+                    playerEffects.find((e) => e.kind === 'role_fit') ?? null;
+                  const cornerEffects = breakdown.roleFitActive
+                    ? playerEffects.filter((e) => e.kind !== 'role_fit')
+                    : playerEffects;
+                  const outOfPos = breakdown.isOutOfPosition;
+                  const isMinor = breakdown.positionSeverity === 'minor';
+                  const isSevere =
+                    breakdown.positionSeverity === 'severe' ||
+                    breakdown.positionSeverity === 'critical';
+                  const fatiguePct = breakdown.fatiguePenaltyPct;
                   const isFatigued = fatiguePct > 0;
                   const isHeavyFatigue = player.stamina < 30;
-                  const tooltip =
-                    getOutOfPositionTooltip(player, slot.position, activeConsumableEffects) ?? undefined;
+                  const breakdownSummary = breakdown.lines
+                    .map((l) => `${l.label}: ${l.value}`)
+                    .join(' · ');
                   const slotFullName = getPositionFullName(slot.position);
 
                   const isUnavailable = !isPlayerAvailableForMatch(player);
                   const isKnocked = isPlayerKnocked(player);
+                  const healthStatus = getPlayerHealthStatus(player);
+                  const injRounds = getPlayerInjuryRounds(player);
+                  const suspRounds = getPlayerSuspensionRounds(player);
+
                   const avatarFrameClass = isDropHighlight
                     ? 'ring-3 ring-[#4ADE80] bg-[#4ADE80]/30 shadow-[0_0_20px_rgba(74,222,128,0.8)]'
                     : isSelected
                       ? 'ring-3 ring-[#FDE047] bg-[#FDE047]'
                       : isUnavailable
                         ? 'ring-2 ring-[#EF4444] bg-[#DC2626]/40 shadow-[0_0_16px_rgba(239,68,68,0.85)] opacity-85'
-                        : isKnocked || isHeavyFatigue
-                          ? 'ring-2 ring-[#F59E0B] bg-[#F59E0B]/25 shadow-[0_0_12px_rgba(245,158,11,0.65)]'
-                          : outOfPos
-                            ? isSevere
-                              ? 'ring-2 ring-[#EF4444] bg-[#EF4444]/30 shadow-[0_0_14px_rgba(239,68,68,0.75)]'
-                              : isMinor
-                                ? 'ring-2 ring-[#FBBF24]/80 bg-[#FBBF24]/20 shadow-[0_0_10px_rgba(251,191,36,0.45)]'
-                                : 'ring-2 ring-[#F59E0B] bg-[#F59E0B]/25 shadow-[0_0_12px_rgba(245,158,11,0.6)]'
+                        : outOfPos
+                          ? isSevere
+                            ? 'ring-2 ring-[#EF4444] bg-[#EF4444]/30 shadow-[0_0_14px_rgba(239,68,68,0.75)]'
+                            : isMinor
+                              ? 'ring-2 ring-[#FBBF24]/80 bg-[#FBBF24]/20 shadow-[0_0_10px_rgba(251,191,36,0.45)]'
+                              : 'ring-2 ring-[#F59E0B] bg-[#F59E0B]/25 shadow-[0_0_12px_rgba(245,158,11,0.6)]'
+                          : isKnocked || isHeavyFatigue
+                            ? 'ring-2 ring-[#F59E0B] bg-[#F59E0B]/25 shadow-[0_0_12px_rgba(245,158,11,0.65)]'
                             : 'bg-[#0B1410]/70';
 
                   const ovrBadgeClass = outOfPos
@@ -1085,17 +1167,18 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                         : 'bg-[#D97706] border border-[#FDE68A] text-[#FFFBEB] shadow-sm'
                     : isHeavyFatigue
                       ? 'bg-[#DC2626] border border-[#FCA5A5] text-white shadow-sm'
-                      : isFatigued
+                      : isFatigued || isKnocked
                         ? 'bg-[#B45309] border border-[#FCD34D] text-[#FEF9C3] shadow-sm'
                         : 'bg-[#0B1410] text-white';
 
                   const penaltyPillClass = isSevere
-                    ? 'bg-[rgba(220,38,38,0.34)] border border-[#EF4444] text-[#FEE2E2] shadow-[0_1px_6px_rgba(220,38,38,0.45)]'
+                    ? 'bg-[rgba(220,38,38,0.45)] border border-[#EF4444] text-[#FEE2E2]'
                     : isMinor
-                      ? 'bg-[rgba(245,158,11,0.22)] border border-[#FBBF24]/80 text-[#FEF3C7] shadow-[0_1px_4px_rgba(245,158,11,0.28)]'
-                      : 'bg-[rgba(217,119,6,0.34)] border border-[#F59E0B] text-[#FEF3C7] shadow-[0_1px_6px_rgba(217,119,6,0.4)]';
+                      ? 'bg-[rgba(245,158,11,0.28)] border border-[#FBBF24]/85 text-[#FEF3C7]'
+                      : 'bg-[rgba(217,119,6,0.42)] border border-[#F59E0B] text-[#FEF3C7]';
 
                   const countryName = getCountryInfo(player.nationality).name;
+                  const tooltipBelow = slot.y <= 24;
 
                   return (
                     <button
@@ -1108,15 +1191,7 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                         if (activeDragRef.current || pendingDragRef.current) e.preventDefault();
                       }}
                       onClick={() => handleStarterClick(idx, player.id)}
-                      title={
-                        tooltip ??
-                        `${player.name} (${countryName}, ${player.age} años) · ${slot.position} (${slotFullName}) · Energía ${Math.round(player.stamina)}%`
-                      }
-                      aria-label={
-                        tooltip
-                          ? `${player.name} (${countryName}, ${player.age} años). ${tooltip}`
-                          : `${player.name} (${countryName}, ${player.age} años, ${slot.position} - ${slotFullName}, OVR ${effOvr})`
-                      }
+                      aria-label={`${player.name} (${countryName}, ${player.age} años, ${slot.position} - ${slotFullName}). ${breakdownSummary}`}
                       style={{ left: `${slot.x}%`, top: `${slot.y}%` }}
                       className={`absolute -translate-x-1/2 -translate-y-1/2 flex flex-col items-center group cursor-grab active:cursor-grabbing touch-pan-y select-none transition-transform ${isDragging
                         ? 'opacity-35 scale-95 z-10'
@@ -1124,19 +1199,25 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                           ? 'scale-110 z-30'
                           : isSelected
                             ? 'scale-110 z-20'
-                            : 'hover:scale-105 z-10'
+                            : 'hover:scale-105 hover:z-30 focus-visible:z-30 z-10'
                         }`}
                     >
-                      {/* Visual hover/focus tooltip for out-of-position, knock, or low-energy fatigue */}
-                      {tooltip && !isDragging && (
+                      {/* Structured line-by-line Effective OVR Breakdown tooltip on hover/focus */}
+                      {!isDragging && (
                         <span
                           role="tooltip"
-                          className="pointer-events-none opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity absolute -top-9 left-1/2 -translate-x-1/2 px-2 py-1 rounded-md bg-[#09120D]/95 border border-white/20 text-[10px] font-medium text-white whitespace-nowrap shadow-xl z-40"
+                          className={`pointer-events-none opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity absolute left-1/2 -translate-x-1/2 w-[228px] z-50 ${tooltipBelow ? 'top-full mt-1.5' : 'bottom-full mb-1.5'
+                            }`}
                         >
-                          {tooltip}
+                          <EffectiveOvrBreakdownCard
+                            breakdown={breakdown}
+                            playerName={`${player.name} · ${slot.position}`}
+                            forceDark
+                          />
                         </span>
                       )}
 
+                      {/* Avatar + Corner Slots (Top-Right: Effective OVR · Top-Left: Status/Consumables) */}
                       <div className={`relative rounded-md p-0.5 transition-all ${avatarFrameClass}`}>
                         <span className="sm:hidden block">
                           <PlayerAvatar
@@ -1144,7 +1225,7 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                             tier={getTierFromOvr(player.ovr)}
                             primaryColor={myClub.primaryColor}
                             secondaryColor={myClub.secondaryColor}
-                            size={32}
+                            size={28}
                           />
                         </span>
                         <span className="hidden sm:block">
@@ -1153,66 +1234,95 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                             tier={getTierFromOvr(player.ovr)}
                             primaryColor={myClub.primaryColor}
                             secondaryColor={myClub.secondaryColor}
-                            size={36}
+                            size={32}
                           />
                         </span>
+
+                        {/* Effective OVR Corner Badge (Top-Right) */}
                         <span
                           className={`absolute -top-1 -right-1 sm:-top-1.5 sm:-right-1.5 px-1 font-mono text-[9px] sm:text-[10px] font-bold leading-tight rounded tabular-nums ${ovrBadgeClass}`}
                         >
                           {effOvr}
                         </span>
+
+                        {/* Slot 2: Status (Tocado / Baja) & Active Consumables (.webp 18px) on Free Opposite Corner (Top-Left) */}
+                        {(cornerEffects.length > 0 || isUnavailable || isKnocked) && (
+                          <span
+                            data-testid={`pitch-status-slot-${idx}`}
+                            className="inline-flex items-center gap-0.5 absolute -top-1.5 -left-1.5 z-20"
+                          >
+                            {isUnavailable && (
+                              <span
+                                title={
+                                  healthStatus === 'injured'
+                                    ? `Lesionado (${injRounds} jor.)`
+                                    : `Sancionado (${suspRounds} jor.)`
+                                }
+                                className="inline-flex items-center justify-center px-1 h-[17px] rounded bg-[#DC2626] border border-[#FCA5A5] text-[8px] font-mono font-bold text-white leading-none shadow-sm"
+                              >
+                                {healthStatus === 'injured' ? `🚑${injRounds}j` : `🟥${suspRounds}j`}
+                              </span>
+                            )}
+                            {!isUnavailable && isKnocked && (
+                              <span
+                                title="Tocado (-12% media efectiva)"
+                                className="inline-flex items-center justify-center px-1 h-[17px] rounded bg-[#B45309] border border-[#FDE68A] text-[9px] font-bold text-[#FEF3C7] leading-none shadow-sm"
+                              >
+                                🩹
+                              </span>
+                            )}
+                            {cornerEffects.slice(0, 2).map((eff) => (
+                              <ConsumableEffectMicroBadge key={eff.id} effect={eff} size={18} />
+                            ))}
+                          </span>
+                        )}
+
                         {player.progression && (
                           <span className="hidden sm:inline-flex absolute -bottom-1.5 -left-1.5">
                             <PlayerProgressionBadge player={player} compact />
                           </span>
                         )}
-                        {playerEffects.length > 0 && (
-                          <span className="inline-flex items-center gap-0.5 absolute -top-1.5 -left-1.5 z-20">
-                            {playerEffects.slice(0, 2).map((eff) => (
-                              <ConsumableEffectMicroBadge key={eff.id} effect={eff} size={18} />
-                            ))}
-                          </span>
-                        )}
                       </div>
 
-                      <div className="mt-0.5 inline-flex items-center gap-0.5 sm:gap-1 px-1 sm:px-1.5 py-[1px] sm:py-0.5 bg-[#0B1410]/85 rounded text-[9px] sm:text-[10px] font-semibold text-white whitespace-nowrap max-w-[64px] sm:max-w-[104px]">
-                        <span className="hidden sm:inline-flex shrink-0">
-                          <CountryFlag code={player.nationality} size={12} showTooltip={false} />
-                        </span>
-                        <span className="truncate">
-                          {player.name.split(' ').slice(1).join(' ') || player.name}
-                        </span>
-                      </div>
-
-                      {isUnavailable || isKnocked ? (
-                        <div className="mt-0.5">
-                          <PlayerStatusBadges player={player} compact />
-                        </div>
-                      ) : outOfPos ? (
-                        <div
-                          className={`mt-0.5 inline-flex items-center gap-0.5 text-[8px] sm:text-[9px] font-mono font-bold px-1 sm:px-1.5 py-[1px] sm:py-0.5 rounded backdrop-blur-[2px] whitespace-nowrap ${penaltyPillClass}`}
-                        >
-                          {!isMinor && <span className="hidden sm:inline">⚠</span>}
-                          <span>
-                            {slot.position} -{compat.penaltyPct}%
+                      {/* Unified compact HUD plate: Name + Tactical Slot + Fixed Physical EnergyBar (zero overlap) */}
+                      <div className="mt-[2px] flex flex-col items-center gap-[2px] px-1.5 py-[2px] rounded-md bg-[#09120D]/90 border border-white/12 shadow-[0_2px_6px_rgba(0,0,0,0.45)]">
+                        {/* Name Row */}
+                        <div className="inline-flex items-center gap-0.5 sm:gap-1 text-[9px] sm:text-[10px] font-semibold text-white whitespace-nowrap max-w-[60px] sm:max-w-[92px] leading-none">
+                          <span className="hidden sm:inline-flex shrink-0">
+                            <CountryFlag code={player.nationality} size={11} showTooltip={false} />
+                          </span>
+                          <span className="truncate">
+                            {player.name.split(' ').slice(1).join(' ') || player.name}
                           </span>
                         </div>
-                      ) : isFatigued ? (
+
+                        {/* Slot 1 (Tactical Position / Out-of-Position Penalty / Role Fit) — NEVER hidden by Fatigue or Tocado */}
                         <div
-                          className={`mt-0.5 inline-flex items-center gap-0.5 text-[8px] sm:text-[9px] font-mono font-bold px-1 rounded whitespace-nowrap ${isHeavyFatigue
-                            ? 'bg-[#DC2626]/85 text-white'
-                            : 'bg-[#B45309]/85 text-[#FEF3C7]'
+                          data-testid={`pitch-tactical-slot-${idx}`}
+                          className={`inline-flex items-center gap-0.5 text-[8px] sm:text-[9px] font-mono font-bold px-1 py-[0.5px] rounded whitespace-nowrap leading-none ${outOfPos
+                            ? penaltyPillClass
+                            : breakdown.roleFitActive
+                              ? 'bg-[#111E17] border border-[#56D382]/60 text-[#56D382]'
+                              : 'text-[#A7F3D0]'
                             }`}
                         >
+                          {outOfPos && !isMinor && <span className="hidden sm:inline">⚠</span>}
                           <span>{slot.position}</span>
-                          <span>· {Math.round(player.stamina)}%</span>
+                          {outOfPos && <span>-{breakdown.positionPenaltyPct}%</span>}
+                          {!outOfPos && breakdown.roleFitActive && roleFitEffect && (
+                            <ConsumableEffectMicroBadge effect={roleFitEffect} size={13} />
+                          )}
                         </div>
-                      ) : (
-                        <div className="mt-0.5 text-[8px] sm:text-[9px] font-mono text-[#D1FAE5] bg-[#0B1410]/70 px-1 rounded whitespace-nowrap">
-                          <span>{slot.position}</span>
-                          <span className="hidden sm:inline"> · {Math.round(player.stamina)}%</span>
+
+                        {/* Slot 3 (Fixed Physical Base Bar) — ALWAYS visible, embedded snugly at card base */}
+                        <div className="w-full flex items-center justify-center pt-[0.5px]">
+                          <EnergyBar
+                            stamina={player.stamina}
+                            variant="pitch"
+                            testId={`pitch-energy-bar-${idx}`}
+                          />
                         </div>
-                      )}
+                      </div>
                     </button>
                   );
                 })}
@@ -1407,18 +1517,24 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                                     <ConsumableEffectMicroBadge key={eff.id} effect={eff} size={16} />
                                   ))}
                                 </div>
-                                <div className="text-xs text-[var(--text-secondary)] font-mono tabular-nums">
+                                <div className="mt-0.5 flex items-center gap-1.5 text-xs text-[var(--text-secondary)] font-mono tabular-nums whitespace-nowrap">
                                   <span
                                     title={getPositionFullName(p.position)}
                                     className="font-bold text-[var(--text-primary)]"
                                   >
                                     {p.position}
-                                  </span>{' '}
-                                  · {p.age} años ·{' '}
-                                  <span className={`font-semibold ${tierTheme.badgeText}`}>
+                                  </span>
+                                  <span>· {p.age}a ·</span>
+                                  <span className={`font-semibold font-sans ${tierTheme.badgeText}`}>
                                     {getTierLabel(tier)}
-                                  </span>{' '}
-                                  · Energía {Math.round(p.stamina)}%
+                                  </span>
+                                </div>
+                                <div className="mt-1 flex items-center">
+                                  <EnergyBar
+                                    stamina={p.stamina}
+                                    variant="table"
+                                    interactive={false}
+                                  />
                                 </div>
                               </div>
                             </div>
@@ -1552,6 +1668,7 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                     {renderSortHeader('ovr', 'OVR', 'left', 'py-2.5 px-1.5 sm:px-2')}
                     {renderSortHeader('name', 'Jugador', 'left', 'py-2.5 pl-1.5 sm:pl-2 pr-3 sm:pr-4')}
                     {renderSortHeader('position', 'Posición', 'left', 'py-2.5 px-2')}
+                    {renderSortHeader('stamina', 'Energía', 'right', 'py-2.5 px-2')}
                     {renderSortHeader('age', 'Edad', 'right', 'py-2.5 px-2')}
                     {renderSortHeader('tier', 'Rango', 'left', 'py-2.5 px-2')}
                     {renderSortHeader('atk', 'ATQ', 'right', 'py-2.5 px-1.5')}
@@ -1565,14 +1682,25 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                 </thead>
                 <tbody className="divide-y divide-[var(--border-inner)]">
                   {filteredRoster.map((p) => {
-                    const isStarter = draftTactics.starterIds.includes(p.id);
+                    const starterSlotIdx = draftTactics.starterIds.indexOf(p.id);
+                    const isStarter = starterSlotIdx >= 0;
+                    const slotPos =
+                      isStarter && slots[starterSlotIdx] ? slots[starterSlotIdx].position : p.position;
+                    const breakdown = getEffectiveOvrBreakdown(
+                      p,
+                      slotPos,
+                      activeConsumableEffects,
+                      assistantCoachLevel
+                    );
                     const tier = getTierFromOvr(p.ovr);
                     const tierTheme = TIER_STYLES[tier];
                     const ageStage = getPlayerAgeStage(p.age);
                     const country = getCountryInfo(p.nationality);
-                    const fatiguePct = getEnergyFatiguePenaltyPct(p.stamina);
-                    const fatigueTip = getFatigueTooltip(p) ?? undefined;
                     const rowEffects = getPlayerActiveConsumableEffects(p.id, activeConsumableEffects);
+                    const outOfPos = isStarter && breakdown.isOutOfPosition;
+                    const isSevereOop =
+                      breakdown.positionSeverity === 'severe' ||
+                      breakdown.positionSeverity === 'critical';
                     return (
                       <tr key={p.id} className={`${tierTheme.rowBg} transition-colors`}>
                         <td className="py-2 pl-3 sm:py-2.5 sm:pl-4 pr-1 w-1 whitespace-nowrap">
@@ -1597,15 +1725,16 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                         </td>
                         <td className="py-2 px-1.5 sm:py-2.5 sm:px-2 font-mono text-xs sm:text-sm tabular-nums whitespace-nowrap">
                           <div className="inline-flex items-center gap-1.5">
-                            <span
-                              title={`Media general: ${p.ovr} OVR`}
-                              data-testid={`roster-player-ovr-${p.id}`}
-                              className={`inline-block font-bold px-1.5 sm:px-2 py-0.5 rounded-md ${getOvrBadgeClass(
-                                p.ovr
+                            <EffectiveOvrBadge
+                              breakdown={breakdown}
+                              playerName={p.name}
+                              testId={`roster-player-ovr-${p.id}`}
+                              badgeClassName={`inline-block font-bold px-1.5 sm:px-2 py-0.5 rounded-md ${getOvrBadgeClass(
+                                breakdown.effectiveOvr
                               )}`}
                             >
-                              {p.ovr}
-                            </span>
+                              {breakdown.effectiveOvr}
+                            </EffectiveOvrBadge>
                             <PlayerProgressionBadge player={p} compact />
                           </div>
                         </td>
@@ -1627,30 +1756,55 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                               </span>
                               <span>{country.name}</span>
                               <span>·</span>
-                              <span>{isStarter ? 'Titular' : 'Suplente'}</span>
-                              <span>·</span>
-                              <span
-                                title={fatigueTip}
-                                className={
-                                  fatiguePct > 0
-                                    ? p.stamina < 30
-                                      ? 'font-semibold text-[#DC2626] dark:text-[#FCA5A5] cursor-help underline decoration-dotted'
-                                      : 'font-semibold text-[#B45309] dark:text-[#FCD34D] cursor-help underline decoration-dotted'
-                                    : undefined
-                                }
-                              >
-                                {Math.round(p.stamina)}%{fatiguePct > 0 ? ` (-${fatiguePct}%)` : ''}
+                              <span className={isStarter ? 'font-semibold text-[var(--accent-bright)]' : undefined}>
+                                {isStarter ? 'Titular' : 'Suplente'}
                               </span>
                             </div>
                           </div>
                         </td>
                         <td className="py-2.5 px-2 whitespace-nowrap">
-                          <span
-                            title={getPositionFullName(p.position)}
-                            className="inline-block px-2 py-0.5 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-inner)] font-mono text-xs font-bold text-[var(--text-primary)] cursor-help"
-                          >
-                            {p.position}
-                          </span>
+                          <div className="inline-flex items-center gap-1">
+                            <span
+                              title={getPositionFullName(p.position)}
+                              className="inline-block px-2 py-0.5 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-inner)] font-mono text-xs font-bold text-[var(--text-primary)] cursor-help"
+                            >
+                              {p.position}
+                            </span>
+                            {outOfPos && (
+                              <span
+                                className={`inline-flex items-center px-1.5 py-0.5 rounded font-mono text-[10px] font-bold ${isSevereOop
+                                  ? 'bg-[#FEE2E2] text-[#B91C1C] border border-[#EF4444]/60 dark:bg-[#991B1B]/40 dark:text-[#FCA5A5]'
+                                  : 'bg-[#FEF3C7] text-[#B45309] border border-[#F59E0B]/60 dark:bg-[#B45309]/30 dark:text-[#FDE68A]'
+                                  }`}
+                              >
+                                {slotPos} -{breakdown.positionPenaltyPct}%
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums whitespace-nowrap">
+                          {(() => {
+                            const energyInfo = getEnergyBandInfo(p.stamina);
+                            const pctClass =
+                              energyInfo.band === 'fresh'
+                                ? 'text-[#15803D] dark:text-[#56D382]'
+                                : energyInfo.band === 'mild'
+                                  ? 'text-[#CA8A04] dark:text-[#FACC15]'
+                                  : energyInfo.band === 'moderate'
+                                    ? 'text-[#EA580C] dark:text-[#FB923C]'
+                                    : 'text-[#DC2626] dark:text-[#F87171]';
+                            return (
+                              <span
+                                data-testid={`roster-energy-${p.id}`}
+                                data-energy-band={energyInfo.band}
+                                title={energyInfo.tooltipText}
+                                aria-label={energyInfo.tooltipText}
+                                className={`font-bold cursor-help ${pctClass}`}
+                              >
+                                {energyInfo.clampedPct}%
+                              </span>
+                            );
+                          })()}
                         </td>
                         <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums whitespace-nowrap">
                           <span
@@ -1733,11 +1887,10 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                                     : `Ver consumibles aplicables a ${p.name}`
                                 }
                                 aria-label={`Aplicar consumible a ${p.name}`}
-                                className={`inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-                                  (eligibleConsumableCountByPlayerId.get(p.id) ?? 0) > 0
-                                    ? 'bg-[#EEF7F0] hover:bg-[#DCFCE7] dark:bg-[#17281F] dark:hover:bg-[#1A3526] border border-[#15803D]/50 dark:border-[#56D382]/50 text-[#15803D] dark:text-[#56D382]'
-                                    : 'bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-[var(--border-subtle)]'
-                                }`}
+                                className={`inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${(eligibleConsumableCountByPlayerId.get(p.id) ?? 0) > 0
+                                  ? 'bg-[#EEF7F0] hover:bg-[#DCFCE7] dark:bg-[#17281F] dark:hover:bg-[#1A3526] border border-[#15803D]/50 dark:border-[#56D382]/50 text-[#15803D] dark:text-[#56D382]'
+                                  : 'bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-[var(--border-subtle)]'
+                                  }`}
                               >
                                 <ConsumableCardsIcon className="w-4 h-4 shrink-0" />
                                 {(eligibleConsumableCountByPlayerId.get(p.id) ?? 0) > 0 && (
@@ -1750,11 +1903,10 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                             <button
                               type="button"
                               onClick={() => onToggleForSale(p.id)}
-                              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-                                p.isForSale
-                                  ? 'tier-ovr-bronze hover:opacity-90'
-                                  : 'bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] border border-[var(--border-subtle)]'
-                              }`}
+                              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${p.isForSale
+                                ? 'tier-ovr-bronze hover:opacity-90'
+                                : 'bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] border border-[var(--border-subtle)]'
+                                }`}
                             >
                               {p.isForSale ? 'En Venta' : 'Poner en Venta'}
                             </button>
@@ -1770,136 +1922,136 @@ export const SquadTab: React.FC<SquadTabProps> = ({
         </>
       )}
 
-{/* Apply Consumable Modal (Consumable -> Player) */ }
-{
-  applyingConsumable && onApplyConsumable && (
-    <ApplyConsumableModal
-      consumable={applyingConsumable}
-      club={myClub}
-      clubPlayers={myPlayers}
-      busyAction={busyAction}
-      onConfirm={(target) => onApplyConsumable(applyingConsumable.id, target)}
-      onClose={() => setApplyingConsumable(null)}
-    />
-  )
-}
-
-{/* Player-First Consumable Modal (Player -> Consumable directly from Plantilla) */ }
-{
-  consumableTargetPlayer && onApplyConsumable && (
-    <PlayerConsumableModal
-      player={consumableTargetPlayer}
-      club={myClub}
-      clubPlayers={myPlayers}
-      busyAction={busyAction}
-      onApply={(consumableId, target) => onApplyConsumable(consumableId, target)}
-      onOpenLocker={() => setSubTab('consumables')}
-      onClose={() => setConsumableTargetPlayerId(null)}
-    />
-  )
-}
-
-{/* Starter Substitute Picker Modal */ }
-{
-  substituteModalSlotIdx !== null &&
-  slots[substituteModalSlotIdx] &&
-  starters[substituteModalSlotIdx] && (
-    <StarterSubstituteModal
-      starter={starters[substituteModalSlotIdx]}
-      slotPosition={slots[substituteModalSlotIdx].position}
-      bench={bench}
-      club={myClub}
-      eligibleConsumablesCount={
-        eligibleConsumableCountByPlayerId.get(starters[substituteModalSlotIdx].id) ?? 0
+      {/* Apply Consumable Modal (Consumable -> Player) */}
+      {
+        applyingConsumable && onApplyConsumable && (
+          <ApplyConsumableModal
+            consumable={applyingConsumable}
+            club={myClub}
+            clubPlayers={myPlayers}
+            busyAction={busyAction}
+            onConfirm={(target) => onApplyConsumable(applyingConsumable.id, target)}
+            onClose={() => setApplyingConsumable(null)}
+          />
+        )
       }
-      onOpenConsumables={
-        onApplyConsumable
-          ? () => {
-            const starter = starters[substituteModalSlotIdx];
-            setSubstituteModalSlotIdx(null);
-            if (starter) {
-              setConsumableTargetPlayerId(starter.id);
+
+      {/* Player-First Consumable Modal (Player -> Consumable directly from Plantilla) */}
+      {
+        consumableTargetPlayer && onApplyConsumable && (
+          <PlayerConsumableModal
+            player={consumableTargetPlayer}
+            club={myClub}
+            clubPlayers={myPlayers}
+            busyAction={busyAction}
+            onApply={(consumableId, target) => onApplyConsumable(consumableId, target)}
+            onOpenLocker={() => setSubTab('consumables')}
+            onClose={() => setConsumableTargetPlayerId(null)}
+          />
+        )
+      }
+
+      {/* Starter Substitute Picker Modal */}
+      {
+        substituteModalSlotIdx !== null &&
+        slots[substituteModalSlotIdx] &&
+        starters[substituteModalSlotIdx] && (
+          <StarterSubstituteModal
+            starter={starters[substituteModalSlotIdx]}
+            slotPosition={slots[substituteModalSlotIdx].position}
+            bench={bench}
+            club={myClub}
+            eligibleConsumablesCount={
+              eligibleConsumableCountByPlayerId.get(starters[substituteModalSlotIdx].id) ?? 0
             }
-          }
-          : undefined
+            onOpenConsumables={
+              onApplyConsumable
+                ? () => {
+                  const starter = starters[substituteModalSlotIdx];
+                  setSubstituteModalSlotIdx(null);
+                  if (starter) {
+                    setConsumableTargetPlayerId(starter.id);
+                  }
+                }
+                : undefined
+            }
+            onSelectSubstitute={(substituteId) => {
+              const starter = starters[substituteModalSlotIdx];
+              if (starter) {
+                swapPlayersById(starter.id, substituteId);
+              }
+              setSubstituteModalSlotIdx(null);
+            }}
+            onClose={() => setSubstituteModalSlotIdx(null)}
+          />
+        )
       }
-      onSelectSubstitute={(substituteId) => {
-        const starter = starters[substituteModalSlotIdx];
-        if (starter) {
-          swapPlayersById(starter.id, substituteId);
-        }
-        setSubstituteModalSlotIdx(null);
-      }}
-      onClose={() => setSubstituteModalSlotIdx(null)}
-    />
-  )
-}
 
-{/* Compact "Rangos" Guide Modal / Popover */ }
-{
-  showTierGuide && (
-    <div
-      className="fixed inset-0 z-50 bg-black/55 backdrop-blur-[2px] flex items-center justify-center p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="tier-guide-title"
-      onClick={() => setShowTierGuide(false)}
-    >
-      <div
-        className="w-full max-w-md bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-2xl shadow-2xl overflow-hidden"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="px-5 py-3.5 border-b border-[var(--border-inner)] flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <Info className="w-4 h-4 text-[var(--accent-bright)]" />
-            <h3
-              id="tier-guide-title"
-              className="font-display text-xl font-bold text-[var(--text-primary)]"
-            >
-              Rangos de Calidad (OVR)
-            </h3>
-          </div>
-          <button
-            type="button"
+      {/* Compact "Rangos" Guide Modal / Popover */}
+      {
+        showTierGuide && (
+          <div
+            className="fixed inset-0 z-50 bg-black/55 backdrop-blur-[2px] flex items-center justify-center p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="tier-guide-title"
             onClick={() => setShowTierGuide(false)}
-            aria-label="Cerrar guía de rangos"
-            className="p-1.5 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
           >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
-        <div className="p-4 space-y-2.5">
-          {TIER_GUIDE_ITEMS.map((item) => {
-            const style = TIER_STYLES[item.tier];
-            return (
-              <div
-                key={item.tier}
-                className={`p-3 rounded-xl border ${style.cardBg} flex items-start justify-between gap-3`}
-              >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span
-                      className={`inline-block px-2 py-0.5 rounded-md text-xs font-bold ${style.ovrBadge}`}
-                    >
-                      {item.label}
-                    </span>
-                    <span className="font-mono text-xs font-bold text-[var(--text-primary)] tabular-nums">
-                      {item.range} OVR
-                    </span>
-                  </div>
-                  <p className="mt-1 text-xs text-[var(--text-secondary)] leading-snug">
-                    {item.desc}
-                  </p>
+            <div
+              className="w-full max-w-md bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-2xl shadow-2xl overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-5 py-3.5 border-b border-[var(--border-inner)] flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <Info className="w-4 h-4 text-[var(--accent-bright)]" />
+                  <h3
+                    id="tier-guide-title"
+                    className="font-display text-xl font-bold text-[var(--text-primary)]"
+                  >
+                    Rangos de Calidad (OVR)
+                  </h3>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => setShowTierGuide(false)}
+                  aria-label="Cerrar guía de rangos"
+                  className="p-1.5 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
-            );
-          })}
-        </div>
-      </div>
-    </div>
-  )
-}
+
+              <div className="p-4 space-y-2.5">
+                {TIER_GUIDE_ITEMS.map((item) => {
+                  const style = TIER_STYLES[item.tier];
+                  return (
+                    <div
+                      key={item.tier}
+                      className={`p-3 rounded-xl border ${style.cardBg} flex items-start justify-between gap-3`}
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span
+                            className={`inline-block px-2 py-0.5 rounded-md text-xs font-bold ${style.ovrBadge}`}
+                          >
+                            {item.label}
+                          </span>
+                          <span className="font-mono text-xs font-bold text-[var(--text-primary)] tabular-nums">
+                            {item.range} OVR
+                          </span>
+                        </div>
+                        <p className="mt-1 text-xs text-[var(--text-secondary)] leading-snug">
+                          {item.desc}
+                        </p>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        )
+      }
     </div >
   );
 };

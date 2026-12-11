@@ -26,8 +26,14 @@ import {
   hasActiveRoleFit,
   isPlayerAvailableForMatch,
   isPlayerKnocked,
+  selectFeaturedMatchId,
   SPONSOR_CATALOG,
 } from './calculations';
+import {
+  DEFAULT_NEW_LEAGUE_ECONOMY_MODULES,
+  DYNAMIC_SPONSOR_CATALOG,
+} from '../config/economyBalance';
+import { STAFF_EFFECT_TABLES } from '../config/staffBalance';
 import {
   ALL_COUNTRY_CODES,
   COUNTRY_CATALOG,
@@ -572,6 +578,137 @@ export function generateYouthAcademyPlayer(
 }
 
 /**
+ * Generates a custom young prospect (for Youth Director B-Team Trials or Dilemmas #32/#37)
+ * strictly clamped within `[minOvr, maxOvr]` and `[minAge, maxAge]`.
+ */
+export function generateProspectPlayer(params: {
+  id: string;
+  ownerClubId: string | null;
+  position?: Position;
+  minAge: number;
+  maxAge: number;
+  minOvr: number;
+  maxOvr: number;
+  rng: () => number;
+  usedNames?: Set<string>;
+  salaryMultiplier?: number;
+}): Player {
+  const { id, ownerClubId, minAge, maxAge, minOvr, maxOvr, rng, usedNames, salaryMultiplier = 1 } =
+    params;
+  const pos = params.position ?? ALL_POSITIONS[Math.floor(rng() * ALL_POSITIONS.length)];
+  const safeMinOvr = Math.max(35, Math.min(95, Math.round(minOvr)));
+  const safeMaxOvr = Math.max(safeMinOvr, Math.min(99, Math.round(maxOvr)));
+  const targetOvr = randInt(rng, safeMinOvr, safeMaxOvr);
+  const age = randInt(rng, minAge, maxAge);
+  const base = generatePlayerForTargetOvr(id, ownerClubId, pos, targetOvr, rng, usedNames);
+
+  const stats: PlayerStats = { ...base.stats };
+  let ovr = calculatePlayerOvr(pos, stats);
+  const adjustOrder: (keyof PlayerStats)[] =
+    pos === 'POR'
+      ? ['gk', 'def', 'pas', 'dri', 'atk']
+      : pos === 'DFC' || pos === 'LI' || pos === 'LD'
+        ? ['def', 'pas', 'dri', 'atk']
+        : pos === 'MCD' || pos === 'MC' || pos === 'MCO' || pos === 'MI' || pos === 'MD'
+          ? ['pas', 'dri', 'def', 'atk']
+          : ['atk', 'dri', 'pas', 'def'];
+
+  for (let guard = 0; guard < 35 && (ovr < safeMinOvr || ovr > safeMaxOvr); guard++) {
+    const dir = ovr < safeMinOvr ? 1 : -1;
+    const key = adjustOrder[guard % adjustOrder.length];
+    stats[key] = clampStat(stats[key] + dir);
+    ovr = calculatePlayerOvr(pos, stats);
+  }
+
+  const finalOvr = Math.max(safeMinOvr, Math.min(safeMaxOvr, ovr));
+  const marketValue = calculateMarketValue(finalOvr);
+  const baseSalary = calculateSeasonSalary(finalOvr);
+  const seasonSalary =
+    salaryMultiplier < 1
+      ? Math.max(20_000, Math.round((baseSalary * salaryMultiplier) / 1_000) * 1_000)
+      : baseSalary;
+
+  return {
+    ...base,
+    age,
+    stats,
+    ovr: finalOvr,
+    tier: calculatePlayerTier(finalOvr),
+    marketValue,
+    seasonSalary,
+    stamina: 100,
+    isForSale: false,
+    cpuOfferAmount: null,
+    healthStatus: 'healthy',
+    injuryRoundsRemaining: 0,
+    yellowCardsSeason: 0,
+    suspensionRoundsRemaining: 0,
+  };
+}
+
+/**
+ * Generates 3 deterministic prospects (17-19y) for Youth Director's B-Team Trial (anti-reroll).
+ */
+export function generateYouthTrialCandidates(
+  clubId: string,
+  youthDirectorLevel: number,
+  seed: string,
+  usedNames?: Set<string>,
+  extraMinOvrBonus = 0
+): Player[] {
+  const rng = createSeededRng(`ytrial_${clubId}_${seed}`);
+  const lvl = Math.max(1, Math.min(5, Math.floor(youthDirectorLevel)));
+  const [baseMin, baseMax] = STAFF_EFFECT_TABLES.youthTrialOvrRange[lvl];
+  const minOvr = Math.min(baseMax, baseMin + Math.max(0, extraMinOvrBonus));
+  const localUsed = usedNames ?? new Set<string>();
+  const pickedPositions = shuffleWithRng(ALL_POSITIONS, rng).slice(
+    0,
+    STAFF_EFFECT_TABLES.youthTrialCandidateCount
+  );
+
+  return pickedPositions.map((pos, idx) =>
+    generateProspectPlayer({
+      id: `ytc_${clubId}_${seed}_${idx + 1}`,
+      ownerClubId: null,
+      position: pos,
+      minAge: STAFF_EFFECT_TABLES.youthTrialMinAge,
+      maxAge: STAFF_EFFECT_TABLES.youthTrialMaxAge,
+      minOvr,
+      maxOvr: baseMax,
+      rng,
+      usedNames: localUsed,
+    })
+  );
+}
+
+/**
+ * Generates 1 exclusive player for Chief Scout Lv4 ("Agenda Privada") — solid Silver/Gold talent.
+ */
+export function generateScoutPrivatePlayer(
+  clubId: string,
+  seed: string,
+  usedNames?: Set<string>
+): Player {
+  const rng = createSeededRng(`scout_priv_${clubId}_${seed}`);
+  const pos = ALL_POSITIONS[Math.floor(rng() * ALL_POSITIONS.length)];
+  const r = rng();
+  // Weighted toward high Silver & Gold gems (68..86 OVR)
+  const targetOvr = r < 0.52 ? randInt(rng, 68, 75) : r < 0.92 ? randInt(rng, 76, 85) : randInt(rng, 86, 90);
+  const age = randInt(rng, 19, 28);
+  return generateProspectPlayer({
+    id: `scp_${clubId}_${seed}`,
+    ownerClubId: null,
+    position: pos,
+    minAge: age,
+    maxAge: age,
+    minOvr: targetOvr,
+    maxOvr: targetOvr,
+    rng,
+    usedNames,
+  });
+}
+
+/**
  * Generates a single player reward from a Pack (`basic`, `elite`, `legendary`, or `franchise`),
  * strictly honoring the tier OVR bounds and age range defined in `packBalance.ts`.
  */
@@ -1083,6 +1220,28 @@ export function createDemoLeagueState(
   const userSquad = generateInitialSquad(userClubId, `${demoSeed}_user`, usedNames);
   const userLineup = buildAutoLineup(userSquad, '4-3-3');
 
+  const demoTotalRounds = 18;
+  const demoSponsorDef = DYNAMIC_SPONSOR_CATALOG[1]; // Estrella Sureña (Lv1+, short 6 rounds)
+  const demoUserDynamicSponsor = {
+    id: demoSponsorDef.id,
+    name: demoSponsorDef.name,
+    sector: demoSponsorDef.sector,
+    minStadiumLevel: demoSponsorDef.minStadiumLevel,
+    durationTier: demoSponsorDef.durationTier,
+    seasonPayout: demoSponsorDef.seasonPayout,
+    perRoundPayout: Math.round(demoSponsorDef.seasonPayout / demoTotalRounds),
+    bonusPayout: demoSponsorDef.bonusPayout,
+    signedSeason: season,
+    signedRound: 1,
+    durationRounds: 6,
+    roundsRemaining: 6,
+    missionKind: demoSponsorDef.missionKind,
+    missionDescription: demoSponsorDef.missionDescription,
+    missionTarget: demoSponsorDef.missionTargetShort,
+    missionProgress: 0,
+    missionRoundsTracked: 0,
+  };
+
   const userClub: Club = {
     id: userClubId,
     userId,
@@ -1111,6 +1270,7 @@ export function createDemoLeagueState(
     ticketPrice: 'normal',
     fanHappiness: 74,
     sponsors: [{ ...SPONSOR_CATALOG[1], signedSeason: season }],
+    dynamicSponsors: [demoUserDynamicSponsor],
     tactics: {
       formation: '4-3-3',
       mentality: 'balanced',
@@ -1294,7 +1454,7 @@ export function createDemoLeagueState(
     },
   ];
 
-  return {
+  const baseDemo: LeagueState = {
     id: 'demo_liga_oficina',
     name: 'Liga de la Oficina T1',
     inviteCode: 'GOL-OFI26',
@@ -1305,6 +1465,7 @@ export function createDemoLeagueState(
     matchHours: ['13:00', '20:00'],
     marketSize: 16,
     initialBudget: DEFAULT_INITIAL_BUDGET,
+    ...DEFAULT_NEW_LEAGUE_ECONOMY_MODULES,
     stateVersion: 1,
     currentSeason: season,
     totalRounds,
@@ -1319,5 +1480,10 @@ export function createDemoLeagueState(
     matches,
     feed,
     champions: [],
+  };
+
+  return {
+    ...baseDemo,
+    featuredMatchId: selectFeaturedMatchId(baseDemo, 1),
   };
 }

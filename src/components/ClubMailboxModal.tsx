@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Check, Sparkles, X } from 'lucide-react';
+import { Check, Handshake, Scale, Sparkles, X } from 'lucide-react';
 import type { Club, ClubMailCategory, ClubMailMessage, Player } from '../types/game';
-import { getPositionFullName } from '../engine/calculations';
+import { formatExactMoney, getPositionFullName } from '../engine/calculations';
 import { PACK_DEFINITIONS } from '../config/packBalance';
+import { DILEMMA_CATEGORY_META } from '../config/dilemmasCatalog';
 import {
   CONSUMABLE_LOCKER_LIMIT,
   RESULT_CONTEXT_LABELS,
@@ -55,19 +56,26 @@ interface ClubMailboxModalProps {
   clubPlayers: Player[];
   readIds: ReadonlySet<string>;
   busyAction?: string | null;
+  dilemmasEnabled?: boolean;
   onMarkRead: (ids: string[]) => void;
   onOpenPack?: (packId: string) => void;
   onOpenConsumablePack?: (packId: string) => void;
+  onResolveDilemma?: (mailId: string, optionId: string) => void;
   onClose: () => void;
 }
 
-type MailFilter = 'all' | 'consumable_pack' | 'retirement_notice' | 'youth_promotion';
+type MailFilter = 'all' | 'dilemma' | 'consumable_pack' | 'retirement_notice' | 'youth_promotion';
 
 const EMPTY_STATE_COPY: Record<MailFilter, { title: string; description: string }> = {
   all: {
     title: 'Buzón vacío',
     description:
-      'Aquí recibirás los comunicados oficiales de tu club: sobres de consumibles post-partido, avisos de última temporada de tus veteranos e informes del Director de Cantera.',
+      'Aquí recibirás los comunicados oficiales de tu club: dilemas de gestión, sobres de consumibles post-partido, avisos de veteranos e informes del Director de Cantera.',
+  },
+  dilemma: {
+    title: 'Sin dilemas pendientes',
+    description:
+      'A lo largo de la temporada recibirás situaciones imprevistas de vestuario, grada, finanzas o prensa que pondrán a prueba tu gestión.',
   },
   consumable_pack: {
     title: 'Sin sobres de consumibles pendientes',
@@ -130,7 +138,38 @@ function formatLetterParagraphs(msg: ClubMailMessage): string[] {
   return cleaned;
 }
 
-function renderListCategoryPills(category: ClubMailCategory) {
+function renderListCategoryPills(msg: ClubMailMessage) {
+  const category = msg.category;
+  if (category === 'dilemma') {
+    const resolved = Boolean(msg.dilemma?.resolvedOptionId);
+    return (
+      <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#FEF3C7] dark:bg-[#2B2210] border border-[#D97706] dark:border-[#7A5B1A] text-[#92400E] dark:text-[#F5C451] text-[10px] font-bold tracking-wide uppercase leading-none">
+          <Scale className="w-3 h-3" />
+          <span>DILEMA</span>
+        </span>
+        {resolved ? (
+          <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-[#DCFCE7] dark:bg-[#123022] border border-[#15803D]/35 dark:border-[#56D382]/40 text-[#15803D] dark:text-[#56D382] text-[10px] font-semibold leading-none">
+            Resuelto
+          </span>
+        ) : (
+          <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-[#FEE2E2] dark:bg-[#7F1D1D]/45 border border-[#DC2626]/40 text-[#991B1B] dark:text-[#FCA5A5] text-[10px] font-bold leading-none">
+            Pendiente
+          </span>
+        )}
+      </div>
+    );
+  }
+  if (category === 'sponsor') {
+    return (
+      <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#EEF7F0] dark:bg-[#123022] border border-[#15803D]/35 dark:border-[#56D382]/40 text-[#15803D] dark:text-[#56D382] text-[10px] font-semibold leading-none">
+          <Handshake className="w-3 h-3" />
+          <span>Patrocinador</span>
+        </span>
+      </div>
+    );
+  }
   if (category === 'retirement_notice') {
     return (
       <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
@@ -175,6 +214,22 @@ function renderListCategoryPills(category: ClubMailCategory) {
 }
 
 function renderLetterHeaderBadge(category: ClubMailCategory) {
+  if (category === 'dilemma') {
+    return (
+      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#FEF3C7] dark:bg-[#2B2210] border border-[#D97706] dark:border-[#7A5B1A] text-[#92400E] dark:text-[#F5C451] text-[11px] font-bold tracking-wider uppercase leading-none">
+        <Scale className="w-3.5 h-3.5" />
+        <span>DILEMA DEL CLUB</span>
+      </span>
+    );
+  }
+  if (category === 'sponsor') {
+    return (
+      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#DCFCE7] dark:bg-[#123022] border border-[#15803D]/40 dark:border-[#56D382]/45 text-[#15803D] dark:text-[#56D382] text-[11px] font-bold tracking-wider uppercase leading-none">
+        <Handshake className="w-3.5 h-3.5" />
+        <span>PATROCINIO</span>
+      </span>
+    );
+  }
   if (category === 'retirement_notice') {
     return (
       <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#FEF3C7] dark:bg-[#2B2210] border border-[#D97706] dark:border-[#7A5B1A] text-[#92400E] dark:text-[#F5C451] text-[11px] font-bold tracking-wider uppercase leading-none">
@@ -212,9 +267,11 @@ export const ClubMailboxModal: React.FC<ClubMailboxModalProps> = ({
   clubPlayers,
   readIds,
   busyAction,
+  dilemmasEnabled,
   onMarkRead,
   onOpenPack,
   onOpenConsumablePack,
+  onResolveDilemma,
   onClose,
 }) => {
   const messages = useMemo(
@@ -225,6 +282,14 @@ export const ClubMailboxModal: React.FC<ClubMailboxModalProps> = ({
   const [filter, setFilter] = useState<MailFilter>('all');
   const [selectedId, setSelectedId] = useState<string | null>(messages[0]?.id ?? null);
 
+  const dilemmaCount = useMemo(
+    () => messages.filter((m) => m.category === 'dilemma').length,
+    [messages]
+  );
+  const pendingDilemmaCount = useMemo(
+    () => messages.filter((m) => m.category === 'dilemma' && !m.dilemma?.resolvedOptionId).length,
+    [messages]
+  );
   const consumableCount = useMemo(
     () => messages.filter((m) => m.category === 'consumable_pack' || Boolean(m.consumablePackId)).length,
     [messages]
@@ -284,6 +349,26 @@ export const ClubMailboxModal: React.FC<ClubMailboxModalProps> = ({
   }, [activeMessage, onMarkRead, readIds]);
 
   const renderSenderAvatar = (msg: ClubMailMessage, size: number) => {
+    if (msg.category === 'dilemma') {
+      return (
+        <div
+          style={{ width: `${size}px`, height: `${size}px` }}
+          className="rounded-lg bg-[#FEF3C7] dark:bg-[#2B2210] border-2 border-[#D97706] dark:border-[#B45309] flex items-center justify-center shrink-0 text-[#92400E] dark:text-[#F5C451]"
+        >
+          <Scale className="w-5 h-5" />
+        </div>
+      );
+    }
+    if (msg.category === 'sponsor') {
+      return (
+        <div
+          style={{ width: `${size}px`, height: `${size}px` }}
+          className="rounded-lg bg-[#EEF7F0] dark:bg-[#13291E] border-2 border-[#15803D]/55 dark:border-[#56D382]/55 flex items-center justify-center shrink-0 text-[#15803D] dark:text-[#56D382]"
+        >
+          <Handshake className="w-5 h-5" />
+        </div>
+      );
+    }
     if (msg.category === 'consumable_pack' || msg.consumablePackId) {
       return (
         <div
@@ -394,10 +479,20 @@ export const ClubMailboxModal: React.FC<ClubMailboxModalProps> = ({
             {(
               [
                 ['all', `Todos (${messages.length})`],
+                ...(dilemmasEnabled || dilemmaCount > 0
+                  ? [
+                      [
+                        'dilemma',
+                        pendingDilemmaCount > 0
+                          ? `Dilemas (${pendingDilemmaCount} pend.)`
+                          : `Dilemas (${dilemmaCount})`,
+                      ],
+                    ]
+                  : []),
                 ['consumable_pack', `Consumibles (${consumableCount})`],
                 ['retirement_notice', `Retiros (${retirementCount})`],
                 ['youth_promotion', `Cantera (${youthCount})`],
-              ] as const
+              ] as [MailFilter, string][]
             ).map(([key, label]) => {
               const active = filter === key;
               return (
@@ -495,7 +590,7 @@ export const ClubMailboxModal: React.FC<ClubMailboxModalProps> = ({
                         )}
                       </div>
 
-                      {renderListCategoryPills(msg.category)}
+                      {renderListCategoryPills(msg)}
                     </div>
                   </button>
                 );
@@ -544,6 +639,97 @@ export const ClubMailboxModal: React.FC<ClubMailboxModalProps> = ({
                         </p>
                       ))}
                     </div>
+
+                    {/* Interactive Club Dilemma Decision Block ("Reigns style") */}
+                    {activeMessage.category === 'dilemma' && activeMessage.dilemma && (() => {
+                      const d = activeMessage.dilemma;
+                      const catMeta = DILEMMA_CATEGORY_META[d.category];
+                      const isResolved = Boolean(d.resolvedOptionId);
+                      const chosenOpt = isResolved
+                        ? d.options.find((o) => o.id === d.resolvedOptionId)
+                        : null;
+                      const isResolving = busyAction === 'resolve_dilemma';
+
+                      return (
+                        <div className="mt-4 space-y-3" data-testid={`dilemma-card-${d.dilemmaId}`}>
+                          {catMeta && (
+                            <div className="text-[11px] font-semibold text-[#54665D] dark:text-[#8EA89A]">
+                              Área: <strong className="text-[#14201A] dark:text-[#EDF5F0]">{catMeta.label}</strong>
+                            </div>
+                          )}
+
+                          {isResolved ? (
+                            <div className="p-3.5 rounded-lg bg-[#EEF7F0] dark:bg-[#13291E] border border-[#15803D]/40 dark:border-[#56D382]/40 space-y-1.5">
+                              <div className="flex items-center gap-1.5 text-xs font-bold text-[#15803D] dark:text-[#56D382]">
+                                <Check className="w-4 h-4 shrink-0" />
+                                <span>
+                                  Decisión tomada{chosenOpt ? `: ${chosenOpt.label}` : ''}
+                                </span>
+                              </div>
+                              {d.resolvedSummary && (
+                                <p className="text-xs text-[#14201A]/90 dark:text-[#EDF5F0]/90 leading-snug">
+                                  {d.resolvedSummary}
+                                </p>
+                              )}
+                              {d.autoResolved && (
+                                <p className="text-[11px] text-[#54665D] dark:text-[#8EA89A]">
+                                  Resuelto automáticamente al iniciarse la jornada sin respuesta.
+                                </p>
+                              )}
+                            </div>
+                          ) : (
+                            <div className="space-y-2">
+                              {d.options.map((opt) => {
+                                const cost = opt.cost ?? 0;
+                                const cannotAfford =
+                                  cost > 0 && (club.budget < 0 || club.budget < cost);
+                                const disabled =
+                                  Boolean(busyAction) || cannotAfford || !onResolveDilemma;
+
+                                return (
+                                  <button
+                                    key={opt.id}
+                                    type="button"
+                                    disabled={disabled}
+                                    onClick={() => onResolveDilemma?.(activeMessage.id, opt.id)}
+                                    data-testid={`dilemma-opt-${opt.id}`}
+                                    className={`w-full text-left p-3 rounded-lg border transition-all ${
+                                      disabled
+                                        ? 'bg-[#F7F9F6] dark:bg-[#17281F]/60 border-[#E6EBE5] dark:border-[#1F382B] opacity-60 cursor-not-allowed'
+                                        : 'bg-[#FFFFFF] dark:bg-[#14241C] border-[#CBD6CD] dark:border-[#2B4F3B] hover:border-[#15803D] dark:hover:border-[#56D382] hover:bg-[#EEF7F0] dark:hover:bg-[#183024] cursor-pointer shadow-xs'
+                                    }`}
+                                  >
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      <span className="text-xs sm:text-sm font-bold text-[#14201A] dark:text-[#EDF5F0]">
+                                        {isResolving ? 'Aplicando...' : opt.label}
+                                      </span>
+                                      {cost > 0 && (
+                                        <span
+                                          className={`font-mono text-[11px] font-bold px-2 py-0.5 rounded tabular-nums ${
+                                            cannotAfford
+                                              ? 'bg-[#FEE2E2] dark:bg-[#7F1D1D]/45 text-[#991B1B] dark:text-[#FCA5A5]'
+                                              : 'bg-[#FEF3C7] dark:bg-[#2B2210] text-[#92400E] dark:text-[#F5C451]'
+                                          }`}
+                                        >
+                                          -{formatExactMoney(cost)}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <p className="text-xs text-[#54665D] dark:text-[#8EA89A] mt-1 leading-snug">
+                                      {opt.summary}
+                                      {cannotAfford ? ' (Saldo insuficiente)' : ''}
+                                    </p>
+                                  </button>
+                                );
+                              })}
+                              <p className="text-[11px] text-[#54665D] dark:text-[#8EA89A]">
+                                Si no eliges antes del siguiente partido, se aplicará automáticamente la opción neutra.
+                              </p>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
 
                     {/* Linked Pack Attachment (Pending CTA or Claimed Summary Pill) */}
                     {activeMessage.packId && (() => {

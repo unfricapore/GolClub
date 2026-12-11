@@ -267,3 +267,43 @@ export function buildConsumablePackMail(
     body: `Hola ${club.managerName},\n\nTras el cierre de la Jornada ${matchday} (${resultLabel}${scoreNote}), el cuerpo técnico de ${club.clubName} ha preparado tu Sobre de Consumibles post-partido.\n\n${bonusFlavor}\n\nÁbrelo aquí debajo para elegir 1 de las 3 cartas disponibles y guardarla en tu Taquilla.`,
   };
 }
+
+
+/**
+ * Notification sent when a Dynamic Sponsor contract expires at the end of its duration,
+ * detailing whether the mini-mission bonus was earned and reminding the manager to sign a new brand.
+ */
+export function buildSponsorExpiredMail(
+  club: Club,
+  sponsorName: string,
+  missionDescription: string,
+  missionSuccess: boolean,
+  bonusPayout: number,
+  bonusFormatted: string,
+  round: number
+): MailDraft {
+  if (missionSuccess && bonusPayout > 0) {
+    return {
+      subject: `Contrato finalizado: ${sponsorName} (+${bonusFormatted} prima)`,
+      body: `Hola ${club.managerName},\n\nTu contrato con ${sponsorName} ha concluido al cierre de la Jornada ${round}. ¡Objetivo cumplido! (${missionDescription}).\n\nLa marca ha ingresado la prima extraordinaria de +${bonusFormatted} en la caja de ${club.clubName}. Ya tienes el espacio de patrocinio libre en Estadio para negociar una nueva marca.\n\nDirección Comercial · ${club.clubName}`,
+    };
+  }
+  return {
+    subject: `Contrato vencido: ${sponsorName} (espacio libre)`,
+    body: `Hola ${club.managerName},\n\nEl acuerdo de patrocinio con ${sponsorName} ha llegado a su fin tras la Jornada ${round}. En esta ocasión no se completó la mini-misión (${missionDescription}), por lo que no se abona prima extra.\n\nTienes un espacio de patrocinio libre en la vista Estadio para firmar un nuevo contrato antes de la próxima jornada.\n\nDirección Comercial · ${club.clubName}`,
+  };
+}
+
+/**
+ * Notice sent by the Youth Director when a new 3-prospect Youth Trial ("Pruebas del Equipo B") is ready in Club.
+ */
+export function buildYouthTrialAvailableMail(
+  club: Club,
+  youthDirectorLevel: number,
+  reasonLabel: string
+): MailDraft {
+  return {
+    subject: `Pruebas del Equipo B disponibles (${reasonLabel})`,
+    body: `Míster ${club.managerName},\n\nHemos cerrado la convocatoria de las Pruebas del Equipo B (Director de Cantera Niv. ${youthDirectorLevel}). Hay 3 promesas de 17–19 años listas para tu evaluación.\n\nAccede a la pestaña Club → Cuerpo Técnico para comparar sus informes y subir 1 gratis al primer equipo.\n\nDirector de Cantera · ${club.clubName}`,
+  };
+}

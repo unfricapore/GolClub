@@ -5,8 +5,10 @@ import {
   CONSUMABLE_DEF_MAP,
   CONSUMABLE_RARITY_META,
   getConsumableDisplayLabels,
+  getConsumableEnergyGainPct,
   getPermanentConversionTargets,
 } from '../../config/consumableBalance';
+import { ENERGY_BALANCE } from '../../config/careerBalance';
 import {
   getEligiblePlayersForConsumable,
   previewConsumableApplication,
@@ -20,6 +22,7 @@ import {
 } from '../../engine/calculations';
 import { getOvrBadgeClass, getTierFromOvr, PlayerAvatar } from '../PlayerAvatar';
 import { CountryFlag } from '../CountryFlag';
+import { EnergyBar } from '../EnergyBar';
 import { PlayerStatusBadges } from '../PlayerStatusBadges';
 import { ConsumableCard, ConsumableCardsIcon } from './ConsumableVisual';
 
@@ -79,6 +82,8 @@ export const ApplyConsumableModal: React.FC<ApplyConsumableModalProps> = ({
   const labels = getConsumableDisplayLabels(consumable);
   const rarityMeta = CONSUMABLE_RARITY_META[labels.rarity];
   const isTeamScope = def.targetScope === 'team';
+  const isEnergyConsumable =
+    consumable.category === 'energy_single' || consumable.category === 'energy_squad';
 
   const eligiblePlayers = useMemo(
     () => (isTeamScope ? [] : getEligiblePlayersForConsumable(club, clubPlayers, consumable)),
@@ -158,6 +163,47 @@ export const ApplyConsumableModal: React.FC<ApplyConsumableModalProps> = ({
     [club, clubPlayers, consumable, isTeamScope, selectedPlayer?.id, selectedTargetPosition]
   );
 
+  const energyPreview = useMemo(() => {
+    if (!isEnergyConsumable || !preview.valid) return null;
+    if (consumable.category === 'energy_single' && selectedPlayer) {
+      const gain = getConsumableEnergyGainPct(def.energyDrainMultiplier ?? 1);
+      const before = Math.round(selectedPlayer.stamina);
+      const after = Math.round(
+        Math.min(ENERGY_BALANCE.maxStamina, Math.round((selectedPlayer.stamina + gain) * 2) / 2)
+      );
+      return { before, after, label: `Energía (${selectedPlayer.name})` };
+    }
+    if (consumable.category === 'energy_squad' && clubPlayers.length > 0) {
+      const before = Math.round(
+        clubPlayers.reduce((acc, p) => acc + p.stamina, 0) / clubPlayers.length
+      );
+      const after =
+        consumable.defId === 'enesq_full_diamond'
+          ? ENERGY_BALANCE.maxStamina
+          : Math.round(
+              clubPlayers.reduce(
+                (acc, p) =>
+                  acc +
+                  Math.min(
+                    ENERGY_BALANCE.maxStamina,
+                    p.stamina + getConsumableEnergyGainPct(def.energyDrainMultiplier ?? 1)
+                  ),
+                0
+              ) / clubPlayers.length
+            );
+      return { before, after, label: 'Energía media de plantilla' };
+    }
+    return null;
+  }, [
+    clubPlayers,
+    consumable.category,
+    consumable.defId,
+    def.energyDrainMultiplier,
+    isEnergyConsumable,
+    preview.valid,
+    selectedPlayer,
+  ]);
+
   const isSubmitting = Boolean(busyAction);
 
   const handleConfirm = async () => {
@@ -236,17 +282,49 @@ export const ApplyConsumableModal: React.FC<ApplyConsumableModalProps> = ({
                   Impacto en el Equipo ({club.clubName})
                 </div>
                 {preview.valid ? (
-                  <ul className="space-y-1.5">
-                    {preview.beforeAfterLines.map((line, i) => (
-                      <li
-                        key={i}
-                        className="flex items-start gap-2 text-sm font-medium text-[var(--text-primary)]"
+                  <div className="space-y-2.5">
+                    {energyPreview && (
+                      <div
+                        data-testid="apply-consumable-energy-preview"
+                        className="p-2.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-subtle)] space-y-1.5"
                       >
-                        <ArrowRight className="w-4 h-4 text-[var(--accent-bright)] shrink-0 mt-0.5" />
-                        <span>{line}</span>
-                      </li>
-                    ))}
-                  </ul>
+                        <div className="flex items-center justify-between gap-2 text-xs font-mono font-bold tabular-nums">
+                          <span className="font-sans text-[var(--text-secondary)] font-semibold">
+                            {energyPreview.label}
+                          </span>
+                          <span className="text-[var(--accent-bright)]">
+                            {energyPreview.before}% → {energyPreview.after}%
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <EnergyBar
+                            stamina={energyPreview.before}
+                            variant="table"
+                            interactive={false}
+                            className="flex-1 w-full"
+                          />
+                          <ArrowRight className="w-3.5 h-3.5 text-[var(--accent-bright)] shrink-0" />
+                          <EnergyBar
+                            stamina={energyPreview.after}
+                            variant="table"
+                            interactive={false}
+                            className="flex-1 w-full"
+                          />
+                        </div>
+                      </div>
+                    )}
+                    <ul className="space-y-1.5">
+                      {preview.beforeAfterLines.map((line, i) => (
+                        <li
+                          key={i}
+                          className="flex items-start gap-2 text-sm font-medium text-[var(--text-primary)]"
+                        >
+                          <ArrowRight className="w-4 h-4 text-[var(--accent-bright)] shrink-0 mt-0.5" />
+                          <span>{line}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
                 ) : (
                   <div className="p-3 rounded-lg bg-[#FEF3C7] dark:bg-[#B45309]/25 border border-[#F59E0B]/60 flex items-start gap-2 text-xs sm:text-sm text-[#92400E] dark:text-[#FDE68A]">
                     <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -318,16 +396,26 @@ export const ApplyConsumableModal: React.FC<ApplyConsumableModalProps> = ({
                                 </span>
                                 <PlayerStatusBadges player={p} compact />
                               </div>
-                              <div className="text-xs font-mono text-[var(--text-secondary)] tabular-nums">
+                              <div className="mt-0.5 flex items-center gap-1.5 flex-wrap text-xs font-mono text-[var(--text-secondary)] tabular-nums">
                                 <span className="font-bold text-[var(--text-primary)]">
                                   {p.position}
                                 </span>
-                                {' · '}
-                                {Math.round(p.stamina)}% E.
-                                {health === 'injured' && ` · Lesión ${injRounds} jor.`}
-                                {health === 'knock' && ' · Tocado'}
-                                {suspRounds > 0 && ` · Sanción ${suspRounds} jor.`}
-                                {yellows > 0 && ` · ${yellows} amar.`}
+                                <span>·</span>
+                                <EnergyBar
+                                  stamina={p.stamina}
+                                  variant="table"
+                                  interactive={false}
+                                  className="w-14"
+                                />
+                                {isEnergyConsumable && (
+                                  <span className="font-semibold text-[var(--text-primary)]">
+                                    {Math.round(p.stamina)}%
+                                  </span>
+                                )}
+                                {health === 'injured' && <span>· Lesión {injRounds} jor.</span>}
+                                {health === 'knock' && <span>· Tocado</span>}
+                                {suspRounds > 0 && <span>· Sanción {suspRounds} jor.</span>}
+                                {yellows > 0 && <span>· {yellows} amar.</span>}
                               </div>
                             </div>
                           </div>
@@ -392,16 +480,48 @@ export const ApplyConsumableModal: React.FC<ApplyConsumableModalProps> = ({
                         Vista previa · Antes → Después
                       </div>
                       {preview.valid ? (
-                        <ul className="space-y-1">
-                          {preview.beforeAfterLines.map((line, idx) => (
-                            <li
-                              key={idx}
-                              className="text-xs sm:text-sm font-mono font-semibold text-[var(--text-primary)]"
+                        <div className="space-y-2">
+                          {energyPreview && (
+                            <div
+                              data-testid="apply-consumable-energy-preview"
+                              className="p-2.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-subtle)] space-y-1.5"
                             >
-                              {line}
-                            </li>
-                          ))}
-                        </ul>
+                              <div className="flex items-center justify-between gap-2 text-xs font-mono font-bold tabular-nums">
+                                <span className="font-sans text-[var(--text-secondary)] font-semibold">
+                                  Energía
+                                </span>
+                                <span className="text-[var(--accent-bright)]">
+                                  {energyPreview.before}% → {energyPreview.after}%
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <EnergyBar
+                                  stamina={energyPreview.before}
+                                  variant="table"
+                                  interactive={false}
+                                  className="flex-1 w-full"
+                                />
+                                <ArrowRight className="w-3.5 h-3.5 text-[var(--accent-bright)] shrink-0" />
+                                <EnergyBar
+                                  stamina={energyPreview.after}
+                                  variant="table"
+                                  interactive={false}
+                                  className="flex-1 w-full"
+                                />
+                              </div>
+                            </div>
+                          )}
+                          <ul className="space-y-1">
+                            {preview.beforeAfterLines.map((line, idx) => (
+                              <li
+                                key={idx}
+                                className="text-xs sm:text-sm font-mono font-semibold text-[var(--text-primary)]"
+                              >
+                                {line}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
                       ) : (
                         <div className="flex items-start gap-2 text-xs text-[#92400E] dark:text-[#FDE68A]">
                           <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
