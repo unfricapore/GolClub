@@ -2508,6 +2508,7 @@ export function migrateLeagueState(league: LeagueState): LeagueState {
     Number.isFinite(league.stateVersion) &&
     league.stateVersion >= 1;
   const hasGameMode = league.gameMode === 'classic' || league.gameMode === 'arcade';
+  const hasMatchVisualMode = league.matchVisualMode === '2d' || league.matchVisualMode === '25d';
   const hasReadyIds = Array.isArray(league.arcadeReadyClubIds);
 
   // Migrate legacy ISO calendar-date minigameScores (YYYY-MM-DD) to round-based keys ("T{season}-J{round}")
@@ -2568,6 +2569,7 @@ export function migrateLeagueState(league: LeagueState): LeagueState {
     hasEconomyFlags &&
     hasStateVersion &&
     hasGameMode &&
+    hasMatchVisualMode &&
     hasReadyIds
   ) {
     return league;
@@ -2576,6 +2578,7 @@ export function migrateLeagueState(league: LeagueState): LeagueState {
   return {
     ...league,
     gameMode: league.gameMode === 'arcade' ? 'arcade' : 'classic',
+    matchVisualMode: league.matchVisualMode === '25d' ? '25d' : '2d',
     arcadeReadyClubIds: hasReadyIds ? league.arcadeReadyClubIds : [],
     initialBudget: hasInitialBudget ? league.initialBudget : DEFAULT_INITIAL_BUDGET,
     franchisePlayerEnabled: hasFranchiseFlag ? league.franchisePlayerEnabled : false,

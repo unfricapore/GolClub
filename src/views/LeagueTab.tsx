@@ -23,6 +23,10 @@ import {
   sortStandings,
 } from '../engine/calculations';
 import type { ClassicRoundWindowInfo } from '../engine/leagueActions';
+import {
+  getMatchDurationMinutesLabel,
+  getMatchVisualMode,
+} from '../engine/matchSimulator';
 import { ClubCrest } from '../components/ClubCrest';
 import { CountryFlag } from '../components/CountryFlag';
 import { CustomSelect } from '../components/CustomSelect';
@@ -191,8 +195,8 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
             <p className="text-xs sm:text-sm text-[var(--text-secondary)] mt-0.5">
               Temporada {league.currentSeason} · Jornada {league.currentRound || 0}/{league.totalRounds || 0} ·{' '}
               {isArcade
-                ? 'Modo Arcade (Ready-Check · 1 min)'
-                : `${league.matchesPerDay} partido(s)/día (${league.matchHours?.join(' y ') || '20:00'})`}
+                ? `Modo Arcade (Ready-Check · ${getMatchDurationMinutesLabel(league)} · ${getMatchVisualMode(league) === '25d' ? '2.5D' : '2D'})`
+                : `${league.matchesPerDay} partido(s)/día (${league.matchHours?.join(' y ') || '20:00'}) · ${getMatchVisualMode(league) === '25d' ? '2.5D' : '2D'}`}
             </p>
           </div>
           <div className="flex items-center gap-2 text-xs font-mono bg-[var(--bg-elevated)] border border-[var(--border-inner)] rounded-lg px-3 py-1.5 text-[var(--text-secondary)] shrink-0">

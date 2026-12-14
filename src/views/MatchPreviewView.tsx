@@ -49,6 +49,7 @@ interface MatchPreviewViewProps {
   isDemo: boolean;
   isAdmin: boolean;
   isArcade?: boolean;
+  matchDurationLabel?: string;
   isFeaturedMatch?: boolean;
   clubStaffEnabled?: boolean;
   arcadeReady?: ArcadeReadyControlProps;
@@ -87,6 +88,7 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
   isDemo,
   isAdmin,
   isArcade = false,
+  matchDurationLabel = '2 min',
   isFeaturedMatch = false,
   clubStaffEnabled = false,
   arcadeReady,
@@ -411,7 +413,7 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
                         <Shield className="w-4 h-4 text-[#86EFAC] shrink-0" />
                         <span>
                           {isArcade ? (
-                            <>Previa Oficial · Jornada {match.round} · Modo Arcade (1 min · eventos clave)</>
+                            <>Previa Oficial · Jornada {match.round} · Modo Arcade ({matchDurationLabel})</>
                           ) : (
                             <>
                               Previa Oficial · Jornada {match.round} · 6 min reales ·{' '}

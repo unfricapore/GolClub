@@ -27,6 +27,7 @@ import {
   sortStandings,
 } from '../engine/calculations';
 import type { ClassicRoundWindowInfo } from '../engine/leagueActions';
+import { getMatchDurationMinutesLabel } from '../engine/matchSimulator';
 import { isFeedEventSpoiler } from '../utils/spoilerShield';
 import { ClubCrest } from '../components/ClubCrest';
 import { MATCH_PERFORMANCE_THRESHOLDS } from '../config/careerBalance';
@@ -338,7 +339,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                       ) : nextMatch.status === 'live' ? (
                         <>
                           <span className="w-2 h-2 rounded-full bg-[#16A34A] dark:bg-[#56D382] animate-pulse" />
-                          {isArcade ? 'En juego · 1 min' : 'EN DIRECTO'}
+                          {isArcade ? `En juego · ${getMatchDurationMinutesLabel(league)}` : 'EN DIRECTO'}
                         </>
                       ) : nextMatch.status === 'finished' ? (
                         'Finalizado'
@@ -380,7 +381,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                 <div className="text-center px-1 sm:px-2 shrink-0">
                   <div className="font-display text-xl sm:text-3xl font-bold text-[var(--text-primary)]">VS</div>
                   <div className="text-[10px] sm:text-[11px] font-mono text-[var(--text-muted)] whitespace-nowrap">
-                    {isArcade ? '1 min · Arcade' : '6 min reales'}
+                    {isArcade ? `${getMatchDurationMinutesLabel(league)} · Arcade` : '6 min reales'}
                   </div>
                 </div>
 
@@ -542,8 +543,8 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                       ? isAdmin
                         ? `¡Todos los mánagers confirmaron el cierre! Pulsa Cerrar Temporada ${league.currentSeason} para repartir premios y abrir pretemporada.`
                         : `¡Todos listos! Esperando a que el administrador cierre la Temporada ${league.currentSeason}.`
-                      : `Última jornada en juego (1 min). Cuando todos confirmen, el administrador cerrará la Temporada ${league.currentSeason}.`
-                    : `Jornada ${league.currentRound} en juego (1 min). Cuando todos confirmen, se liquidarán puntos, economía y cambios de stats.`
+                      : `Última jornada en juego (${getMatchDurationMinutesLabel(league)}). Cuando todos confirmen, el administrador cerrará la Temporada ${league.currentSeason}.`
+                    : `Jornada ${league.currentRound} en juego (${getMatchDurationMinutesLabel(league)}). Cuando todos confirmen, se liquidarán puntos, economía y cambios de stats.`
                   : arcadeReady?.phase === 'prep'
                     ? `Prepara tu alineación y tus pujas. Cuando los ${arcadeTotalRequired} mánagers marquen Listo, rotará el mercado y empezará la Jornada ${league.currentRound}.`
                     : 'Inicia la temporada desde el panel de Liga para activar el Ready-Check entre amigos.'}

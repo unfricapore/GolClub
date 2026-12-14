@@ -27,6 +27,7 @@ import type {
   LeagueGameMode,
   LeagueState,
   MatchRecord,
+  MatchVisualMode,
   Mentality,
   MinigameType,
   PackRewardItem,
@@ -83,6 +84,7 @@ import {
   setLeagueEconomyModules,
   setLeagueFranchisePlayerEnabled,
   setLeagueGameMode,
+  setLeagueMatchVisualMode,
   signClubSponsor,
   signDynamicSponsor,
   signPrivateScoutPlayer,
@@ -122,6 +124,10 @@ import { LeagueTab } from './views/LeagueTab';
 import { StadiumTab } from './views/StadiumTab';
 import { ClubTab } from './views/ClubTab';
 import { SquadTab } from './views/SquadTab';
+import {
+  getMatchDurationMinutesLabel,
+  getMatchVisualMode,
+} from './engine/matchSimulator';
 import { TrainingTab } from './views/TrainingTab';
 import { MarketTab } from './views/MarketTab';
 import { LeagueModal, type LeagueModalMode } from './views/LeagueModal';
@@ -718,6 +724,7 @@ export default function App() {
   const handleCreateLeague = async (params: {
     leagueName: string;
     gameMode: LeagueGameMode;
+    matchVisualMode: MatchVisualMode;
     maxTeams: number;
     matchesPerDay: 1 | 2;
     matchHours: string[];
@@ -1756,7 +1763,7 @@ export default function App() {
       sfx.whistle();
       showToast(
         'info',
-        `¡Todos listos! Mercado rotado y Jornada ${cur.round} en juego (1 min · Modo Arcade).`
+        `¡Todos listos! Mercado rotado y Jornada ${cur.round} en juego (${getMatchDurationMinutesLabel(activeLeague)} · Modo Arcade).`
       );
     } else if (prev.phase === 'live' && (cur.phase === 'prep' || cur.round > prev.round || activeLeague.status === 'offseason')) {
       sfx.score();
@@ -1880,6 +1887,18 @@ export default function App() {
     [mutateActiveLeague]
   );
 
+  const handleChangeMatchVisualMode = useCallback(
+    (visualMode: MatchVisualMode) => {
+      void mutateActiveLeague((lg) => setLeagueMatchVisualMode(lg, visualMode), {
+        conflictMode: 'strict_conflict',
+        requireAdmin: true,
+        actionKey: 'change_match_visual_mode',
+        actionName: 'change_match_visual_mode',
+      });
+    },
+    [mutateActiveLeague]
+  );
+
   const handleInspectClub = useCallback(
     (clubId: string) => {
       if (!clubId) return;
@@ -1925,7 +1944,7 @@ export default function App() {
 
   const countdownLabel = useMemo(() => {
     if (isArcade) {
-      if (arcadePhase === 'live') return 'En juego · 1 min';
+      if (arcadePhase === 'live') return `En juego · ${getMatchDurationMinutesLabel(activeLeague)}`;
       if (arcadePhase === 'prep') {
         return `Ready-Check · ${arcadeReadyClubIds.length}/${arcadeRequiredClubs.length}`;
       }
@@ -1951,12 +1970,42 @@ export default function App() {
     arcadePhase,
     arcadeReadyClubIds.length,
     arcadeRequiredClubs.length,
+    activeLeague,
     classicWindow,
     isArcade,
     nextMatchForBar,
     nowMs,
     user?.isDemo,
   ]);
+
+  const homeClubForModal = useMemo(
+    () =>
+      activeLeague && activeMatchObj
+        ? activeLeague.clubs.find((c) => c.id === activeMatchObj.homeClubId)
+        : undefined,
+    [activeLeague, activeMatchObj]
+  );
+  const awayClubForModal = useMemo(
+    () =>
+      activeLeague && activeMatchObj
+        ? activeLeague.clubs.find((c) => c.id === activeMatchObj.awayClubId)
+        : undefined,
+    [activeLeague, activeMatchObj]
+  );
+  const homePlayersForModal = useMemo(
+    () =>
+      activeLeague && homeClubForModal
+        ? activeLeague.players.filter((p) => p.ownerClubId === homeClubForModal.id)
+        : [],
+    [activeLeague, homeClubForModal]
+  );
+  const awayPlayersForModal = useMemo(
+    () =>
+      activeLeague && awayClubForModal
+        ? activeLeague.players.filter((p) => p.ownerClubId === awayClubForModal.id)
+        : [],
+    [activeLeague, awayClubForModal]
+  );
 
   // Loading state while auth initializes
   if (!authReady && !user) {
@@ -2112,13 +2161,6 @@ export default function App() {
             s.clubId === myClub.id && s.date === activeTrainingRoundKey && s.type === activeMinigame
         )
       : undefined;
-
-  const homeClubForModal = activeMatchObj
-    ? activeLeague.clubs.find((c) => c.id === activeMatchObj.homeClubId)
-    : undefined;
-  const awayClubForModal = activeMatchObj
-    ? activeLeague.clubs.find((c) => c.id === activeMatchObj.awayClubId)
-    : undefined;
 
   return (
     <div className="relative min-h-[100dvh] bg-[var(--bg-app)] text-[var(--text-primary)] flex flex-col pb-[calc(4.5rem+env(safe-area-inset-bottom))] md:pb-0 overflow-x-hidden transition-colors duration-200">
@@ -2359,7 +2401,7 @@ export default function App() {
                   </span>
                   <span className="text-[11px] sm:text-xs text-[var(--text-secondary)]">
                     {arcadePhase === 'prep'
-                      ? 'Listos para rotar mercado e iniciar partido (1 min):'
+                      ? `Listos para rotar mercado e iniciar partido (${getMatchDurationMinutesLabel(activeLeague)}):`
                       : allReadyForSeasonClose
                         ? isLeagueAdmin
                           ? `¡Todos listos! Cierra la Temporada ${activeLeague.currentSeason} para repartir premios:`
@@ -2791,6 +2833,7 @@ export default function App() {
           }}
           onCreateLeague={(params) => void handleCreateLeague(params)}
           onChangeGameMode={handleChangeGameMode}
+          onChangeMatchVisualMode={handleChangeMatchVisualMode}
           onChangeFranchisePlayerEnabled={handleChangeFranchisePlayerEnabled}
           onChangeEconomyModules={handleChangeEconomyModules}
           onJoinByCode={handleJoinByCode}
@@ -2878,8 +2921,8 @@ export default function App() {
           mode={activeMatchModal.mode}
           homeClub={homeClubForModal}
           awayClub={awayClubForModal}
-          homePlayers={activeLeague.players.filter((p) => p.ownerClubId === homeClubForModal.id)}
-          awayPlayers={activeLeague.players.filter((p) => p.ownerClubId === awayClubForModal.id)}
+          homePlayers={homePlayersForModal}
+          awayPlayers={awayPlayersForModal}
           homeRank={standings.findIndex((c) => c.id === homeClubForModal.id) + 1}
           awayRank={standings.findIndex((c) => c.id === awayClubForModal.id) + 1}
           currentRound={activeLeague.currentRound}
@@ -2887,6 +2930,7 @@ export default function App() {
           isDemo={user.isDemo}
           isAdmin={isLeagueAdmin}
           isArcade={isArcade}
+          matchVisualMode={getMatchVisualMode(activeLeague)}
           isFeaturedMatch={Boolean(
             activeLeague.extraRevenueEnabled && activeLeague.featuredMatchId === activeMatchObj.id
           )}

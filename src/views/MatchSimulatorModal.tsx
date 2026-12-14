@@ -1,19 +1,34 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FastForward, Radio, RotateCcw, Tv, Volume2, VolumeX, X } from 'lucide-react';
-import type { Club, MatchEvent, MatchRecord, Player } from '../types/game';
+import type { Club, MatchEvent, MatchRecord, MatchVisualMode, Player } from '../types/game';
 import {
-  ARCADE_MATCH_DURATION_MS,
   buildReplayTimelineForMatch,
   computePartialMatchStats,
+  getMatchDurationMinutesLabel,
+  getMatchDurationSec,
   getSynchronizedMatchMinute,
-  REAL_MATCH_DURATION_MS,
   TOTAL_MATCH_MINUTES,
 } from '../engine/matchSimulator';
 import { getTrustedNow } from '../utils/trustedClock';
+import {
+  buildEnrichedVisualTimeline,
+  type VisualMatchEvent,
+} from '../engine/matchVisualTimeline';
+import {
+  classifyVisualEvent,
+  getVisualEventId,
+} from '../engine/matchPlayDirector';
+import { resolveMatchKitPalette } from '../utils/matchSpritePalette';
+import {
+  playMatchSfx,
+  stopMatchAudio,
+  warmupMatchAudio,
+} from '../utils/matchAudio';
 import { ClubCrest } from '../components/ClubCrest';
 import { CountryFlag } from '../components/CountryFlag';
 import { getTierFromOvr, PlayerAvatar } from '../components/PlayerAvatar';
-import { isAudioMuted, setAudioMuted, sfx } from '../components/AudioFx';
+import { isAudioMuted, setAudioMuted } from '../components/AudioFx';
+import { MatchPitchCanvas2D } from '../components/MatchPitchCanvas2D';
 import { MatchPitchCanvas, type PitchSlotVisual } from './MatchPitchCanvas';
 import { MatchPreviewView, type ArcadeReadyControlProps } from './MatchPreviewView';
 import { MatchSummaryView } from './MatchSummaryView';
@@ -32,6 +47,7 @@ interface MatchSimulatorModalProps {
   isDemo: boolean;
   isAdmin: boolean;
   isArcade?: boolean;
+  matchVisualMode?: MatchVisualMode;
   isFeaturedMatch?: boolean;
   clubStaffEnabled?: boolean;
   extraRevenueEnabled?: boolean;
@@ -49,12 +65,14 @@ type VisualPause =
   | { type: 'goal'; event: MatchEvent }
   | { type: 'halftime'; homeScore: number; awayScore: number };
 
-const GOAL_PAUSE_MS = 5000;
-const HALFTIME_PAUSE_MS = 4500;
-const ARCADE_GOAL_PAUSE_MS = 2200;
-const ARCADE_HALFTIME_PAUSE_MS = 1800;
+const GOAL_PAUSE_MS = 4500;
+const HALFTIME_PAUSE_MS = 4000;
+const ARCADE_25D_GOAL_PAUSE_MS = 2000;
+const ARCADE_25D_HALFTIME_PAUSE_MS = 1800;
+const ARCADE_2D_GOAL_PAUSE_MS = 1600;
+const ARCADE_2D_HALFTIME_PAUSE_MS = 1500;
 
-function isFeedEvent(ev: MatchEvent): boolean {
+function isFeedEvent(ev: VisualMatchEvent): boolean {
   return (
     ev.kind === 'kickoff' ||
     ev.kind === 'goal' ||
@@ -66,12 +84,32 @@ function isFeedEvent(ev: MatchEvent): boolean {
     ev.kind === 'substitution' ||
     ev.kind === 'shot_saved' ||
     ev.kind === 'halftime' ||
-    ev.kind === 'fulltime'
+    ev.kind === 'fulltime' ||
+    ev.visualKind === 'chance_saved' ||
+    ev.visualKind === 'woodwork' ||
+    ev.visualKind === 'chance_missed' ||
+    ev.visualKind === 'corner' ||
+    ev.visualKind === 'free_kick'
   );
 }
 
-function getEventBadge(kind: MatchEvent['kind']): { icon: string; accent: string; label: string } {
-  switch (kind) {
+function getEventBadge(ev: VisualMatchEvent): { icon: string; accent: string; label: string } {
+  if (ev.visualKind === 'woodwork') {
+    return { icon: '🥅', accent: 'text-[#FDBA74] bg-[#EA580C]/20 border-[#FB923C]/45', label: '¡AL PALO!' };
+  }
+  if (ev.visualKind === 'chance_saved') {
+    return { icon: '🧤', accent: 'text-[#7DD3FC] bg-[#0284C7]/20 border-[#38BDF8]/45', label: 'PARADÓN' };
+  }
+  if (ev.visualKind === 'chance_missed') {
+    return { icon: '⚡', accent: 'text-[#CBD5E1] bg-[#334155]/35 border-[#94A3B8]/40', label: 'OCASIÓN' };
+  }
+  if (ev.visualKind === 'corner') {
+    return { icon: '🚩', accent: 'text-[#5EEAD4] bg-[#0F766E]/25 border-[#2DD4BF]/40', label: 'CÓRNER' };
+  }
+  if (ev.visualKind === 'free_kick') {
+    return { icon: '🎯', accent: 'text-[#FDE047] bg-[#CA8A04]/20 border-[#EAB308]/40', label: 'FALTA' };
+  }
+  switch (ev.kind) {
     case 'goal':
       return { icon: '⚽', accent: 'text-[#FDE047] bg-[#FDE047]/15 border-[#FDE047]/40', label: 'GOL' };
     case 'penalty_goal':
@@ -111,6 +149,7 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
   isDemo,
   isAdmin,
   isArcade = false,
+  matchVisualMode = '2d',
   isFeaturedMatch = false,
   clubStaffEnabled = false,
   extraRevenueEnabled = false,
@@ -124,39 +163,116 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
   onClose,
 }) => {
   const isReplay = mode === 'replay';
-  const matchDurationMs = isArcade ? ARCADE_MATCH_DURATION_MS : REAL_MATCH_DURATION_MS;
-  const goalPauseMs = isArcade ? ARCADE_GOAL_PAUSE_MS : GOAL_PAUSE_MS;
-  const halftimePauseMs = isArcade ? ARCADE_HALFTIME_PAUSE_MS : HALFTIME_PAUSE_MS;
+  const visualMode: MatchVisualMode = matchVisualMode === '25d' ? '25d' : '2d';
+  const is2D = visualMode === '2d';
+  const durationConfig = { gameMode: isArcade ? ('arcade' as const) : ('classic' as const), matchVisualMode: visualMode };
+  const matchDurationSec = getMatchDurationSec(durationConfig);
+  const matchDurationMs = matchDurationSec * 1000;
+  const matchDurationLabel = getMatchDurationMinutesLabel(durationConfig);
+  const goalPauseMs = isArcade
+    ? is2D
+      ? ARCADE_2D_GOAL_PAUSE_MS
+      : ARCADE_25D_GOAL_PAUSE_MS
+    : GOAL_PAUSE_MS;
+  const halftimePauseMs = isArcade
+    ? is2D
+      ? ARCADE_2D_HALFTIME_PAUSE_MS
+      : ARCADE_25D_HALFTIME_PAUSE_MS
+    : HALFTIME_PAUSE_MS;
 
-  const activeTimeline = useMemo(
+  const baseTimeline = useMemo(
     () => (isReplay ? buildReplayTimelineForMatch(match, homeClub, awayClub) : match.timeline),
     [awayClub, homeClub, isReplay, match]
   );
 
-  const initialMinute = isReplay
-    ? 0
-    : match.status === 'finished'
-      ? TOTAL_MATCH_MINUTES
-      : match.status === 'live'
-        ? getSynchronizedMatchMinute(match.scheduledAt, getTrustedNow(), 1, matchDurationMs)
-        : 0;
+  // 2.5D enriches on the fly with 5..9 suspense chances; 2D keeps the pure official match acta
+  const activeTimeline: VisualMatchEvent[] = useMemo(
+    () =>
+      is2D
+        ? baseTimeline.map((e) => ({ ...e }))
+        : buildEnrichedVisualTimeline(
+            match,
+            baseTimeline,
+            homeClub,
+            awayClub,
+            homePlayers,
+            awayPlayers
+          ),
+    [awayClub, awayPlayers, baseTimeline, homeClub, homePlayers, is2D, match]
+  );
 
-  const [currentMinute, setCurrentMinute] = useState<number>(initialMinute);
+  const kitPalette = useMemo(
+    () => resolveMatchKitPalette(homeClub, awayClub),
+    [awayClub, homeClub]
+  );
+
+  const computeInitialSec = (): number => {
+    if (isReplay) return 0;
+    if (match.status === 'finished') return matchDurationSec;
+    if (match.status === 'live') {
+      return Math.max(0, Math.min(matchDurationSec, (getTrustedNow() - match.scheduledAt) / 1000));
+    }
+    return 0;
+  };
+
+  const computeInitialMinute = (): number => {
+    if (isReplay) return 0;
+    if (match.status === 'finished') return TOTAL_MATCH_MINUTES;
+    if (match.status === 'live') {
+      return getSynchronizedMatchMinute(match.scheduledAt, getTrustedNow(), 1, matchDurationMs);
+    }
+    return 0;
+  };
+
+  const [sessionSeq, setSessionSeq] = useState(0);
+  const [initialMatchSec, setInitialMatchSec] = useState<number>(computeInitialSec);
+  const [targetMatchSec, setTargetMatchSec] = useState<number>(computeInitialSec);
+  const [currentMinute, setCurrentMinute] = useState<number>(computeInitialMinute);
+  const [revealedEventIds, setRevealedEventIds] = useState<Set<string>>(() => {
+    const initSec = computeInitialSec();
+    const set = new Set<string>();
+    for (let i = 0; i < activeTimeline.length; i++) {
+      const ev = activeTimeline[i];
+      const evSec = (ev.minute / TOTAL_MATCH_MINUTES) * matchDurationSec;
+      if (initSec > 1.5 ? evSec <= initSec : ev.kind === 'kickoff' && ev.minute <= 1) {
+        set.add(getVisualEventId(ev, i));
+      }
+    }
+    return set;
+  });
   const [visualPause, setVisualPause] = useState<VisualPause | null>(null);
+  const [postOverlayKickoff, setPostOverlayKickoff] = useState<{
+    seq: number;
+    team: 'home' | 'away';
+  } | null>(null);
   const [muted, setMuted] = useState(isAudioMuted());
   const [settledClicked, setSettledClicked] = useState(isReplay || match.status === 'finished');
   const [skippedToEnd, setSkippedToEnd] = useState(!isReplay && match.status === 'finished');
+  const [fulltimeReached, setFulltimeReached] = useState(
+    () => !isReplay && (match.status === 'finished' || computeInitialSec() >= matchDurationSec)
+  );
 
-  // Refs for pause accounting & deduplicating dramatic overlays
+  // Refs for pause accounting & clock holding (never re-trigger simulation restarts!)
   const replayStartedAtRef = useRef<number>(Date.now());
   const pausedOffsetMsRef = useRef(0);
   const pauseStartedAtRef = useRef<number | null>(null);
+  const holdStartedAtRef = useRef<number | null>(null);
+  const holdMatchClockRef = useRef(false);
   const pauseTimeoutRef = useRef<number | null>(null);
-  const celebratedKeysRef = useRef<Set<string>>(new Set());
-  const lastSoundMinuteRef = useRef(-1);
   const feedScrollRef = useRef<HTMLDivElement | null>(null);
   const prevMatchStatusRef = useRef(match.status);
   const markedSeenRef = useRef<string | null>(null);
+  const triggered2DKeysRef = useRef<Set<string>>(new Set());
+  const visualPauseRef = useRef(visualPause);
+  visualPauseRef.current = visualPause;
+
+  // Preload hybrid match SFX on mount & stop cleanly on unmount
+  useEffect(() => {
+    warmupMatchAudio();
+    return () => {
+      stopMatchAudio();
+    };
+  }, []);
 
   // Lock background body scroll while Match Center modal is mounted (compensating scrollbar width)
   useEffect(() => {
@@ -173,70 +289,122 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
     };
   }, []);
 
-  // Mark already-past events as celebrated if opening an already-running match mid-game
+  // Reset session cleanly ONLY when opening a different match or toggling replay mode
   useEffect(() => {
-    const initialSet = new Set<string>();
     markedSeenRef.current = null;
+    pausedOffsetMsRef.current = 0;
+    pauseStartedAtRef.current = null;
+    holdStartedAtRef.current = null;
+    holdMatchClockRef.current = false;
+    setVisualPause(null);
+    setPostOverlayKickoff(null);
+
     if (isReplay) {
       replayStartedAtRef.current = Date.now();
+      triggered2DKeysRef.current = new Set();
+      setInitialMatchSec(0);
+      setTargetMatchSec(0);
       setCurrentMinute(0);
       setSkippedToEnd(false);
+      setFulltimeReached(false);
       setSettledClicked(true);
+      const initSet = new Set<string>();
+      activeTimeline.forEach((ev, i) => {
+        if (ev.kind === 'kickoff' && ev.minute <= 1) initSet.add(getVisualEventId(ev, i));
+      });
+      setRevealedEventIds(initSet);
     } else if (match.status === 'live') {
+      const initSec = Math.max(
+        0,
+        Math.min(matchDurationSec, (getTrustedNow() - match.scheduledAt) / 1000)
+      );
       const mNow = getSynchronizedMatchMinute(
         match.scheduledAt,
         getTrustedNow(),
         1,
         matchDurationMs
       );
-      for (const ev of activeTimeline) {
-        if (ev.minute < mNow) {
-          initialSet.add(`${ev.minute}_${ev.kind}`);
+      const initSet = new Set<string>();
+      const past2D = new Set<string>();
+      activeTimeline.forEach((ev, i) => {
+        const id = getVisualEventId(ev, i);
+        const evSec = (ev.minute / TOTAL_MATCH_MINUTES) * matchDurationSec;
+        if (initSec > 1.5 ? evSec <= initSec : ev.kind === 'kickoff' && ev.minute <= 1) {
+          initSet.add(id);
         }
-      }
+        if (ev.minute < mNow) {
+          past2D.add(id);
+        }
+      });
+      triggered2DKeysRef.current = past2D;
+      setInitialMatchSec(initSec);
+      setTargetMatchSec(initSec);
       setCurrentMinute(mNow);
+      setRevealedEventIds(initSet);
       setSkippedToEnd(false);
+      setFulltimeReached(initSec >= matchDurationSec);
       setSettledClicked(false);
     } else if (match.status === 'finished') {
+      triggered2DKeysRef.current = new Set();
+      setInitialMatchSec(matchDurationSec);
+      setTargetMatchSec(matchDurationSec);
       setCurrentMinute(TOTAL_MATCH_MINUTES);
       setSkippedToEnd(true);
+      setFulltimeReached(true);
       setSettledClicked(true);
     } else {
+      triggered2DKeysRef.current = new Set();
+      setInitialMatchSec(0);
+      setTargetMatchSec(0);
       setCurrentMinute(0);
       setSkippedToEnd(false);
+      setFulltimeReached(false);
       setSettledClicked(false);
     }
-    celebratedKeysRef.current = initialSet;
-    pausedOffsetMsRef.current = 0;
-    pauseStartedAtRef.current = null;
-    setVisualPause(null);
+
     return () => {
       if (pauseTimeoutRef.current !== null) {
         window.clearTimeout(pauseTimeoutRef.current);
         pauseTimeoutRef.current = null;
       }
     };
-  }, [isReplay, match.id, matchDurationMs]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isArcade, isReplay, match.id, matchDurationMs, visualMode]);
 
   // Smooth transition when Previa -> Live occurs inside the same open modal
   useEffect(() => {
     if (isReplay) return;
     if (prevMatchStatusRef.current === 'scheduled' && match.status === 'live') {
-      celebratedKeysRef.current = new Set();
       pausedOffsetMsRef.current = 0;
       pauseStartedAtRef.current = null;
+      holdStartedAtRef.current = null;
+      holdMatchClockRef.current = false;
+      triggered2DKeysRef.current = new Set();
       setVisualPause(null);
+      setPostOverlayKickoff(null);
       setSkippedToEnd(false);
+      setFulltimeReached(false);
+      setInitialMatchSec(0);
+      setTargetMatchSec(0);
       setCurrentMinute(0);
-      sfx.whistle();
+      const initSet = new Set<string>();
+      activeTimeline.forEach((ev, i) => {
+        if (ev.kind === 'kickoff' && ev.minute <= 1) initSet.add(getVisualEventId(ev, i));
+      });
+      setRevealedEventIds(initSet);
+      setSessionSeq((s) => s + 1);
+      if (is2D) {
+        playMatchSfx('whistle-start');
+      }
     }
     if (match.status === 'finished') {
       setSettledClicked(true);
       setCurrentMinute(TOTAL_MATCH_MINUTES);
       setSkippedToEnd(true);
+      setFulltimeReached(true);
     }
     prevMatchStatusRef.current = match.status;
-  }, [isReplay, match.status]);
+  }, [activeTimeline, is2D, isReplay, match.status]);
 
   const playerLookup = useMemo(() => {
     const map = new Map<string, Player>();
@@ -246,12 +414,12 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
   }, [awayPlayers, homePlayers]);
 
   const viewPhase: 'preview' | 'live' | 'summary' = isReplay
-    ? match.forfeit || skippedToEnd || (currentMinute >= TOTAL_MATCH_MINUTES && !visualPause)
+    ? match.forfeit || skippedToEnd || (fulltimeReached && !visualPause)
       ? 'summary'
       : 'live'
     : match.status === 'scheduled'
       ? 'preview'
-      : match.forfeit || match.status === 'finished' || skippedToEnd || (currentMinute >= TOTAL_MATCH_MINUTES && !visualPause)
+      : match.forfeit || match.status === 'finished' || skippedToEnd || (fulltimeReached && !visualPause)
         ? 'summary'
         : 'live';
 
@@ -263,110 +431,247 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
     }
   }, [match.id, onMatchSeen, viewPhase]);
 
-  // Fixed real-time sync tick with dramatic pause support for Goals (~5s) and Halftime (~4.5s)
-  const visualPauseRef = useRef(visualPause);
-  visualPauseRef.current = visualPause;
-  const currentMinRef = useRef(currentMinute);
-  currentMinRef.current = currentMinute;
-
+  // Lightweight broadcast clock driver
+  // - In 2.5D mode: `MatchPitchCanvas` `simRef` owns all 60 FPS physics, event reveals & overlays.
+  // - In 2D mode: classic clock drives official acta events, Goal/Halftime overlays & SFX directly.
   useEffect(() => {
     if (viewPhase !== 'live') return;
 
     const timer = window.setInterval(() => {
-      if (visualPauseRef.current !== null) return;
+      if (visualPauseRef.current !== null || holdMatchClockRef.current) return;
 
       const startRefMs = isReplay ? replayStartedAtRef.current : match.scheduledAt;
       const clockNow = isReplay ? Date.now() : getTrustedNow();
       const effectiveNow = clockNow - pausedOffsetMsRef.current;
-      const targetMinute = getSynchronizedMatchMinute(
+      const elapsedSec = Math.max(
+        0,
+        Math.min(matchDurationSec, (effectiveNow - startRefMs) / 1000)
+      );
+      const nextMinute = getSynchronizedMatchMinute(
         startRefMs,
         effectiveNow,
         1,
         matchDurationMs
       );
-      const cur = currentMinRef.current;
-      if (targetMinute <= cur) return;
 
-      // Scan ahead up to targetMinute for any uncelebrated Goal or Halftime
-      const nextDramatic = activeTimeline.find((ev) => {
-        if (ev.minute < cur || ev.minute > targetMinute) return false;
-        const key = `${ev.minute}_${ev.kind}`;
-        if (celebratedKeysRef.current.has(key)) return false;
-        return ev.kind === 'goal' || ev.kind === 'penalty_goal' || ev.kind === 'halftime';
-      });
+      setTargetMatchSec(elapsedSec);
+      setCurrentMinute((prev) => (nextMinute > prev ? nextMinute : prev));
 
-      if (nextDramatic) {
-        const key = `${nextDramatic.minute}_${nextDramatic.kind}`;
-        celebratedKeysRef.current.add(key);
-        setCurrentMinute(nextDramatic.minute);
-        pauseStartedAtRef.current = isReplay ? Date.now() : getTrustedNow();
+      if (is2D) {
+        for (let i = 0; i < activeTimeline.length; i++) {
+          const ev = activeTimeline[i];
+          if (ev.minute > nextMinute) break;
+          const id = getVisualEventId(ev, i);
+          if (triggered2DKeysRef.current.has(id)) continue;
+          triggered2DKeysRef.current.add(id);
 
-        if (nextDramatic.kind === 'halftime') {
-          sfx.whistle();
-          setVisualPause({
-            type: 'halftime',
-            homeScore: nextDramatic.homeScore,
-            awayScore: nextDramatic.awayScore,
-          });
-          pauseTimeoutRef.current = window.setTimeout(() => {
-            if (pauseStartedAtRef.current !== null) {
-              const resumeNow = isReplay ? Date.now() : getTrustedNow();
-              pausedOffsetMsRef.current += Math.max(0, resumeNow - pauseStartedAtRef.current);
-              pauseStartedAtRef.current = null;
-            }
-            setVisualPause(null);
-            setCurrentMinute((m) => Math.max(m, 46));
-            sfx.whistle();
-          }, halftimePauseMs);
-        } else {
-          sfx.goalFanfare();
-          setVisualPause({ type: 'goal', event: nextDramatic });
-          pauseTimeoutRef.current = window.setTimeout(() => {
-            if (pauseStartedAtRef.current !== null) {
-              const resumeNow = isReplay ? Date.now() : getTrustedNow();
-              pausedOffsetMsRef.current += Math.max(0, resumeNow - pauseStartedAtRef.current);
-              pauseStartedAtRef.current = null;
-            }
-            setVisualPause(null);
-          }, goalPauseMs);
+          if (ev.kind === 'goal' || ev.kind === 'penalty_goal') {
+            playMatchSfx('goal-roar');
+            pauseStartedAtRef.current = clockNow;
+            setCurrentMinute(ev.minute);
+            setVisualPause({ type: 'goal', event: ev });
+            if (pauseTimeoutRef.current !== null) window.clearTimeout(pauseTimeoutRef.current);
+            pauseTimeoutRef.current = window.setTimeout(() => {
+              if (pauseStartedAtRef.current !== null) {
+                const resumeNow = isReplay ? Date.now() : getTrustedNow();
+                pausedOffsetMsRef.current += Math.max(0, resumeNow - pauseStartedAtRef.current);
+                pauseStartedAtRef.current = null;
+              }
+              setVisualPause(null);
+            }, goalPauseMs);
+            return;
+          }
+
+          if (ev.kind === 'halftime') {
+            playMatchSfx('whistle-start');
+            pauseStartedAtRef.current = clockNow;
+            setCurrentMinute(45);
+            setVisualPause({
+              type: 'halftime',
+              homeScore: ev.homeScore,
+              awayScore: ev.awayScore,
+            });
+            if (pauseTimeoutRef.current !== null) window.clearTimeout(pauseTimeoutRef.current);
+            pauseTimeoutRef.current = window.setTimeout(() => {
+              if (pauseStartedAtRef.current !== null) {
+                const resumeNow = isReplay ? Date.now() : getTrustedNow();
+                pausedOffsetMsRef.current += Math.max(0, resumeNow - pauseStartedAtRef.current);
+                pauseStartedAtRef.current = null;
+              }
+              setVisualPause(null);
+              setCurrentMinute((m) => Math.max(m, 46));
+              playMatchSfx('whistle-start');
+            }, halftimePauseMs);
+            return;
+          }
+
+          if (ev.kind === 'fulltime') {
+            playMatchSfx('whistle-fulltime');
+            setCurrentMinute(TOTAL_MATCH_MINUTES);
+            setFulltimeReached(true);
+            return;
+          }
+
+          if (ev.kind === 'yellow_card' || ev.kind === 'red_card' || ev.kind === 'injury') {
+            playMatchSfx('whistle-foul');
+          } else if (ev.kind === 'shot_saved') {
+            playMatchSfx('save');
+          } else if (ev.kind === 'kickoff' && ev.minute <= 1) {
+            playMatchSfx('whistle-start');
+          }
         }
-        return;
-      }
 
-      setCurrentMinute(targetMinute);
-    }, isArcade ? 120 : 200);
+        if (elapsedSec >= matchDurationSec) {
+          playMatchSfx('whistle-fulltime');
+          setCurrentMinute(TOTAL_MATCH_MINUTES);
+          setFulltimeReached(true);
+        }
+      }
+    }, 100);
 
     return () => window.clearInterval(timer);
   }, [
     activeTimeline,
     goalPauseMs,
     halftimePauseMs,
-    isArcade,
+    is2D,
     isReplay,
     match.scheduledAt,
     matchDurationMs,
+    matchDurationSec,
     viewPhase,
   ]);
+
+  // One-shot callbacks driven directly by `MatchPitchCanvas`'s persistent `simRef`
+  const handleEventsRevealed = useCallback((ids: string[]) => {
+    if (ids.length === 0) return;
+    setRevealedEventIds((prev) => {
+      const next = new Set(prev);
+      for (const id of ids) next.add(id);
+      return next;
+    });
+  }, []);
+
+  const handleHoldClockChange = useCallback(
+    (hold: boolean) => {
+      const clockNow = isReplay ? Date.now() : getTrustedNow();
+      if (hold && !holdMatchClockRef.current) {
+        holdMatchClockRef.current = true;
+        holdStartedAtRef.current = clockNow;
+      } else if (!hold && holdMatchClockRef.current) {
+        holdMatchClockRef.current = false;
+        if (holdStartedAtRef.current !== null) {
+          pausedOffsetMsRef.current += Math.max(0, clockNow - holdStartedAtRef.current);
+          holdStartedAtRef.current = null;
+        }
+      }
+    },
+    [isReplay]
+  );
+
+  const handleGoalOverlay = useCallback(
+    (ev: VisualMatchEvent) => {
+      if (pauseTimeoutRef.current !== null) {
+        window.clearTimeout(pauseTimeoutRef.current);
+      }
+      const clockNow = isReplay ? Date.now() : getTrustedNow();
+      // Fold any pre-overlay goal celebration hold cleanly into pausedOffsetMsRef
+      if (holdMatchClockRef.current && holdStartedAtRef.current !== null) {
+        pausedOffsetMsRef.current += Math.max(0, clockNow - holdStartedAtRef.current);
+        holdStartedAtRef.current = null;
+        holdMatchClockRef.current = false;
+      }
+      pauseStartedAtRef.current = clockNow;
+      setCurrentMinute((prev) => Math.max(prev, ev.minute));
+      setVisualPause({ type: 'goal', event: ev });
+
+      pauseTimeoutRef.current = window.setTimeout(() => {
+        if (pauseStartedAtRef.current !== null) {
+          const resumeNow = isReplay ? Date.now() : getTrustedNow();
+          pausedOffsetMsRef.current += Math.max(0, resumeNow - pauseStartedAtRef.current);
+          pauseStartedAtRef.current = null;
+        }
+        setVisualPause(null);
+        // Trigger clean 220ms TV-cut center-spot kickoff for the conceding team!
+        setPostOverlayKickoff((prev) => ({
+          seq: (prev?.seq ?? 0) + 1,
+          team: ev.team === 'home' ? 'away' : 'home',
+        }));
+      }, goalPauseMs);
+    },
+    [goalPauseMs, isReplay]
+  );
+
+  const handleHalftimeOverlay = useCallback(
+    (ev: VisualMatchEvent) => {
+      if (pauseTimeoutRef.current !== null) {
+        window.clearTimeout(pauseTimeoutRef.current);
+      }
+      const clockNow = isReplay ? Date.now() : getTrustedNow();
+      pauseStartedAtRef.current = clockNow;
+      setCurrentMinute(45);
+      setVisualPause({
+        type: 'halftime',
+        homeScore: ev.homeScore,
+        awayScore: ev.awayScore,
+      });
+
+      pauseTimeoutRef.current = window.setTimeout(() => {
+        if (pauseStartedAtRef.current !== null) {
+          const resumeNow = isReplay ? Date.now() : getTrustedNow();
+          pausedOffsetMsRef.current += Math.max(0, resumeNow - pauseStartedAtRef.current);
+          pauseStartedAtRef.current = null;
+        }
+        setVisualPause(null);
+        setCurrentMinute((m) => Math.max(m, 46));
+        // Clean 220ms TV-cut 2nd-half kickoff!
+        setPostOverlayKickoff((prev) => ({
+          seq: (prev?.seq ?? 0) + 1,
+          team: 'away',
+        }));
+      }, halftimePauseMs);
+    },
+    [halftimePauseMs, isReplay]
+  );
+
+  const handleFulltimeReached = useCallback(() => {
+    setCurrentMinute(TOTAL_MATCH_MINUTES);
+    setFulltimeReached(true);
+  }, []);
 
   const skipToFullTime = () => {
     if (pauseTimeoutRef.current !== null) {
       window.clearTimeout(pauseTimeoutRef.current);
       pauseTimeoutRef.current = null;
     }
+    stopMatchAudio();
+    holdMatchClockRef.current = false;
+    holdStartedAtRef.current = null;
     setVisualPause(null);
     setCurrentMinute(TOTAL_MATCH_MINUTES);
+    setFulltimeReached(true);
     setSkippedToEnd(true);
     if (markedSeenRef.current !== match.id) {
       markedSeenRef.current = match.id;
       onMatchSeen?.(match.id);
     }
-    sfx.whistle();
   };
 
-  // Visible events up to currentMinute
+  // Visible events:
+  // - 2D classic mode: official acta events up to currentMinute
+  // - 2.5D mode: zero-spoiler events revealed on their exact physical impact frame
   const visibleEvents = useMemo(
-    () => activeTimeline.filter((ev) => ev.minute <= currentMinute),
-    [activeTimeline, currentMinute]
+    () =>
+      is2D
+        ? activeTimeline.filter((ev) => ev.minute <= currentMinute)
+        : activeTimeline.filter((ev, idx) => {
+            const cat = classifyVisualEvent(ev);
+            if (cat !== null) {
+              return revealedEventIds.has(getVisualEventId(ev, idx));
+            }
+            return ev.minute <= currentMinute;
+          }),
+    [activeTimeline, currentMinute, is2D, revealedEventIds]
   );
 
   // Key broadcast feed events (chronological order for right-side live panel)
@@ -375,10 +680,13 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
     [visibleEvents]
   );
 
-  // In Arcade Mode (1 min fast broadcast), focus commentary & highlights strictly on important events
-  const latestEvent = isArcade
-    ? (feedEvents[feedEvents.length - 1] ?? visibleEvents[0] ?? activeTimeline[0])
-    : (visibleEvents[visibleEvents.length - 1] ?? activeTimeline[0]);
+  const latestEvent = is2D
+    ? visibleEvents[visibleEvents.length - 1] ?? activeTimeline[0]
+    : feedEvents[feedEvents.length - 1] ??
+      visibleEvents[visibleEvents.length - 1] ??
+      activeTimeline[0];
+
+  const matchCanvasKey = `${match.id}_${mode}_${sessionSeq}`;
 
   // Smooth autoscroll of side event feed when new key events arrive
   useEffect(() => {
@@ -386,14 +694,6 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
     if (!el) return;
     el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
   }, [feedEvents.length]);
-
-  // Audio cue for non-pause highlights (saves, kickoff, fulltime)
-  useEffect(() => {
-    if (viewPhase !== 'live' || !latestEvent || latestEvent.minute === lastSoundMinuteRef.current) return;
-    lastSoundMinuteRef.current = latestEvent.minute;
-    if (latestEvent.kind === 'shot_saved') sfx.save();
-    else if (latestEvent.kind === 'kickoff' || latestEvent.kind === 'fulltime') sfx.whistle();
-  }, [latestEvent, viewPhase]);
 
   // Active red cards & live pitch slot states (empty slots, expulsions, and injury substitutions)
   const { homeRedCards, awayRedCards, homeSlotStates, awaySlotStates } = useMemo(() => {
@@ -659,6 +959,7 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
                 const next = !muted;
                 setMuted(next);
                 setAudioMuted(next);
+                if (next) stopMatchAudio();
               }}
               aria-label={muted ? 'Activar audio' : 'Silenciar audio'}
               className="p-1.5 rounded-lg hover:bg-[#1F3128] text-[#9BB0A4] hover:text-white cursor-pointer"
@@ -667,7 +968,10 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
             </button>
             <button
               type="button"
-              onClick={onClose}
+              onClick={() => {
+                stopMatchAudio();
+                onClose();
+              }}
               aria-label="Cerrar Match Center"
               className="p-1.5 rounded-lg hover:bg-[#1F3128] text-[#9BB0A4] hover:text-white cursor-pointer"
             >
@@ -691,6 +995,7 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
             isDemo={isDemo}
             isAdmin={isAdmin}
             isArcade={isArcade}
+            matchDurationLabel={matchDurationLabel}
             isFeaturedMatch={isFeaturedMatch}
             clubStaffEnabled={clubStaffEnabled}
             arcadeReady={arcadeReady}
@@ -708,16 +1013,46 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
               {/* Left (~66% / 8 cols): 2D Tactical Pitch + Dramatic Goal / Halftime Overlays + Fixed Commentary Bar */}
               <div className="lg:col-span-8 flex flex-col gap-3">
                 <div className="relative rounded-xl overflow-hidden border border-[#274033] bg-[#16572E] shadow-lg">
-                  <MatchPitchCanvas
-                    homeClub={homeClub}
-                    awayClub={awayClub}
-                    latestEvent={latestEvent}
-                    homeRedCards={homeRedCards}
-                    awayRedCards={awayRedCards}
-                    homeSlotStates={homeSlotStates}
-                    awaySlotStates={awaySlotStates}
-                    isPaused={visualPause !== null}
-                  />
+                  {is2D ? (
+                    <MatchPitchCanvas2D
+                      matchKey={matchCanvasKey}
+                      homeClub={homeClub}
+                      awayClub={awayClub}
+                      latestEvent={latestEvent}
+                      homeRedCards={homeRedCards}
+                      awayRedCards={awayRedCards}
+                      homeSlotStates={homeSlotStates}
+                      awaySlotStates={awaySlotStates}
+                      isPaused={visualPause !== null}
+                    />
+                  ) : (
+                    <MatchPitchCanvas
+                      matchKey={matchCanvasKey}
+                      homeClub={homeClub}
+                      awayClub={awayClub}
+                      homePlayers={homePlayers}
+                      awayPlayers={awayPlayers}
+                      homeLineupIds={match.lineups?.home}
+                      awayLineupIds={match.lineups?.away}
+                      timeline={activeTimeline}
+                      matchDurationSec={matchDurationSec}
+                      initialMatchSec={initialMatchSec}
+                      targetMatchSec={targetMatchSec}
+                      homeRedCards={homeRedCards}
+                      awayRedCards={awayRedCards}
+                      homeSlotStates={homeSlotStates}
+                      awaySlotStates={awaySlotStates}
+                      isArcade={isArcade}
+                      isPaused={visualPause !== null}
+                      postOverlayKickoff={postOverlayKickoff}
+                      onImpactAudio={playMatchSfx}
+                      onEventsRevealed={handleEventsRevealed}
+                      onGoalOverlay={handleGoalOverlay}
+                      onHalftimeOverlay={handleHalftimeOverlay}
+                      onFulltimeReached={handleFulltimeReached}
+                      onHoldClockChange={handleHoldClockChange}
+                    />
+                  )}
 
                   {/* DRAMATIC GOAL CELEBRATION OVERLAY (~5s) */}
                   {goalOverlayData && (
@@ -869,12 +1204,18 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
                     </div>
                   ) : (
                     feedEvents.map((ev, idx) => {
-                      const badge = getEventBadge(ev.kind);
+                      const badge = getEventBadge(ev);
                       const teamClub =
                         ev.team === 'home' ? homeClub : ev.team === 'away' ? awayClub : null;
+                      const dotColor =
+                        ev.team === 'home'
+                          ? kitPalette.home.primary
+                          : ev.team === 'away'
+                            ? kitPalette.away.primary
+                            : '#86EFAC';
                       return (
                         <div
-                          key={`${ev.minute}_${ev.kind}_${idx}`}
+                          key={`${ev.minute}_${ev.kind}_${ev.visualKind ?? 'base'}_${idx}`}
                           className="p-2.5 rounded-lg bg-[#17281F] border border-[#24392E] space-y-1"
                         >
                           <div className="flex items-center justify-between gap-2">
@@ -893,7 +1234,7 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
                               <span className="inline-flex items-center gap-1 text-[10px] font-mono text-[#C4D4CA] shrink-0">
                                 <span
                                   className="w-2.5 h-2.5 rounded-full border border-white/50"
-                                  style={{ backgroundColor: teamClub.primaryColor }}
+                                  style={{ backgroundColor: dotColor }}
                                 />
                                 {teamClub.shortName}
                               </span>

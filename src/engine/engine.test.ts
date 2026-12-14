@@ -216,6 +216,7 @@ import {
   setLeagueEconomyModules,
   setLeagueFranchisePlayerEnabled,
   setLeagueGameMode,
+  setLeagueMatchVisualMode,
   settleDilemmaBetsAndTickEffects,
   signDynamicSponsor,
   signPrivateScoutPlayer,
@@ -235,9 +236,15 @@ import {
 } from './leagueActions';
 import {
   applyMatchSettlement,
+  ARCADE_2D_MATCH_DURATION_SEC,
+  ARCADE_25D_MATCH_DURATION_SEC,
   ARCADE_MATCH_DURATION_MS,
   buildReplayTimelineForMatch,
+  CLASSIC_MATCH_DURATION_SEC,
   computeTeamRatings,
+  getMatchDurationMinutesLabel,
+  getMatchDurationSec,
+  getMatchVisualMode,
   getMentalityMods,
   getSynchronizedMatchMinute,
   pickBestInjurySubstitute,
@@ -258,6 +265,32 @@ import {
   getTrustedNow,
   setTrustedClockOffsetForTest,
 } from '../utils/trustedClock';
+import {
+  buildEnrichedVisualTimeline,
+} from './matchVisualTimeline';
+import {
+  createInitialMatchSimState,
+  formatPitchSurname,
+  MAX_SPEED_SPRINT,
+  SET_PIECE_CUT_DURATION_SEC,
+  stepMatchSimulation,
+  triggerPostOverlayKickoff,
+} from './matchPlayDirector';
+import {
+  computeClampedCameraTransform,
+  DEPTH_SCALE_BOTTOM,
+  DEPTH_SCALE_TOP,
+  PITCH_TRAPEZOID,
+  projectToPitch,
+  STADIUM_BASE_H,
+  STADIUM_BASE_W,
+} from '../utils/matchProjection';
+import {
+  getPlayerVisualVariant,
+  resolveMatchKitPalette,
+  rgbColorDistance,
+} from '../utils/matchSpritePalette';
+import { MATCH_SFX_SAMPLE_URLS } from '../utils/matchAudio';
 import {
   extractStateVersion,
   isNonRetryableFirestoreError,
@@ -1175,15 +1208,15 @@ test('Arcade Mode: 3-friend Ready-Check rotates market + starts 1-min matches, t
   const stale = toggleArcadeReady(lg, c1.id, 'prep', 1, kickoffMs + 500);
   assert.deepEqual(stale.arcadeReadyClubIds, []);
 
-  // 1-minute Arcade synchronized clock check
-  assert.equal(ARCADE_MATCH_DURATION_MS, 60_000);
+  // 2-minute Arcade synchronized clock check
+  assert.equal(ARCADE_MATCH_DURATION_MS, 120_000);
   assert.equal(getSynchronizedMatchMinute(kickoffMs, kickoffMs, 1, ARCADE_MATCH_DURATION_MS), 0);
   assert.equal(
-    getSynchronizedMatchMinute(kickoffMs, kickoffMs + 30_000, 1, ARCADE_MATCH_DURATION_MS),
+    getSynchronizedMatchMinute(kickoffMs, kickoffMs + 60_000, 1, ARCADE_MATCH_DURATION_MS),
     Math.floor(TOTAL_MATCH_MINUTES / 2)
   );
   assert.equal(
-    getSynchronizedMatchMinute(kickoffMs, kickoffMs + 60_000, 1, ARCADE_MATCH_DURATION_MS),
+    getSynchronizedMatchMinute(kickoffMs, kickoffMs + 120_000, 1, ARCADE_MATCH_DURATION_MS),
     TOTAL_MATCH_MINUTES
   );
 
@@ -6525,4 +6558,312 @@ test('Anti-Spoiler shield: unseen matches, feed filtering, mailbox masking & Das
   assert.ok(dashHtml.includes('Ver en diferido (J2)'));
   assert.ok(dashHtml.includes('dashboard-standings-spoiler-veil'));
   assert.ok(dashHtml.includes('Tu posición: ? de'));
+});
+
+test('2.5D Pixel-Art Match Engine: visual chances determinism, 0-byte syncCodec, projectToPitch, kit anti-clash & Play Director', () => {
+  // 1. projectToPitch corners, depth scaling, z-elevation & clamped camera bounds
+  const tl = projectToPitch(0, 0, 0, STADIUM_BASE_W, STADIUM_BASE_H);
+  const tr = projectToPitch(100, 0, 0, STADIUM_BASE_W, STADIUM_BASE_H);
+  const bl = projectToPitch(0, 100, 0, STADIUM_BASE_W, STADIUM_BASE_H);
+  const br = projectToPitch(100, 100, 0, STADIUM_BASE_W, STADIUM_BASE_H);
+
+  assert.ok(Math.abs(tl.sx - PITCH_TRAPEZOID.topLeft.x * STADIUM_BASE_W) < 0.01);
+  assert.ok(Math.abs(tr.sx - PITCH_TRAPEZOID.topRight.x * STADIUM_BASE_W) < 0.01);
+  assert.ok(Math.abs(bl.sx - PITCH_TRAPEZOID.bottomLeft.x * STADIUM_BASE_W) < 0.01);
+  assert.ok(Math.abs(br.sx - PITCH_TRAPEZOID.bottomRight.x * STADIUM_BASE_W) < 0.01);
+  assert.ok(bl.sx < tl.sx && br.sx > tr.sx, 'Perspective trapezoid must widen toward bottom');
+  assert.ok(Math.abs(tl.depthScale - DEPTH_SCALE_TOP) < 0.001);
+  assert.ok(Math.abs(bl.depthScale - DEPTH_SCALE_BOTTOM) < 0.001);
+
+  const lowBall = projectToPitch(50, 50, 0, STADIUM_BASE_W, STADIUM_BASE_H);
+  const highBall = projectToPitch(50, 50, 14, STADIUM_BASE_W, STADIUM_BASE_H);
+  assert.ok(highBall.sy < lowBall.sy, 'Positive z must lift ball upward on screen');
+  assert.equal(highBall.groundY, lowBall.groundY, 'Shadow groundY stays anchored at z = 0');
+
+  const camEdge = computeClampedCameraTransform(1.24, 98, 96, STADIUM_BASE_W, STADIUM_BASE_H);
+  assert.ok(camEdge.translateX <= 0 && camEdge.translateX >= STADIUM_BASE_W - STADIUM_BASE_W * camEdge.zoom);
+  assert.ok(camEdge.translateY <= 0 && camEdge.translateY >= STADIUM_BASE_H - STADIUM_BASE_H * camEdge.zoom);
+
+  // 2. Kit anti-clash & GK contrast
+  const clashing = resolveMatchKitPalette(
+    { primaryColor: '#DC2626', secondaryColor: '#FFFFFF' },
+    { primaryColor: '#E11D48', secondaryColor: '#1E3A8A' }
+  );
+  assert.equal(clashing.away.usedAltKit, true, 'Near-identical red kits must trigger Away alt kit');
+  assert.ok(
+    rgbColorDistance(clashing.home.primary, clashing.away.primary) >= 165,
+    'Resolved Away kit must clearly contrast Home kit'
+  );
+  assert.ok(
+    rgbColorDistance(clashing.home.gkPrimary, clashing.away.gkPrimary) >= 100,
+    'Home & Away GKs must wear distinct colors'
+  );
+  assert.equal(getPlayerVisualVariant('seed_alpha'), getPlayerVisualVariant('seed_alpha'));
+
+  // 3. Deterministic visual chances (5..9 coherent events, 0 mutation, 0 extra bytes in syncCodec)
+  let lg = createDemoLeagueState('u_vis', 'Míster 25D', 'match_25d_seed');
+  lg = completeCurrentRound(lg);
+  const packedBefore = packStateSnapshot(lg);
+  const match = lg.matches.find((m) => m.season === 1 && m.round === 1 && m.status === 'finished')!;
+  const homeClub = lg.clubs.find((c) => c.id === match.homeClubId)!;
+  const awayClub = lg.clubs.find((c) => c.id === match.awayClubId)!;
+  const homePlayers = lg.players.filter((p) => p.ownerClubId === homeClub.id);
+  const awayPlayers = lg.players.filter((p) => p.ownerClubId === awayClub.id);
+
+  const matchSnapshotBefore = JSON.stringify(match);
+  const enrichedA = buildEnrichedVisualTimeline(match, match.timeline, homeClub, awayClub, homePlayers, awayPlayers);
+  const enrichedB = buildEnrichedVisualTimeline(match, match.timeline, homeClub, awayClub, homePlayers, awayPlayers);
+  assert.equal(JSON.stringify(match), matchSnapshotBefore, 'Visual timeline enricher must NEVER mutate MatchRecord');
+  assert.deepEqual(enrichedA, enrichedB, 'Visual timeline enricher must be 100% deterministic');
+
+  const derived = enrichedA.filter((e) => e.isVisualDerived);
+  assert.ok(derived.length >= 5 && derived.length <= 9, `Expected 5..9 derived chances, got ${derived.length}`);
+  assert.equal(
+    JSON.stringify(packStateSnapshot(lg)).length,
+    JSON.stringify(packedBefore).length,
+    'Visual chances must add strictly 0 bytes to syncCodec Firestore payload'
+  );
+
+  // 4. Continuous 60 FPS Match Physics & State Machine (strict velocity cap, physical passes, 0 repeats, 220ms TV cuts, mid-game Classic sync)
+  const sim = createInitialMatchSimState({
+    matchKey: `${match.id}_arcade_test`,
+    homeClub,
+    awayClub,
+    homePlayers,
+    awayPlayers,
+    homeLineupIds: match.lineups?.home,
+    awayLineupIds: match.lineups?.away,
+    timeline: enrichedA,
+    isArcade: true,
+    matchDurationSec: 120,
+    initialMatchSec: 0,
+  });
+
+  const revealedLog: string[] = [];
+  let sawPassFlight = false;
+  let sawSetPieceCutFade = false;
+  let sawFulltime = false;
+  let clockSec = 0;
+  const dt = 1 / 60;
+
+  for (let frame = 0; frame < 60 * 155; frame++) {
+    const out = stepMatchSimulation(sim, dt, {
+      targetMatchSec: clockSec,
+      isPaused: false,
+    });
+    if (!out.holdMatchClock) {
+      clockSec = Math.min(120, clockSec + dt);
+    }
+    if (sim.ball.mode === 'PASS_FLIGHT') sawPassFlight = true;
+    if (sim.phase === 'SET_PIECE_CUT' && sim.cutFadeAlpha > 0.1) sawSetPieceCutFade = true;
+    for (const id of out.revealedEventIds) revealedLog.push(id);
+
+    if (out.goalOverlayEvent) {
+      triggerPostOverlayKickoff(sim, out.goalOverlayEvent.team === 'home' ? 'away' : 'home');
+    }
+    if (out.halftimeOverlayEvent) {
+      triggerPostOverlayKickoff(sim, 'away');
+    }
+    if (out.fulltimeReached) {
+      sawFulltime = true;
+      break;
+    }
+  }
+
+  assert.ok(
+    sim.peakLiveSpeed <= MAX_SPEED_SPRINT + 0.05,
+    `Peak live speed ${sim.peakLiveSpeed.toFixed(2)} exceeded strict sprint cap ${MAX_SPEED_SPRINT}`
+  );
+  assert.equal(sawPassFlight, true, 'Ball must physically travel in PASS_FLIGHT between teammates');
+  assert.equal(sawSetPieceCutFade, true, 'Set-piece / post-overlay kickoffs must execute 220ms TV-cut fade');
+  assert.equal(sawFulltime, true, 'Simulation must reach FULLTIME cleanly');
+  assert.equal(
+    revealedLog.length,
+    new Set(revealedLog).size,
+    'Every queued match event must be revealed at most ONCE (zero repeats)'
+  );
+  assert.equal(SET_PIECE_CUT_DURATION_SEC, 0.22);
+  assert.equal(formatPitchSurname(undefined, 'Santiago Ortega'), 'ORTEGA');
+
+  // Mid-game Classic sync join (~30' of 360s): silently skips past events with 0 past sounds/replays
+  const midJoinSim = createInitialMatchSimState({
+    matchKey: `${match.id}_classic_mid30`,
+    homeClub,
+    awayClub,
+    homePlayers,
+    awayPlayers,
+    homeLineupIds: match.lineups?.home,
+    awayLineupIds: match.lineups?.away,
+    timeline: enrichedA,
+    isArcade: false,
+    matchDurationSec: 360,
+    initialMatchSec: 120,
+  });
+  assert.equal(midJoinSim.phase, 'LIVE_POSSESSION');
+  assert.ok(midJoinSim.nextEventIndex > 0, 'Mid-game Classic join must skip already-elapsed queued events');
+  assert.equal(midJoinSim.consumedIds.size, midJoinSim.nextEventIndex);
+  const firstMidStep = stepMatchSimulation(midJoinSim, dt, {
+    targetMatchSec: 120.02,
+    isPaused: false,
+  });
+  assert.equal(firstMidStep.sounds.length, 0, 'Mid-game Classic join must not burst past audio cues');
+  assert.equal(firstMidStep.goalOverlayEvent, null, 'Mid-game Classic join must not replay past goals');
+
+  // 5. All 7 hybrid match audio paths registered
+  assert.equal(Object.keys(MATCH_SFX_SAMPLE_URLS).length, 7);
+  assert.equal(MATCH_SFX_SAMPLE_URLS['goal-roar'], '/sfx/match/goal-roar.mp3');
+  assert.equal(MATCH_SFX_SAMPLE_URLS.woodwork, '/sfx/match/woodwork.mp3');
+});
+
+test('Configurable Match Visual Mode (2D vs 2.5D): durations, legacy migration, syncCodec v4, active lock & sporting parity', () => {
+  // 1. Duration helper covers all 4 combinations cleanly
+  assert.equal(CLASSIC_MATCH_DURATION_SEC, 360);
+  assert.equal(ARCADE_2D_MATCH_DURATION_SEC, 60);
+  assert.equal(ARCADE_25D_MATCH_DURATION_SEC, 120);
+
+  assert.equal(getMatchDurationSec({ gameMode: 'classic', matchVisualMode: '2d' }), 360);
+  assert.equal(getMatchDurationSec({ gameMode: 'classic', matchVisualMode: '25d' }), 360);
+  assert.equal(getMatchDurationSec({ gameMode: 'arcade', matchVisualMode: '2d' }), 60);
+  assert.equal(getMatchDurationSec({ gameMode: 'arcade', matchVisualMode: '25d' }), 120);
+  assert.equal(getMatchDurationMinutesLabel({ gameMode: 'arcade', matchVisualMode: '2d' }), '1 min');
+  assert.equal(getMatchDurationMinutesLabel({ gameMode: 'arcade', matchVisualMode: '25d' }), '2 min');
+  assert.equal(getMatchVisualMode({}), '2d');
+  assert.equal(getMatchVisualMode({ matchVisualMode: '25d' }), '25d');
+
+  // 2. New leagues & Demo default to '25d' (and allow choosing '2d')
+  const demo = createDemoLeagueState('u_vm_demo', 'Demo', 'vm_demo_seed');
+  assert.equal(demo.matchVisualMode, '25d');
+
+  let lobby = createNewLeagueLobby({
+    leagueName: 'Liga Visual',
+    gameMode: 'arcade',
+    maxTeams: 10,
+    matchesPerDay: 1,
+    marketSize: 12,
+    adminId: 'u_adm',
+    managerName: 'Admin',
+    clubName: 'Visual FC',
+    primaryColor: '#15803D',
+    secondaryColor: '#FFFFFF',
+  });
+  assert.equal(lobby.matchVisualMode, '25d', 'New leagues must default to 2.5D Pixel-Art');
+
+  const lobby2D = createNewLeagueLobby({
+    leagueName: 'Liga 2D',
+    gameMode: 'arcade',
+    matchVisualMode: '2d',
+    maxTeams: 10,
+    matchesPerDay: 1,
+    marketSize: 12,
+    adminId: 'u_adm',
+    managerName: 'Admin',
+    clubName: 'Fichas FC',
+    primaryColor: '#1D4ED8',
+    secondaryColor: '#FFFFFF',
+  });
+  assert.equal(lobby2D.matchVisualMode, '2d');
+
+  // 3. Admin can toggle matchVisualMode in lobby & offseason, strictly locked in active
+  lobby = setLeagueMatchVisualMode(lobby, '2d');
+  assert.equal(lobby.matchVisualMode, '2d');
+  lobby = setLeagueMatchVisualMode(lobby, '25d');
+  assert.equal(lobby.matchVisualMode, '25d');
+
+  const active = startLeagueSeason(lobby);
+  const blockedActive = setLeagueMatchVisualMode(active, '2d');
+  assert.equal(blockedActive.matchVisualMode, '25d', 'Must be locked while season is active');
+  assert.equal(blockedActive, active);
+
+  const offseason = setLeagueMatchVisualMode({ ...active, status: 'offseason' }, '2d');
+  assert.equal(offseason.matchVisualMode, '2d', 'Must be editable again during offseason');
+
+  // 4. Legacy leagues without matchVisualMode migrate cleanly to '2d'
+  const legacyRaw = { ...active };
+  delete (legacyRaw as Partial<LeagueState>).matchVisualMode;
+  const migratedLegacy = migrateLeagueState(legacyRaw);
+  assert.equal(migratedLegacy.matchVisualMode, '2d', 'Legacy leagues without matchVisualMode must default to 2d');
+
+  // 5. syncCodec v4 round-trip preserves both '2d' (0 extra bytes) and '25d' (_mv: 1)
+  const packed2D = packStateSnapshot(offseason);
+  assert.ok(!packed2D.json.includes('"_mv"'), '2d mode should omit _mv on wire for 0 extra bytes');
+  const unpacked2D = unpackStateSnapshot(packed2D)!;
+  assert.equal(unpacked2D.matchVisualMode, '2d');
+
+  const packed25D = packStateSnapshot(active);
+  assert.ok(packed25D.json.includes('"_mv":1'), '25d mode should encode compact _mv:1 on wire');
+  const unpacked25D = unpackStateSnapshot(packed25D)!;
+  assert.equal(unpacked25D.matchVisualMode, '25d');
+
+  // 6. Zero sporting impact: startCurrentRoundMatches & simulateDeterministicMatch produce 100% identical results for '2d' vs '25d'
+  const mSample = active.matches[0];
+  const hc = active.clubs.find((c) => c.id === mSample.homeClubId)!;
+  const ac = active.clubs.find((c) => c.id === mSample.awayClubId)!;
+  const hp = active.players.filter((p) => p.ownerClubId === hc.id);
+  const ap = active.players.filter((p) => p.ownerClubId === ac.id);
+  const simResA = simulateDeterministicMatch({ ...mSample }, hc, ac, hp, ap, active.totalRounds);
+  const simResB = simulateDeterministicMatch({ ...mSample }, hc, ac, hp, ap, active.totalRounds);
+  assert.deepEqual(simResA, simResB, 'Match simulation results must be 100% deterministic & independent of visual mode');
+
+  const fixedNow = 1_780_000_000_000;
+  const started2D = startCurrentRoundMatches({ ...active, matchVisualMode: '2d' }, fixedNow);
+  const started25D = startCurrentRoundMatches({ ...active, matchVisualMode: '25d' }, fixedNow);
+  assert.deepEqual(
+    started2D.matches,
+    started25D.matches,
+    'Round match simulation results, scores, stats, ratings & timelines must be 100% identical in 2D and 2.5D'
+  );
+
+  // 7. SSR routing check: 2d renders MatchPitchCanvas2D, 25d renders 2.5D MatchPitchCanvas
+  const liveSample = { ...simResA, status: 'live' as const, scheduledAt: Date.now() - 5000 };
+  const html2D = renderToStaticMarkup(
+    React.createElement(MatchSimulatorModal, {
+      match: liveSample,
+      mode: 'replay',
+      homeClub: hc,
+      awayClub: ac,
+      homePlayers: hp,
+      awayPlayers: ap,
+      homeRank: 1,
+      awayRank: 2,
+      currentRound: 1,
+      myClubId: hc.id,
+      isDemo: true,
+      isAdmin: true,
+      isArcade: true,
+      matchVisualMode: '2d',
+      nowMs: Date.now(),
+      onStartMatch: () => {},
+      onAdjustLineup: () => {},
+      onSettleRound: () => {},
+      onClose: () => {},
+    })
+  );
+  assert.ok(html2D.includes('match-pitch-2d-canvas'), '2d visual mode must mount MatchPitchCanvas2D');
+  assert.ok(!html2D.includes('match-pitch-25d-canvas'));
+
+  const html25D = renderToStaticMarkup(
+    React.createElement(MatchSimulatorModal, {
+      match: liveSample,
+      mode: 'replay',
+      homeClub: hc,
+      awayClub: ac,
+      homePlayers: hp,
+      awayPlayers: ap,
+      homeRank: 1,
+      awayRank: 2,
+      currentRound: 1,
+      myClubId: hc.id,
+      isDemo: true,
+      isAdmin: true,
+      isArcade: true,
+      matchVisualMode: '25d',
+      nowMs: Date.now(),
+      onStartMatch: () => {},
+      onAdjustLineup: () => {},
+      onSettleRound: () => {},
+      onClose: () => {},
+    })
+  );
+  assert.ok(html25D.includes('match-pitch-25d-canvas'), '25d visual mode must mount 2.5D MatchPitchCanvas');
+  assert.ok(!html25D.includes('match-pitch-2d-canvas'));
 });

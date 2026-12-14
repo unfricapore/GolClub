@@ -390,9 +390,12 @@ interface CompactLeagueWireV3 extends Omit<LeagueState, 'players' | 'matches'> {
   _m: CompactMatchEntry[];
 }
 
-interface CompactLeagueWireV4 extends Omit<LeagueState, 'players' | 'matches'> {
+interface CompactLeagueWireV4 extends Omit<LeagueState, 'players' | 'matches' | 'matchVisualMode'> {
   _p: CompactPlayerTupleV4[];
   _m: CompactMatchEntry[];
+  /** Compact matchVisualMode wire flag: 1 => '25d', omitted/0 => '2d' */
+  _mv?: 0 | 1;
+  matchVisualMode?: LeagueState['matchVisualMode'];
 }
 
 function encodePlayerV4(p: Player): CompactPlayerTupleV4 {
@@ -1257,10 +1260,11 @@ export function packStateSnapshot(league: LeagueState): PackedStateSnapshotV2 {
     typeof compacted.stateVersion === 'number' && compacted.stateVersion >= 1
       ? Math.floor(compacted.stateVersion)
       : 1;
-  const { players, matches, clubs, ...rest } = compacted;
+  const { players, matches, clubs, matchVisualMode, ...rest } = compacted;
   const livePlayerIds = new Set(players.map((p) => p.id));
   const wire: CompactLeagueWireV4 = {
     ...rest,
+    ...(matchVisualMode === '25d' ? { _mv: 1 as const } : {}),
     clubs: clubs.map(compactClubForWire),
     stateVersion,
     _p: players.map(encodePlayerV4),
@@ -1301,12 +1305,19 @@ export function unpackStateSnapshot(raw: unknown): LeagueState | null {
   if (rec.v === 4 && typeof rec.json === 'string') {
     try {
       const wire = JSON.parse(rec.json) as CompactLeagueWireV4;
-      const { _p, _m, ...rest } = wire;
+      const { _p, _m, _mv, matchVisualMode: rawVisualMode, ...rest } = wire;
       const decodedPlayers = Array.isArray(_p) ? _p.map(decodePlayerV4) : [];
       const playerNameById = new Map(decodedPlayers.map((p) => [p.id, p.name]));
       const extraRev = Boolean(rest.extraRevenueEnabled);
+      const decodedVisualMode =
+        _mv === 1 || rawVisualMode === '25d'
+          ? ('25d' as const)
+          : _mv === 0 || rawVisualMode === '2d'
+            ? ('2d' as const)
+            : undefined;
       const inflated: LeagueState = {
         ...rest,
+        ...(decodedVisualMode ? { matchVisualMode: decodedVisualMode } : {}),
         clubs: Array.isArray(rest.clubs)
           ? (rest.clubs as CompactWireClub[]).map((c) =>
               inflateClubFromWire(c, playerNameById, extraRev)

@@ -15,6 +15,7 @@ import type {
   LeagueState,
   MarketBid,
   MatchRecord,
+  MatchVisualMode,
   Mentality,
   MinigameType,
   PackRewardItem,
@@ -172,6 +173,8 @@ import {
 import {
   applyMatchSettlement,
   getClubStartingXISlots,
+  getMatchDurationMinutesLabel,
+  getMatchVisualMode,
   getSynchronizedMatchMinute,
   REAL_MATCH_DURATION_MS,
   simulateDeterministicMatch,
@@ -560,6 +563,7 @@ export function processSeasonRolloverCareerCycle(
 export function createNewLeagueLobby(params: {
   leagueName: string;
   gameMode?: LeagueGameMode;
+  matchVisualMode?: MatchVisualMode;
   maxTeams: number;
   matchesPerDay: 1 | 2;
   matchHours?: string[];
@@ -578,6 +582,7 @@ export function createNewLeagueLobby(params: {
   crestPattern?: CrestPattern;
 }): LeagueState {
   const gameMode: LeagueGameMode = params.gameMode === 'arcade' ? 'arcade' : 'classic';
+  const matchVisualMode: MatchVisualMode = params.matchVisualMode === '2d' ? '2d' : '25d';
   const maxTeams = Math.max(10, Math.min(20, Math.round(params.maxTeams)));
   const marketSize = Math.max(10, Math.min(50, Math.round(params.marketSize)));
   const initialBudget =
@@ -635,6 +640,7 @@ export function createNewLeagueLobby(params: {
     adminId: params.adminId,
     status: 'lobby',
     gameMode,
+    matchVisualMode,
     arcadeReadyClubIds: [],
     maxTeams,
     matchesPerDay: params.matchesPerDay,
@@ -2760,6 +2766,10 @@ export function setLeagueGameMode(
   if (league.status === 'active') return league;
   const normalized: LeagueGameMode = gameMode === 'arcade' ? 'arcade' : 'classic';
   if ((league.gameMode ?? 'classic') === normalized) return league;
+  const durationLabel = getMatchDurationMinutesLabel({
+    gameMode: normalized,
+    matchVisualMode: getMatchVisualMode(league),
+  });
   return {
     ...league,
     gameMode: normalized,
@@ -2768,8 +2778,35 @@ export function setLeagueGameMode(
       makeFeed(
         'league',
         normalized === 'arcade'
-          ? 'Modo Arcade activado: Ready-Check entre amigos, partidos de 1 min y progresión de stats por rendimiento (sin minijuegos).'
+          ? `Modo Arcade activado: Ready-Check entre amigos, partidos de ${durationLabel} y progresión de stats por rendimiento (sin minijuegos).`
           : 'Modo Clásico activado: calendario por horario diario y centro de entrenamiento habilitado.'
+      ),
+      ...league.feed,
+    ].slice(0, 45),
+  };
+}
+
+export function setLeagueMatchVisualMode(
+  league: LeagueState,
+  matchVisualMode: MatchVisualMode
+): LeagueState {
+  // Editable in 'lobby' (preseason) and 'offseason' (between seasons); locked while season is 'active'
+  if (league.status === 'active') return league;
+  const normalized: MatchVisualMode = matchVisualMode === '25d' ? '25d' : '2d';
+  if (getMatchVisualMode(league) === normalized) return league;
+  const arcadeDurationLabel = getMatchDurationMinutesLabel({
+    gameMode: 'arcade',
+    matchVisualMode: normalized,
+  });
+  return {
+    ...league,
+    matchVisualMode: normalized,
+    feed: [
+      makeFeed(
+        'league',
+        normalized === '25d'
+          ? `Simulación visual cambiada a 2.5D Pixel-Art (6 min Clásico · ${arcadeDurationLabel} Arcade).`
+          : `Simulación visual cambiada a Básica 2D de fichas (6 min Clásico · ${arcadeDurationLabel} Arcade).`
       ),
       ...league.feed,
     ].slice(0, 45),
@@ -2790,6 +2827,7 @@ export function advanceArcadePhase(
   if (expectedPhase === 'prep') {
     const afterMarket = resolveDailyMarketAndRotate(league);
     const afterStart = startCurrentRoundMatches(afterMarket, nowMs);
+    const durationLabel = getMatchDurationMinutesLabel(league);
     return {
       ...afterStart,
       arcadeReadyClubIds: [],
@@ -2797,8 +2835,8 @@ export function advanceArcadePhase(
         makeFeed(
           'league',
           forcedByAdmin
-            ? `Modo Arcade: el administrador forzó la rotación de mercado y el inicio de la Jornada ${expectedRound} (1 min).`
-            : `Modo Arcade: ¡todos listos! Mercado rotado y Jornada ${expectedRound} en juego (1 min).`,
+            ? `Modo Arcade: el administrador forzó la rotación de mercado y el inicio de la Jornada ${expectedRound} (${durationLabel}).`
+            : `Modo Arcade: ¡todos listos! Mercado rotado y Jornada ${expectedRound} en juego (${durationLabel}).`,
           '_arcade_go'
         ),
         ...afterStart.feed,

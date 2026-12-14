@@ -1,604 +1,1084 @@
 import React, { useEffect, useRef } from 'react';
-import type { Club, FormationId, MatchEvent } from '../types/game';
-import { drawSoccerBall } from '../minigames/arcadeSprites';
+import type { Club, Player } from '../types/game';
+import type { VisualMatchEvent } from '../engine/matchVisualTimeline';
+import {
+  createInitialMatchSimState,
+  stepMatchSimulation,
+  triggerPostOverlayKickoff,
+  type MatchSimState,
+  type SimPlayerEntity,
+} from '../engine/matchPlayDirector';
+import {
+  buildMatchSpriteBank,
+  loadMatchVisualAssets,
+  type GkSpriteKey,
+  type MatchSpriteBank,
+  type OutfieldSpriteKey,
+  type RefRunSpriteKey,
+} from '../utils/matchSpritePalette';
+import {
+  computeClampedCameraTransform,
+  PLAYER_SPRITE_HEIGHT_RATIO,
+  projectToPitch,
+  STADIUM_BASE_H,
+  STADIUM_BASE_W,
+} from '../utils/matchProjection';
+import type { MatchSfxKey } from '../utils/matchAudio';
 
 export interface PitchSlotVisual {
   active: boolean;
   isSub?: boolean;
 }
 
-interface MatchPitchCanvasProps {
+export interface MatchPitchCanvasProps {
+  /** Unique immutable key per match viewing session (`${match.id}_${mode}`) */
+  matchKey: string;
   homeClub: Club;
   awayClub: Club;
-  latestEvent?: MatchEvent;
+  homePlayers?: Player[];
+  awayPlayers?: Player[];
+  homeLineupIds?: (string | null)[];
+  awayLineupIds?: (string | null)[];
+  /** Full deterministic enriched visual timeline (passed once per match) */
+  timeline: VisualMatchEvent[];
+  /** Total broadcast duration in real seconds (120 Arcade / 360 Classic) */
+  matchDurationSec: number;
+  /** Initial elapsed match seconds when joining a live Classic match mid-game */
+  initialMatchSec: number;
+  /** Live target simulation second driven by synchronized match clock */
+  targetMatchSec: number;
   homeRedCards: number;
   awayRedCards: number;
   homeSlotStates?: PitchSlotVisual[];
   awaySlotStates?: PitchSlotVisual[];
+  isArcade?: boolean;
   isPaused: boolean;
+  /** Triggered after Goal or Halftime overlay closes -> clean 220ms TV cut kickoff */
+  postOverlayKickoff?: { seq: number; team: 'home' | 'away' } | null;
+  onImpactAudio?: (sound: MatchSfxKey) => void;
+  onEventsRevealed?: (eventIds: string[]) => void;
+  onGoalOverlay?: (event: VisualMatchEvent) => void;
+  onHalftimeOverlay?: (event: VisualMatchEvent) => void;
+  onFulltimeReached?: () => void;
+  onHoldClockChange?: (hold: boolean) => void;
 }
 
-const PITCH_W = 740;
-const PITCH_H = 420;
-const PAD_X = 28;
-const PAD_Y = 22;
+const RUN_CYCLE: readonly OutfieldSpriteKey[] = ['run_mid', 'run_a', 'idle', 'run_b'];
+const REF_RUN_CYCLE: readonly RefRunSpriteKey[] = ['run_mid', 'run_a', 'idle', 'run_b'];
 
-interface TacticalPoint {
-  x: number; // 0..1 along pitch length (home attacks left -> right)
-  y: number; // 0..1 across pitch width
-  role: 'gk' | 'def' | 'mid' | 'fwd';
-  num: number;
+const GOAL_MOUTH_TOP_Y = 39;
+const GOAL_MOUTH_BOTTOM_Y = 61;
+const GOAL_HEIGHT_Z = 14.5;
+const GOAL_DEPTH_X = 4.6;
+
+function drawProjectedPolyline(
+  ctx: CanvasRenderingContext2D,
+  pts: [number, number][],
+  canvasW: number,
+  canvasH: number,
+  closePath = false
+): void {
+  if (pts.length === 0) return;
+  ctx.beginPath();
+  pts.forEach(([x, y], idx) => {
+    const p = projectToPitch(x, y, 0, canvasW, canvasH);
+    if (idx === 0) ctx.moveTo(p.sx, p.sy);
+    else ctx.lineTo(p.sx, p.sy);
+  });
+  if (closePath) ctx.closePath();
+  ctx.stroke();
+}
+
+function drawProjectedArc(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  rx: number,
+  ry: number,
+  startRad: number,
+  endRad: number,
+  segments: number,
+  canvasW: number,
+  canvasH: number
+): void {
+  ctx.beginPath();
+  for (let i = 0; i <= segments; i++) {
+    const a = startRad + ((endRad - startRad) * i) / segments;
+    const x = cx + Math.cos(a) * rx;
+    const y = cy + Math.sin(a) * ry;
+    const p = projectToPitch(x, y, 0, canvasW, canvasH);
+    if (i === 0) ctx.moveTo(p.sx, p.sy);
+    else ctx.lineTo(p.sx, p.sy);
+  }
+  ctx.stroke();
 }
 
 /**
- * Exact 11-player tactical coordinates (1 GK + 10 outfield) for every supported formation.
- * Home uses (x, y) attacking left -> right; Away mirrors to (1 - x, 1 - y) attacking right -> left.
+ * Renders mathematically projected white chalk lines onto `stadium-25d.webp`
+ * using `projectToPitch` so perspective matches the stadium trapezoid 1:1.
  */
-export const PITCH_FORMATIONS: Record<FormationId, TacticalPoint[]> = {
-  '4-4-2': [
-    { x: 0.06, y: 0.50, role: 'gk', num: 1 },
-    { x: 0.22, y: 0.16, role: 'def', num: 2 },
-    { x: 0.20, y: 0.39, role: 'def', num: 4 },
-    { x: 0.20, y: 0.61, role: 'def', num: 5 },
-    { x: 0.22, y: 0.84, role: 'def', num: 3 },
-    { x: 0.41, y: 0.16, role: 'mid', num: 7 },
-    { x: 0.39, y: 0.39, role: 'mid', num: 6 },
-    { x: 0.39, y: 0.61, role: 'mid', num: 8 },
-    { x: 0.41, y: 0.84, role: 'mid', num: 11 },
-    { x: 0.58, y: 0.37, role: 'fwd', num: 9 },
-    { x: 0.58, y: 0.63, role: 'fwd', num: 10 },
-  ],
-  '4-3-3': [
-    { x: 0.06, y: 0.50, role: 'gk', num: 1 },
-    { x: 0.22, y: 0.15, role: 'def', num: 2 },
-    { x: 0.20, y: 0.38, role: 'def', num: 4 },
-    { x: 0.20, y: 0.62, role: 'def', num: 5 },
-    { x: 0.22, y: 0.85, role: 'def', num: 3 },
-    { x: 0.39, y: 0.27, role: 'mid', num: 8 },
-    { x: 0.36, y: 0.50, role: 'mid', num: 6 },
-    { x: 0.39, y: 0.73, role: 'mid', num: 10 },
-    { x: 0.56, y: 0.18, role: 'fwd', num: 7 },
-    { x: 0.60, y: 0.50, role: 'fwd', num: 9 },
-    { x: 0.56, y: 0.82, role: 'fwd', num: 11 },
-  ],
-  '3-5-2': [
-    { x: 0.06, y: 0.50, role: 'gk', num: 1 },
-    { x: 0.21, y: 0.24, role: 'def', num: 4 },
-    { x: 0.19, y: 0.50, role: 'def', num: 5 },
-    { x: 0.21, y: 0.76, role: 'def', num: 3 },
-    { x: 0.39, y: 0.12, role: 'mid', num: 2 },
-    { x: 0.37, y: 0.33, role: 'mid', num: 6 },
-    { x: 0.42, y: 0.50, role: 'mid', num: 10 },
-    { x: 0.37, y: 0.67, role: 'mid', num: 8 },
-    { x: 0.39, y: 0.88, role: 'mid', num: 11 },
-    { x: 0.59, y: 0.37, role: 'fwd', num: 9 },
-    { x: 0.59, y: 0.63, role: 'fwd', num: 7 },
-  ],
-  '5-3-2': [
-    { x: 0.06, y: 0.50, role: 'gk', num: 1 },
-    { x: 0.24, y: 0.12, role: 'def', num: 2 },
-    { x: 0.19, y: 0.31, role: 'def', num: 4 },
-    { x: 0.18, y: 0.50, role: 'def', num: 5 },
-    { x: 0.19, y: 0.69, role: 'def', num: 6 },
-    { x: 0.24, y: 0.88, role: 'def', num: 3 },
-    { x: 0.39, y: 0.28, role: 'mid', num: 8 },
-    { x: 0.37, y: 0.50, role: 'mid', num: 14 },
-    { x: 0.39, y: 0.72, role: 'mid', num: 10 },
-    { x: 0.58, y: 0.37, role: 'fwd', num: 9 },
-    { x: 0.58, y: 0.63, role: 'fwd', num: 11 },
-  ],
-  '4-2-3-1': [
-    { x: 0.06, y: 0.50, role: 'gk', num: 1 },
-    { x: 0.21, y: 0.16, role: 'def', num: 2 },
-    { x: 0.19, y: 0.39, role: 'def', num: 4 },
-    { x: 0.19, y: 0.61, role: 'def', num: 5 },
-    { x: 0.21, y: 0.84, role: 'def', num: 3 },
-    { x: 0.34, y: 0.38, role: 'mid', num: 6 },
-    { x: 0.34, y: 0.62, role: 'mid', num: 8 },
-    { x: 0.48, y: 0.20, role: 'mid', num: 7 },
-    { x: 0.49, y: 0.50, role: 'mid', num: 10 },
-    { x: 0.48, y: 0.80, role: 'mid', num: 11 },
-    { x: 0.62, y: 0.50, role: 'fwd', num: 9 },
-  ],
-};
+function drawProjectedPitchLines(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number
+): void {
+  ctx.save();
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.72)';
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.80)';
+  ctx.lineWidth = Math.max(1.5, w * 0.0022);
+  ctx.lineJoin = 'round';
 
-function parseHexRgb(hex: string): [number, number, number] {
-  const clean = hex.replace('#', '').trim();
-  const full =
-    clean.length === 3
-      ? clean
-          .split('')
-          .map((c) => c + c)
-          .join('')
-      : clean.padEnd(6, '0').slice(0, 6);
-  const n = parseInt(full, 16);
-  if (Number.isNaN(n)) return [30, 41, 59];
-  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  // Outer pitch perimeter
+  drawProjectedPolyline(
+    ctx,
+    [
+      [0, 0],
+      [100, 0],
+      [100, 100],
+      [0, 100],
+    ],
+    w,
+    h,
+    true
+  );
+
+  // Halfway line
+  drawProjectedPolyline(
+    ctx,
+    [
+      [50, 0],
+      [50, 100],
+    ],
+    w,
+    h
+  );
+
+  // Center circle ellipse (logical radius 9.2 in X, 14.2 in Y to look circular in pitch proportions)
+  drawProjectedArc(ctx, 50, 50, 9.2, 14.2, 0, Math.PI * 2, 36, w, h);
+
+  // Center spot
+  const cSpot = projectToPitch(50, 50, 0, w, h);
+  ctx.beginPath();
+  ctx.ellipse(cSpot.sx, cSpot.sy, w * 0.0042, h * 0.0042, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Left penalty box (16.5% length, 58% width) & 6-yard box
+  drawProjectedPolyline(
+    ctx,
+    [
+      [0, 21],
+      [16.5, 21],
+      [16.5, 79],
+      [0, 79],
+    ],
+    w,
+    h
+  );
+  drawProjectedPolyline(
+    ctx,
+    [
+      [0, 35],
+      [6, 35],
+      [6, 65],
+      [0, 65],
+    ],
+    w,
+    h
+  );
+  const lPen = projectToPitch(11.5, 50, 0, w, h);
+  ctx.beginPath();
+  ctx.ellipse(lPen.sx, lPen.sy, w * 0.0034, h * 0.0034, 0, 0, Math.PI * 2);
+  ctx.fill();
+  drawProjectedArc(ctx, 11.5, 50, 8.2, 12.6, -0.92, 0.92, 18, w, h);
+
+  // Right penalty box & 6-yard box
+  drawProjectedPolyline(
+    ctx,
+    [
+      [100, 21],
+      [83.5, 21],
+      [83.5, 79],
+      [100, 79],
+    ],
+    w,
+    h
+  );
+  drawProjectedPolyline(
+    ctx,
+    [
+      [100, 35],
+      [94, 35],
+      [94, 65],
+      [100, 65],
+    ],
+    w,
+    h
+  );
+  const rPen = projectToPitch(88.5, 50, 0, w, h);
+  ctx.beginPath();
+  ctx.ellipse(rPen.sx, rPen.sy, w * 0.0034, h * 0.0034, 0, 0, Math.PI * 2);
+  ctx.fill();
+  drawProjectedArc(ctx, 88.5, 50, 8.2, 12.6, Math.PI - 0.92, Math.PI + 0.92, 18, w, h);
+
+  // 4 Corner arcs
+  drawProjectedArc(ctx, 0, 0, 2.2, 3.2, 0, Math.PI / 2, 8, w, h);
+  drawProjectedArc(ctx, 100, 0, 2.2, 3.2, Math.PI / 2, Math.PI, 8, w, h);
+  drawProjectedArc(ctx, 100, 100, 2.2, 3.2, Math.PI, Math.PI * 1.5, 8, w, h);
+  drawProjectedArc(ctx, 0, 100, 2.2, 3.2, Math.PI * 1.5, Math.PI * 2, 8, w, h);
+
+  ctx.restore();
 }
 
-function colorDist(a: string, b: string): number {
-  const [r1, g1, b1] = parseHexRgb(a);
-  const [r2, g2, b2] = parseHexRgb(b);
-  return Math.hypot(r1 - r2, g1 - g2, b1 - b2);
-}
+/**
+ * Draws a crisp 32-bit pixel-art 2.5D goal strictly projected through `projectToPitch(x, y, z)`
+ * so BOTH posts stand 100% vertically on the white goal line and the net extends straight back
+ * onto the grass (matching `mockup_referencia_visual.jpeg` and the metallic palette of
+ * `lamina_porteria.jpeg`), with dynamic physical net bulging on goal impact!
+ * - `pass = 'back'`: back net, roof net, far side net, rear support bars & far vertical post.
+ * - `pass = 'front'`: semi-transparent near side net, near vertical post & front crossbar.
+ */
+function drawGoal25D(
+  ctx: CanvasRenderingContext2D,
+  side: 'left' | 'right',
+  canvasW: number,
+  canvasH: number,
+  pass: 'back' | 'front',
+  bulge: { intensity: number; impactY: number } | null,
+  timeSec: number
+): void {
+  const goalX = side === 'left' ? 0 : 100;
+  const backDir = side === 'left' ? -1 : 1;
+  const yTop = GOAL_MOUTH_TOP_Y;
+  const yBot = GOAL_MOUTH_BOTTOM_Y;
+  const hFront = GOAL_HEIGHT_Z;
+  const hBack = GOAL_HEIGHT_Z * 0.88;
 
-function getLuminance(hex: string): number {
-  const [r, g, b] = parseHexRgb(hex);
-  return (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-}
+  // Dynamic net displacement for any (y, z) on the rear net when a goal hits!
+  const netPoint = (depthFrac: number, y: number, z: number) => {
+    let extraDepth = 0;
+    if (bulge && bulge.intensity > 0.02 && depthFrac > 0.2) {
+      const dy = (y - bulge.impactY) / 7.5;
+      const dz = (z - 5.5) / 6.5;
+      const gauss = Math.exp(-(dy * dy + dz * dz));
+      const ripple = 0.86 + 0.14 * Math.sin(timeSec * 28 - Math.abs(y - bulge.impactY) * 0.7);
+      extraDepth = bulge.intensity * 2.9 * gauss * ripple * depthFrac;
+    }
+    const x = goalX + backDir * (GOAL_DEPTH_X * depthFrac + extraDepth);
+    return projectToPitch(x, y, z, canvasW, canvasH);
+  };
 
-function resolveKitVisuals(homeClub: Club, awayClub: Club) {
-  const grass = '#1B6E3A';
-  const homeFill = homeClub.primaryColor;
-  const homeLum = getLuminance(homeFill);
-  const homeBorder = homeLum > 0.65 ? '#0F172A' : '#FFFFFF';
-  const homeNum = homeLum > 0.62 ? '#0F172A' : '#FFFFFF';
+  // Crisp 3-tone metallic pixel-art bar (dark #14201A outline + cool shadow + bright white core)
+  const drawPostBar = (
+    a: { sx: number; sy: number },
+    b: { sx: number; sy: number },
+    thickness: number
+  ) => {
+    ctx.lineCap = 'round';
+    // 1. Dark pixel-art outline
+    ctx.strokeStyle = '#14201A';
+    ctx.lineWidth = thickness + 2.4;
+    ctx.beginPath();
+    ctx.moveTo(a.sx, a.sy);
+    ctx.lineTo(b.sx, b.sy);
+    ctx.stroke();
+    // 2. Metallic cool blue-grey body
+    ctx.strokeStyle = '#C7D8E2';
+    ctx.lineWidth = thickness;
+    ctx.beginPath();
+    ctx.moveTo(a.sx, a.sy);
+    ctx.lineTo(b.sx, b.sy);
+    ctx.stroke();
+    // 3. Crisp bright white highlight stripe
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = Math.max(1.2, thickness * 0.46);
+    ctx.beginPath();
+    ctx.moveTo(a.sx - 0.5, a.sy - 0.5);
+    ctx.lineTo(b.sx - 0.5, b.sy - 0.5);
+    ctx.stroke();
+  };
 
-  // Pick a high-contrast away kit if away primary clashes with home OR blends into grass green
-  let awayFill = awayClub.primaryColor;
-  const clashesWithHome = colorDist(homeFill, awayFill) < 125;
-  const blendsWithGrass = colorDist(awayFill, grass) < 88;
+  const fTopBot = netPoint(0, yTop, 0);
+  const fTopTop = netPoint(0, yTop, hFront);
+  const fBotBot = netPoint(0, yBot, 0);
+  const fBotTop = netPoint(0, yBot, hFront);
+  const bTopBot = netPoint(1, yTop, 0);
+  const bTopTop = netPoint(1, yTop, hBack);
+  const bBotBot = netPoint(1, yBot, 0);
+  const bBotTop = netPoint(1, yBot, hBack);
 
-  if (clashesWithHome || blendsWithGrass) {
-    const candidates = [awayClub.secondaryColor, '#F8FAFC', '#FACC15', '#DC2626', '#2563EB'];
-    awayFill =
-      candidates.find(
-        (c) => colorDist(homeFill, c) >= 130 && colorDist(grass, c) >= 95
-      ) ?? '#F8FAFC';
+  ctx.save();
+  ctx.lineJoin = 'round';
+
+  if (pass === 'back') {
+    // 1. Subtle translucent net interior tint (keeps grass 100% visible through mesh)
+    ctx.fillStyle = 'rgba(230, 242, 248, 0.08)';
+    ctx.beginPath();
+    ctx.moveTo(bTopBot.sx, bTopBot.sy);
+    ctx.lineTo(bTopTop.sx, bTopTop.sy);
+    ctx.lineTo(bBotTop.sx, bBotTop.sy);
+    ctx.lineTo(bBotBot.sx, bBotBot.sy);
+    ctx.closePath();
+    ctx.fill();
+
+    // 2. Back vertical net mesh (follows bulge dynamically!)
+    ctx.strokeStyle = 'rgba(232, 242, 247, 0.52)';
+    ctx.lineWidth = 1.05;
+    const colsY = 10;
+    const rowsZ = 6;
+    for (let i = 0; i <= colsY; i++) {
+      const y = yTop + ((yBot - yTop) * i) / colsY;
+      ctx.beginPath();
+      for (let j = 0; j <= rowsZ; j++) {
+        const z = (hBack * j) / rowsZ;
+        const p = netPoint(1, y, z);
+        if (j === 0) ctx.moveTo(p.sx, p.sy);
+        else ctx.lineTo(p.sx, p.sy);
+      }
+      ctx.stroke();
+    }
+    for (let j = 0; j <= rowsZ; j++) {
+      const z = (hBack * j) / rowsZ;
+      ctx.beginPath();
+      for (let i = 0; i <= colsY; i++) {
+        const y = yTop + ((yBot - yTop) * i) / colsY;
+        const p = netPoint(1, y, z);
+        if (i === 0) ctx.moveTo(p.sx, p.sy);
+        else ctx.lineTo(p.sx, p.sy);
+      }
+      ctx.stroke();
+    }
+
+    // 3. Top roof net mesh
+    ctx.strokeStyle = 'rgba(235, 245, 250, 0.48)';
+    const depthCols = 4;
+    for (let d = 1; d < depthCols; d++) {
+      const df = d / depthCols;
+      const zRoof = hFront + (hBack - hFront) * df;
+      ctx.beginPath();
+      for (let i = 0; i <= colsY; i++) {
+        const y = yTop + ((yBot - yTop) * i) / colsY;
+        const p = netPoint(df, y, zRoof);
+        if (i === 0) ctx.moveTo(p.sx, p.sy);
+        else ctx.lineTo(p.sx, p.sy);
+      }
+      ctx.stroke();
+    }
+    for (let i = 0; i <= colsY; i++) {
+      const y = yTop + ((yBot - yTop) * i) / colsY;
+      const pFront = netPoint(0, y, hFront);
+      const pBack = netPoint(1, y, hBack);
+      ctx.beginPath();
+      ctx.moveTo(pFront.sx, pFront.sy);
+      ctx.lineTo(pBack.sx, pBack.sy);
+      ctx.stroke();
+    }
+
+    // 4. Far side net (y = yTop)
+    ctx.strokeStyle = 'rgba(225, 238, 245, 0.5)';
+    for (let d = 1; d <= depthCols; d++) {
+      const df = d / depthCols;
+      const zRoof = hFront + (hBack - hFront) * df;
+      const pb = netPoint(df, yTop, 0);
+      const pt = netPoint(df, yTop, zRoof);
+      ctx.beginPath();
+      ctx.moveTo(pb.sx, pb.sy);
+      ctx.lineTo(pt.sx, pt.sy);
+      ctx.stroke();
+    }
+    for (let j = 1; j < rowsZ; j++) {
+      const zf = (hFront * j) / rowsZ;
+      const zb = (hBack * j) / rowsZ;
+      const pf = netPoint(0, yTop, zf);
+      const pb = netPoint(1, yTop, zb);
+      ctx.beginPath();
+      ctx.moveTo(pf.sx, pf.sy);
+      ctx.lineTo(pb.sx, pb.sy);
+      ctx.stroke();
+    }
+
+    // 5. Ground & rear frame bars + far vertical post
+    drawPostBar(bTopBot, bBotBot, 2.2);
+    drawPostBar(fTopBot, bTopBot, 2.2);
+    drawPostBar(fTopTop, bTopTop, 2.2);
+    drawPostBar(bTopBot, bTopTop, 2.0);
+    drawPostBar(bBotBot, bBotTop, 2.0);
+    drawPostBar(bTopTop, bBotTop, 2.0);
+    drawPostBar(fTopBot, fTopTop, 4.0);
+  } else {
+    // FRONT PASS: near side net (y = yBot), near support bars, near vertical post & crossbar
+    const depthCols = 4;
+    const rowsZ = 6;
+    ctx.strokeStyle = 'rgba(235, 245, 250, 0.45)';
+    ctx.lineWidth = 1.05;
+    for (let d = 1; d < depthCols; d++) {
+      const df = d / depthCols;
+      const zRoof = hFront + (hBack - hFront) * df;
+      const pb = netPoint(df, yBot, 0);
+      const pt = netPoint(df, yBot, zRoof);
+      ctx.beginPath();
+      ctx.moveTo(pb.sx, pb.sy);
+      ctx.lineTo(pt.sx, pt.sy);
+      ctx.stroke();
+    }
+    for (let j = 1; j < rowsZ; j++) {
+      const zf = (hFront * j) / rowsZ;
+      const zb = (hBack * j) / rowsZ;
+      const pf = netPoint(0, yBot, zf);
+      const pb = netPoint(1, yBot, zb);
+      ctx.beginPath();
+      ctx.moveTo(pf.sx, pf.sy);
+      ctx.lineTo(pb.sx, pb.sy);
+      ctx.stroke();
+    }
+
+    drawPostBar(fBotBot, bBotBot, 2.4);
+    drawPostBar(fBotTop, bBotTop, 2.4);
+    drawPostBar(fBotBot, fBotTop, 4.4);
+    drawPostBar(fTopTop, fBotTop, 4.2);
   }
 
-  const awayLum = getLuminance(awayFill);
-  const awayBorder = awayLum > 0.65 ? '#0F172A' : '#FEF08A';
-  const awayNum = awayLum > 0.62 ? '#0F172A' : '#FFFFFF';
+  ctx.restore();
+}
 
-  return {
-    home: { fill: homeFill, border: homeBorder, text: homeNum, gkFill: '#0284C7', gkBorder: '#E0F2FE' },
-    away: { fill: awayFill, border: awayBorder, text: awayNum, gkFill: '#EA580C', gkBorder: '#FFEDD5' },
-  };
+function drawFloatingSurnamePill(
+  ctx: CanvasRenderingContext2D,
+  label: string,
+  cx: number,
+  topY: number,
+  accentHex: string,
+  isCarrier: boolean
+): void {
+  if (!label) return;
+  ctx.save();
+  ctx.font = `700 ${isCarrier ? 10 : 9}px "JetBrains Mono", ui-monospace, monospace`;
+  const textW = ctx.measureText(label).width;
+  const padX = 5;
+  const pillW = Math.ceil(textW + padX * 2);
+  const pillH = isCarrier ? 15 : 14;
+  const x = Math.round(cx - pillW / 2);
+  const y = Math.round(topY - pillH - 3);
+
+  ctx.fillStyle = isCarrier ? 'rgba(11, 20, 15, 0.88)' : 'rgba(11, 20, 15, 0.74)';
+  ctx.strokeStyle = isCarrier ? accentHex : 'rgba(148, 197, 165, 0.45)';
+  ctx.lineWidth = isCarrier ? 1.25 : 1;
+
+  ctx.beginPath();
+  ctx.roundRect(x, y, pillW, pillH, 3);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, cx, y + pillH / 2 + 0.5);
+  ctx.restore();
+}
+
+function drawCrowdFlashes(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  intensity: number,
+  timeSec: number
+): void {
+  if (intensity <= 0.02) return;
+  ctx.save();
+  const flashCount = 14;
+  for (let i = 0; i < flashCount; i++) {
+    const phase = (timeSec * 6.5 + i * 1.73) % 1;
+    const alpha = Math.max(0, 1 - phase * 2.4) * intensity * 0.9;
+    if (alpha <= 0.02) continue;
+    // Upper stand (0.14..0.24 Y) + side stands
+    const sidePick = i % 5;
+    let fx = 0;
+    let fy = 0;
+    if (sidePick === 0) {
+      fx = (0.02 + ((i * 0.07) % 0.08)) * w;
+      fy = (0.12 + ((i * 0.13) % 0.28)) * h;
+    } else if (sidePick === 1) {
+      fx = (0.90 + ((i * 0.06) % 0.08)) * w;
+      fy = (0.12 + ((i * 0.17) % 0.28)) * h;
+    } else {
+      fx = (0.14 + ((i * 0.19) % 0.72)) * w;
+      fy = (0.15 + ((i * 0.04) % 0.07)) * h;
+    }
+    const r = 2.5 + (1 - phase) * 5;
+    const grad = ctx.createRadialGradient(fx, fy, 0.5, fx, fy, r);
+    grad.addColorStop(0, `rgba(255, 255, 240, ${alpha})`);
+    grad.addColorStop(0.45, `rgba(254, 240, 138, ${alpha * 0.55})`);
+    grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(fx, fy, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
 }
 
 export const MatchPitchCanvas: React.FC<MatchPitchCanvasProps> = ({
+  matchKey,
   homeClub,
   awayClub,
-  latestEvent,
+  homePlayers = [],
+  awayPlayers = [],
+  homeLineupIds,
+  awayLineupIds,
+  timeline,
+  matchDurationSec,
+  initialMatchSec,
+  targetMatchSec,
   homeRedCards,
   awayRedCards,
   homeSlotStates,
   awaySlotStates,
+  isArcade = false,
   isPaused,
+  postOverlayKickoff = null,
+  onImpactAudio,
+  onEventsRevealed,
+  onGoalOverlay,
+  onHalftimeOverlay,
+  onFulltimeReached,
+  onHoldClockChange,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const stateRef = useRef({
-    latestEvent,
+  const spriteBankRef = useRef<MatchSpriteBank | null>(null);
+  const simRef = useRef<MatchSimState | null>(null);
+  const lastKickoffSeqRef = useRef<number>(0);
+  const lastHoldClockRef = useRef<boolean>(false);
+
+  // All reactive props live in a ref so the 60 FPS rAF loop NEVER restarts on React re-renders!
+  const propsRef = useRef({
+    homeClub,
+    awayClub,
+    homePlayers,
+    awayPlayers,
+    homeLineupIds,
+    awayLineupIds,
+    timeline,
+    matchDurationSec,
+    initialMatchSec,
+    targetMatchSec,
     homeRedCards,
     awayRedCards,
     homeSlotStates,
     awaySlotStates,
+    isArcade,
     isPaused,
+    postOverlayKickoff,
+    onImpactAudio,
+    onEventsRevealed,
+    onGoalOverlay,
+    onHalftimeOverlay,
+    onFulltimeReached,
+    onHoldClockChange,
   });
-  stateRef.current = {
-    latestEvent,
+  propsRef.current = {
+    homeClub,
+    awayClub,
+    homePlayers,
+    awayPlayers,
+    homeLineupIds,
+    awayLineupIds,
+    timeline,
+    matchDurationSec,
+    initialMatchSec,
+    targetMatchSec,
     homeRedCards,
     awayRedCards,
     homeSlotStates,
     awaySlotStates,
+    isArcade,
     isPaused,
+    postOverlayKickoff,
+    onImpactAudio,
+    onEventsRevealed,
+    onGoalOverlay,
+    onHalftimeOverlay,
+    onFulltimeReached,
+    onHoldClockChange,
   };
 
+  // Load & build HSL sprite bank once per club pair (untouched!)
+  useEffect(() => {
+    let cancelled = false;
+    void loadMatchVisualAssets()
+      .then((raw) => {
+        if (cancelled) return;
+        spriteBankRef.current = buildMatchSpriteBank(raw, homeClub, awayClub);
+      })
+      .catch((err) => {
+        console.warn('Match 2.5D sprites failed to load:', err);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    homeClub.id,
+    homeClub.primaryColor,
+    homeClub.secondaryColor,
+    awayClub.id,
+    awayClub.primaryColor,
+    awayClub.secondaryColor,
+  ]);
+
+  // Persistent 60 FPS continuous simulation & rendering loop — keyed STRICTLY on `matchKey` ONLY!
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const kits = resolveKitVisuals(homeClub, awayClub);
-    const homeFormation = PITCH_FORMATIONS[homeClub.tactics.formation] ?? PITCH_FORMATIONS['4-3-3'];
-    const awayFormation = PITCH_FORMATIONS[awayClub.tactics.formation] ?? PITCH_FORMATIONS['4-4-2'];
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    canvas.width = Math.round(STADIUM_BASE_W * dpr);
+    canvas.height = Math.round(STADIUM_BASE_H * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    const fieldW = PITCH_W - PAD_X * 2;
-    const fieldH = PITCH_H - PAD_Y * 2;
+    // Initialize `simRef` ONCE per `matchKey` (survives React StrictMode cleanly!)
+    if (!simRef.current || simRef.current.matchKey !== matchKey) {
+      const init = propsRef.current;
+      simRef.current = createInitialMatchSimState({
+        matchKey,
+        homeClub: init.homeClub,
+        awayClub: init.awayClub,
+        homePlayers: init.homePlayers,
+        awayPlayers: init.awayPlayers,
+        homeLineupIds: init.homeLineupIds,
+        awayLineupIds: init.awayLineupIds,
+        timeline: init.timeline,
+        isArcade: init.isArcade,
+        matchDurationSec: init.matchDurationSec,
+        initialMatchSec: init.initialMatchSec,
+      });
+      lastKickoffSeqRef.current = init.postOverlayKickoff?.seq ?? 0;
+      lastHoldClockRef.current = false;
+    }
 
+    let lastFrameMs = performance.now();
     let rafId = 0;
-    let ballX = PITCH_W / 2;
-    let ballY = PITCH_H / 2;
-    let ballSpin = 0;
-    let phase = 0;
 
-    // Smooth interpolated positions for all 11 home & 11 away players
-    const homePos = homeFormation.map((pt) => ({
-      x: PAD_X + pt.x * fieldW,
-      y: PAD_Y + pt.y * fieldH,
-    }));
-    const awayPos = awayFormation.map((pt) => ({
-      x: PAD_X + (1 - pt.x) * fieldW,
-      y: PAD_Y + (1 - pt.y) * fieldH,
-    }));
-
-    const drawGoalNet = (gx: number, gy: number, gw: number, gh: number) => {
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
-      ctx.fillRect(gx, gy, gw, gh);
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.32)';
-      ctx.lineWidth = 1;
-      for (let x = gx + 4; x < gx + gw; x += 5) {
-        ctx.beginPath();
-        ctx.moveTo(x, gy);
-        ctx.lineTo(x, gy + gh);
-        ctx.stroke();
-      }
-      for (let y = gy + 6; y < gy + gh; y += 8) {
-        ctx.beginPath();
-        ctx.moveTo(gx, y);
-        ctx.lineTo(gx + gw, y);
-        ctx.stroke();
-      }
-      ctx.strokeStyle = '#FFFFFF';
-      ctx.lineWidth = 2.5;
-      ctx.strokeRect(gx, gy, gw, gh);
-    };
-
-    const render = () => {
-      const {
-        latestEvent: ev,
-        homeRedCards: hRed,
-        awayRedCards: aRed,
-        homeSlotStates: hSlots,
-        awaySlotStates: aSlots,
-        isPaused: paused,
-      } = stateRef.current;
-
-      const targetX = PITCH_W / 2 + (ev?.ballZone ?? 0) * (fieldW * 0.46);
-      const targetY = PAD_Y + 18 + (ev?.ballY ?? 0.5) * (fieldH - 36);
-
-      if (!paused) {
-        const dx = targetX - ballX;
-        const dy = targetY - ballY;
-        ballX += dx * 0.115;
-        ballY += dy * 0.115;
-        ballSpin += Math.hypot(dx, dy) * 0.022 + 0.055;
-        phase += 0.075;
+    const renderFrame = (nowPerf: number) => {
+      const dt = Math.min(0.05, Math.max(0.004, (nowPerf - lastFrameMs) / 1000));
+      lastFrameMs = nowPerf;
+      const sim = simRef.current;
+      if (!sim) {
+        rafId = window.requestAnimationFrame(renderFrame);
+        return;
       }
 
-      // 1. Mowed stadium grass vertical stripes
-      const stripeCount = 14;
-      const stripeW = PITCH_W / stripeCount;
-      for (let i = 0; i < stripeCount; i++) {
-        ctx.fillStyle = i % 2 === 0 ? '#1C713C' : '#176233';
-        ctx.fillRect(i * stripeW, 0, stripeW + 1, PITCH_H);
-      }
+      const p = propsRef.current;
 
-      // Subtle stadium vignette around outer border
-      ctx.strokeStyle = 'rgba(0, 0, 0, 0.22)';
-      ctx.lineWidth = 16;
-      ctx.strokeRect(0, 0, PITCH_W, PITCH_H);
-
-      // 2. Crisp pitch chalk markings
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.78)';
-      ctx.lineWidth = 2;
-      ctx.strokeRect(PAD_X, PAD_Y, fieldW, fieldH);
-
-      // Halfway line, center circle & center spot
-      ctx.beginPath();
-      ctx.moveTo(PITCH_W / 2, PAD_Y);
-      ctx.lineTo(PITCH_W / 2, PITCH_H - PAD_Y);
-      ctx.stroke();
-
-      ctx.beginPath();
-      ctx.arc(PITCH_W / 2, PITCH_H / 2, 54, 0, Math.PI * 2);
-      ctx.stroke();
-
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
-      ctx.beginPath();
-      ctx.arc(PITCH_W / 2, PITCH_H / 2, 3.5, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Penalty boxes, 6-yard boxes, penalty spots & D-arcs
-      const boxW = 94;
-      const boxH = 196;
-      const boxY = (PITCH_H - boxH) / 2;
-      const sixW = 34;
-      const sixH = 104;
-      const sixY = (PITCH_H - sixH) / 2;
-
-      // Left (Home) penalty area
-      ctx.strokeRect(PAD_X, boxY, boxW, boxH);
-      ctx.strokeRect(PAD_X, sixY, sixW, sixH);
-      ctx.beginPath();
-      ctx.arc(PAD_X + 68, PITCH_H / 2, 3, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.beginPath();
-      ctx.arc(PAD_X + 68, PITCH_H / 2, 42, -0.64, 0.64);
-      ctx.stroke();
-
-      // Right (Away) penalty area
-      ctx.strokeRect(PITCH_W - PAD_X - boxW, boxY, boxW, boxH);
-      ctx.strokeRect(PITCH_W - PAD_X - sixW, sixY, sixW, sixH);
-      ctx.beginPath();
-      ctx.arc(PITCH_W - PAD_X - 68, PITCH_H / 2, 3, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.beginPath();
-      ctx.arc(PITCH_W - PAD_X - 68, PITCH_H / 2, 42, Math.PI - 0.64, Math.PI + 0.64);
-      ctx.stroke();
-
-      // Corner arcs
-      const cr = 10;
-      ctx.beginPath();
-      ctx.arc(PAD_X, PAD_Y, cr, 0, Math.PI / 2);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(PITCH_W - PAD_X, PAD_Y, cr, Math.PI / 2, Math.PI);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(PITCH_W - PAD_X, PITCH_H - PAD_Y, cr, Math.PI, Math.PI * 1.5);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(PAD_X, PITCH_H - PAD_Y, cr, Math.PI * 1.5, Math.PI * 2);
-      ctx.stroke();
-
-      // Detailed goals with net cross-hatching
-      const goalH = 74;
-      const goalY = (PITCH_H - goalH) / 2;
-      drawGoalNet(PAD_X - 15, goalY, 15, goalH);
-      drawGoalNet(PITCH_W - PAD_X, goalY, 15, goalH);
-
-      // 3. Compute dynamic tactical team positions (respecting empty slots, red cards, and live injury subs)
-      const zone = ev?.ballZone ?? 0;
-      const ballYNorm = ev?.ballY ?? 0.5;
-      const defaultHomeSlots: PitchSlotVisual[] = homeFormation.map((_, idx) => ({
-        active: idx < Math.max(7, 11 - hRed),
-      }));
-      const defaultAwaySlots: PitchSlotVisual[] = awayFormation.map((_, idx) => ({
-        active: idx < Math.max(7, 11 - aRed),
-      }));
-      const effHomeSlots = hSlots && hSlots.length === homeFormation.length ? hSlots : defaultHomeSlots;
-      const effAwaySlots = aSlots && aSlots.length === awayFormation.length ? aSlots : defaultAwaySlots;
-      const homeActiveCount = effHomeSlots.filter((s) => s.active).length;
-      const awayActiveCount = effAwaySlots.filter((s) => s.active).length;
-      const homeHasPossession = ev?.team === 'home';
-      const awayHasPossession = ev?.team === 'away';
-
-      const computeTeamTargets = (
-        formation: TacticalPoint[],
-        isHome: boolean,
-        slotStates: PitchSlotVisual[],
-        inPossession: boolean
-      ) => {
-        const targets: { slotIdx: number; x: number; y: number; pt: TacticalPoint; isSub: boolean }[] = [];
-        const dir = isHome ? 1 : -1;
-        const attackPush = inPossession ? 0.045 * dir : -0.025 * dir;
-
-        for (let i = 0; i < formation.length; i++) {
-          if (!slotStates[i]?.active) continue;
-          const pt = formation[i];
-          const baseX = isHome ? pt.x : 1 - pt.x;
-          const baseY = isHome ? pt.y : 1 - pt.y;
-
-          let shiftX = 0;
-          let shiftY = 0;
-          if (pt.role === 'gk') {
-            shiftX = zone * 0.025;
-            shiftY = (ballYNorm - 0.5) * 0.14;
-          } else {
-            const roleWeight = pt.role === 'def' ? 0.16 : pt.role === 'mid' ? 0.24 : 0.28;
-            shiftX = zone * roleWeight + attackPush;
-            shiftY = (ballYNorm - 0.5) * 0.16;
-          }
-
-          const clampedX = Math.max(0.045, Math.min(0.955, baseX + shiftX));
-          const clampedY = Math.max(0.08, Math.min(0.92, baseY + shiftY));
-          targets.push({
-            slotIdx: i,
-            x: PAD_X + clampedX * fieldW + Math.cos(phase + i * 1.1) * 1.8,
-            y: PAD_Y + clampedY * fieldH + Math.sin(phase * 1.1 + i * 1.4) * 2.2,
-            pt,
-            isSub: Boolean(slotStates[i]?.isSub),
-          });
-        }
-        return targets;
-      };
-
-      const homeTargets = computeTeamTargets(homeFormation, true, effHomeSlots, homeHasPossession);
-      const awayTargets = computeTeamTargets(awayFormation, false, effAwaySlots, awayHasPossession);
-
-      // Find nearest outfield player of the possessing team to act as ball carrier
-      let homeCarrierSlotIdx = -1;
-      let awayCarrierSlotIdx = -1;
-      const findNearestOutfield = (
-        targets: { slotIdx: number; x: number; y: number; pt: TacticalPoint }[]
-      ) => {
-        let bestTargetIdx = -1;
-        let bestDist = Infinity;
-        for (let i = 0; i < targets.length; i++) {
-          if (targets[i].pt.role === 'gk') continue;
-          const d = Math.hypot(targets[i].x - ballX, targets[i].y - ballY);
-          if (d < bestDist) {
-            bestDist = d;
-            bestTargetIdx = i;
-          }
-        }
-        return bestTargetIdx;
-      };
-
-      if (homeHasPossession) {
-        const idx = findNearestOutfield(homeTargets);
-        if (idx >= 0) {
-          homeCarrierSlotIdx = homeTargets[idx].slotIdx;
-          homeTargets[idx].x += (ballX - homeTargets[idx].x) * 0.45;
-          homeTargets[idx].y += (ballY - homeTargets[idx].y) * 0.45;
-        }
-      } else if (awayHasPossession) {
-        const idx = findNearestOutfield(awayTargets);
-        if (idx >= 0) {
-          awayCarrierSlotIdx = awayTargets[idx].slotIdx;
-          awayTargets[idx].x += (ballX - awayTargets[idx].x) * 0.45;
-          awayTargets[idx].y += (ballY - awayTargets[idx].y) * 0.45;
-        }
-      }
-
-      // Interpolate positions smoothly (calibrated for 6-minute real-time match pace)
-      if (!paused) {
-        homeTargets.forEach((t) => {
-          homePos[t.slotIdx].x += (t.x - homePos[t.slotIdx].x) * 0.105;
-          homePos[t.slotIdx].y += (t.y - homePos[t.slotIdx].y) * 0.105;
-        });
-        awayTargets.forEach((t) => {
-          awayPos[t.slotIdx].x += (t.x - awayPos[t.slotIdx].x) * 0.105;
-          awayPos[t.slotIdx].y += (t.y - awayPos[t.slotIdx].y) * 0.105;
-        });
-      }
-
-      // 4. Draw highlight trajectory ray on shot / goal / penalty / save
+      // Trigger clean 220ms TV-cut kickoff after Goal / Halftime overlay closes
       if (
-        ev &&
-        (ev.kind === 'goal' ||
-          ev.kind === 'penalty_goal' ||
-          ev.kind === 'penalty_missed' ||
-          ev.kind === 'shot_saved' ||
-          ev.kind === 'shot_missed')
+        p.postOverlayKickoff &&
+        p.postOverlayKickoff.seq !== lastKickoffSeqRef.current
       ) {
-        const goalX = ev.team === 'home' ? PITCH_W - PAD_X : PAD_X;
-        const goalCenterY = PITCH_H / 2;
-        const isGoal = ev.kind === 'goal' || ev.kind === 'penalty_goal';
-        ctx.strokeStyle = isGoal ? '#FDE047' : 'rgba(255, 255, 255, 0.75)';
-        ctx.lineWidth = isGoal ? 3.5 : 2.5;
-        ctx.setLineDash([7, 5]);
-        ctx.beginPath();
-        ctx.moveTo(ballX, ballY);
-        ctx.lineTo(goalX, goalCenterY);
-        ctx.stroke();
-        ctx.setLineDash([]);
-
-        ctx.strokeStyle = isGoal ? '#FDE047' : '#38BDF8';
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.arc(ballX, ballY, 15 + Math.abs(Math.sin(phase * 2.2)) * 11, 0, Math.PI * 2);
-        ctx.stroke();
+        lastKickoffSeqRef.current = p.postOverlayKickoff.seq;
+        triggerPostOverlayKickoff(sim, p.postOverlayKickoff.team);
       }
 
-      // 5. Render players with drop shadows, kit numbers, goalkeeper differentiation, sub ring & possession halo
-      const drawPlayers = (
-        positions: { x: number; y: number }[],
-        targets: { slotIdx: number; pt: TacticalPoint; isSub: boolean }[],
-        kit: typeof kits.home,
-        carrierSlotIdx: number
-      ) => {
-        for (let i = 0; i < targets.length; i++) {
-          const { slotIdx, pt, isSub } = targets[i];
-          const { x, y } = positions[slotIdx];
-          const isGk = pt.role === 'gk';
-          const isCarrier = slotIdx === carrierSlotIdx;
+      // Active slots (11 vs 11 exact unless red cards / empty slots exist)
+      const homeActiveSlots: boolean[] =
+        p.homeSlotStates && p.homeSlotStates.length === 11
+          ? p.homeSlotStates.map((s) => s.active)
+          : sim.home.map((_, i) => i < Math.max(7, 11 - p.homeRedCards));
+      const awayActiveSlots: boolean[] =
+        p.awaySlotStates && p.awaySlotStates.length === 11
+          ? p.awaySlotStates.map((s) => s.active)
+          : sim.away.map((_, i) => i < Math.max(7, 11 - p.awayRedCards));
 
-          // Active ball carrier pulsing possession halo
-          if (isCarrier) {
-            const haloR = 15 + Math.sin(phase * 2.5) * 3;
-            ctx.fillStyle = 'rgba(253, 224, 71, 0.24)';
-            ctx.beginPath();
-            ctx.arc(x, y, haloR, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.strokeStyle = 'rgba(253, 224, 71, 0.85)';
-            ctx.lineWidth = 2;
-            ctx.beginPath();
-            ctx.arc(x, y, haloR, 0, Math.PI * 2);
-            ctx.stroke();
-          }
+      // Step continuous 60 FPS physics & state machine
+      const stepOut = stepMatchSimulation(sim, dt, {
+        targetMatchSec: p.targetMatchSec,
+        isPaused: p.isPaused,
+        homeActiveSlots,
+        awayActiveSlots,
+      });
 
-          // Ground shadow
-          ctx.fillStyle = 'rgba(0, 0, 0, 0.34)';
-          ctx.beginPath();
-          ctx.ellipse(x, y + 8, 9.5, 4.5, 0, 0, Math.PI * 2);
-          ctx.fill();
-
-          // Token body
-          ctx.fillStyle = isGk ? kit.gkFill : kit.fill;
-          ctx.beginPath();
-          ctx.arc(x, y, 10.5, 0, Math.PI * 2);
-          ctx.fill();
-
-          // Contrast ring (cyan accent when substituted on for an injured player)
-          ctx.strokeStyle = isSub ? '#38BDF8' : isGk ? kit.gkBorder : kit.border;
-          ctx.lineWidth = isCarrier ? 2.6 : isSub ? 2.4 : 2;
-          ctx.stroke();
-
-          // Subtle top specular dot
-          ctx.fillStyle = 'rgba(255, 255, 255, 0.2)';
-          ctx.beginPath();
-          ctx.arc(x - 3, y - 3.5, 3, 0, Math.PI * 2);
-          ctx.fill();
-
-          // Shirt number (subbed players get 12+ squad number visual cue)
-          ctx.fillStyle = isGk ? '#FFFFFF' : kit.text;
-          ctx.font = '700 9px "JetBrains Mono", monospace';
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(String(isSub ? pt.num + 11 : pt.num), x, y + 0.5);
+      // Emit one-shot callbacks cleanly to MatchSimulatorModal
+      if (stepOut.holdMatchClock !== lastHoldClockRef.current) {
+        lastHoldClockRef.current = stepOut.holdMatchClock;
+        p.onHoldClockChange?.(stepOut.holdMatchClock);
+      }
+      if (!p.isPaused) {
+        for (const sfx of stepOut.sounds) {
+          p.onImpactAudio?.(sfx);
         }
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'alphabetic';
+        if (stepOut.revealedEventIds.length > 0) {
+          p.onEventsRevealed?.(stepOut.revealedEventIds);
+        }
+        if (stepOut.goalOverlayEvent) {
+          p.onGoalOverlay?.(stepOut.goalOverlayEvent);
+        }
+        if (stepOut.halftimeOverlayEvent) {
+          p.onHalftimeOverlay?.(stepOut.halftimeOverlayEvent);
+        }
+        if (stepOut.fulltimeReached) {
+          p.onFulltimeReached?.();
+        }
+      }
+
+      // -----------------------------------------------------------------------
+      // RENDER PIPELINE (CAMERA -> STADIUM -> LINES -> SHADOWS -> Y-SORT -> LABELS -> FX)
+      // -----------------------------------------------------------------------
+      const bank = spriteBankRef.current;
+      const W = STADIUM_BASE_W;
+      const H = STADIUM_BASE_H;
+      const timeSec = sim.simTimeSec;
+      const b = sim.ball;
+      const hideLooseBall = b.mode === 'HELD_BY_GK';
+
+      ctx.save();
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.imageSmoothingEnabled = false;
+
+      // Apply clamped camera zoom + micro screen-shake
+      const cam = computeClampedCameraTransform(sim.camZoom, sim.camFocusX, sim.camFocusY, W, H);
+      const shakeX =
+        sim.shakeTimer > 0
+          ? Math.sin(nowPerf * 0.085) * sim.shakeAmp * (sim.shakeTimer / 0.28)
+          : 0;
+      const shakeY =
+        sim.shakeTimer > 0
+          ? Math.cos(nowPerf * 0.11) * sim.shakeAmp * 0.7 * (sim.shakeTimer / 0.28)
+          : 0;
+
+      ctx.translate(cam.translateX + shakeX, cam.translateY + shakeY);
+      ctx.scale(cam.zoom, cam.zoom);
+
+      // LAYER 1: Stadium 2.5D background + projected white chalk lines
+      if (bank?.stadium) {
+        ctx.drawImage(bank.stadium, 0, 0, W, H);
+      } else {
+        ctx.fillStyle = '#1B6E3A';
+        ctx.fillRect(0, 0, W, H);
+      }
+      drawProjectedPitchLines(ctx, W, H);
+
+      // LAYER 2: Ground carrier ring + elliptical shadows under every entity & ball
+      const activeCarrier = b.carrier ?? b.passTarget;
+      if (activeCarrier) {
+        const cEnt =
+          activeCarrier.team === 'home'
+            ? sim.home[activeCarrier.slotIdx]
+            : sim.away[activeCarrier.slotIdx];
+        if (cEnt && cEnt.active) {
+          const cp = projectToPitch(cEnt.x, cEnt.y, 0, W, H);
+          ctx.save();
+          ctx.strokeStyle = b.carrier
+            ? 'rgba(86, 211, 130, 0.75)'
+            : 'rgba(148, 197, 165, 0.45)';
+          ctx.fillStyle = b.carrier
+            ? 'rgba(86, 211, 130, 0.16)'
+            : 'rgba(148, 197, 165, 0.08)';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.ellipse(cp.sx, cp.groundY, 16 * cp.depthScale, 6.5 * cp.depthScale, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+
+      const drawShadow = (x: number, y: number, rx: number, ry: number, alpha = 0.36) => {
+        const proj = projectToPitch(x, y, 0, W, H);
+        ctx.fillStyle = `rgba(7, 18, 12, ${alpha})`;
+        ctx.beginPath();
+        ctx.ellipse(proj.sx, proj.groundY + 1, rx * proj.depthScale, ry * proj.depthScale, 0, 0, Math.PI * 2);
+        ctx.fill();
       };
 
-      drawPlayers(homePos, homeTargets, kits.home, homeCarrierSlotIdx);
-      drawPlayers(awayPos, awayTargets, kits.away, awayCarrierSlotIdx);
+      for (const e of sim.home) {
+        if (e.active) drawShadow(e.x, e.y, 12, 4.8);
+      }
+      for (const e of sim.away) {
+        if (e.active) drawShadow(e.x, e.y, 12, 4.8);
+      }
+      drawShadow(sim.referee.x, sim.referee.y, 11, 4.4);
 
-      // 6. Real classic black-and-white rotating soccer ball with drop shadow
-      drawSoccerBall(ctx, ballX, ballY, 8.5, ballSpin, true);
+      if (!hideLooseBall) {
+        const zFactor = Math.max(0.42, 1 - b.z * 0.032);
+        drawShadow(b.x, b.y, 8 * zFactor, 3.4 * zFactor, 0.4 * zFactor);
+      }
 
-      // 7. Compact subtle corner legend showing team colors & formations
-      ctx.fillStyle = 'rgba(11, 20, 16, 0.72)';
-      ctx.fillRect(PAD_X + 6, PITCH_H - PAD_Y - 24, 152, 18);
-      ctx.fillRect(PITCH_W - PAD_X - 158, PITCH_H - PAD_Y - 24, 152, 18);
+      // Goal back-net pass (drawn behind entities inside the 6-yard box & behind entering ball)
+      const leftBulge =
+        sim.goalBulge?.side === 'left'
+          ? { intensity: sim.goalBulge.intensity, impactY: sim.goalBulge.impactY }
+          : null;
+      const rightBulge =
+        sim.goalBulge?.side === 'right'
+          ? { intensity: sim.goalBulge.intensity, impactY: sim.goalBulge.impactY }
+          : null;
 
-      ctx.fillStyle = kits.home.fill;
-      ctx.beginPath();
-      ctx.arc(PAD_X + 16, PITCH_H - PAD_Y - 15, 4.5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = kits.home.border;
-      ctx.lineWidth = 1.2;
-      ctx.stroke();
-      ctx.fillStyle = '#E2ECE6';
-      ctx.font = '700 10px "JetBrains Mono", monospace';
-      ctx.fillText(
-        `${homeClub.shortName} · ${homeClub.tactics.formation} (${homeActiveCount})`,
-        PAD_X + 25,
-        PITCH_H - PAD_Y - 11.5
+      drawGoal25D(ctx, 'left', W, H, 'back', leftBulge, timeSec);
+      drawGoal25D(ctx, 'right', W, H, 'back', rightBulge, timeSec);
+
+      // LAYER 3: Y-Sorted draw list (22 players + referee + ball)
+      type DrawItem = {
+        sortY: number;
+        draw: () => void;
+      };
+      const drawList: DrawItem[] = [];
+      const baseSpriteH = H * PLAYER_SPRITE_HEIGHT_RATIO;
+
+      const pushPlayerDraw = (ent: SimPlayerEntity, isGk: boolean) => {
+        const proj = projectToPitch(ent.x, ent.y, 0, W, H);
+        const speed = Math.hypot(ent.vx, ent.vy);
+
+        drawList.push({
+          sortY: proj.groundY,
+          draw: () => {
+            if (!bank) {
+              ctx.fillStyle =
+                ent.team === 'home' ? p.homeClub.primaryColor : p.awayClub.primaryColor;
+              ctx.beginPath();
+              ctx.arc(proj.sx, proj.groundY - 12, 8 * proj.depthScale, 0, Math.PI * 2);
+              ctx.fill();
+              return;
+            }
+
+            let spriteCanvas: HTMLCanvasElement;
+            let bobY = 0;
+
+            if (isGk) {
+              const gkSet = ent.team === 'home' ? bank.homeGk : bank.awayGk;
+              const gkKey: GkSpriteKey =
+                ent.forcedPose === 'gk_dive' ||
+                ent.forcedPose === 'gk_catch' ||
+                ent.forcedPose === 'gk_idle'
+                  ? ent.forcedPose
+                  : 'gk_idle';
+              spriteCanvas = gkSet[gkKey];
+            } else {
+              const set =
+                ent.team === 'home'
+                  ? bank.homeOutfield[ent.variant]
+                  : bank.awayOutfield[ent.variant];
+              let key: OutfieldSpriteKey = 'idle';
+              if (
+                ent.forcedPose &&
+                ent.forcedPose !== 'gk_idle' &&
+                ent.forcedPose !== 'gk_dive' &&
+                ent.forcedPose !== 'gk_catch'
+              ) {
+                key = ent.forcedPose;
+              } else if (speed >= 1.8) {
+                const step = Math.floor(ent.animPhase) % RUN_CYCLE.length;
+                key = RUN_CYCLE[step];
+                bobY = step % 2 === 1 ? -1.2 : 0;
+              }
+              spriteCanvas = set[key];
+            }
+
+            const scale = (baseSpriteH * proj.depthScale) / 218;
+            const dw = spriteCanvas.width * scale;
+            const dh = spriteCanvas.height * scale;
+
+            ctx.save();
+            ctx.translate(Math.round(proj.sx), Math.round(proj.groundY + bobY));
+            if (ent.facing === -1) ctx.scale(-1, 1);
+            ctx.drawImage(spriteCanvas, -dw / 2, -dh + 2 * proj.depthScale, dw, dh);
+            ctx.restore();
+          },
+        });
+      };
+
+      sim.home.forEach((e, i) => {
+        if (e.active) pushPlayerDraw(e, i === 0);
+      });
+      sim.away.forEach((e, i) => {
+        if (e.active) pushPlayerDraw(e, i === 0);
+      });
+
+      // Push live Referee
+      {
+        const ref = sim.referee;
+        const rp = projectToPitch(ref.x, ref.y, 0, W, H);
+        const rSpd = Math.hypot(ref.vx, ref.vy);
+        drawList.push({
+          sortY: rp.groundY,
+          draw: () => {
+            if (!bank) return;
+            let sprite: HTMLCanvasElement | HTMLImageElement;
+            let bobY = 0;
+            if (ref.mode === 'yellow_card') {
+              sprite = bank.refYellowCard;
+            } else if (ref.mode === 'red_card') {
+              sprite = bank.refRedCard;
+            } else if (rSpd >= 1.8) {
+              const step = Math.floor(ref.animPhase) % REF_RUN_CYCLE.length;
+              sprite = bank.refRun[REF_RUN_CYCLE[step]];
+              bobY = step % 2 === 1 ? -1 : 0;
+            } else {
+              sprite = bank.refRun.idle;
+            }
+            const sw = 'naturalWidth' in sprite ? sprite.naturalWidth : sprite.width;
+            const sh = 'naturalHeight' in sprite ? sprite.naturalHeight : sprite.height;
+            const scale = (baseSpriteH * 0.96 * rp.depthScale) / 218;
+            const dw = sw * scale;
+            const dh = sh * scale;
+            ctx.save();
+            ctx.translate(Math.round(rp.sx), Math.round(rp.groundY + bobY));
+            if (ref.facing === -1) ctx.scale(-1, 1);
+            ctx.drawImage(sprite, -dw / 2, -dh + 2 * rp.depthScale, dw, dh);
+            ctx.restore();
+          },
+        });
+      }
+
+      // Push 3D Ball (drawn at elevated `sy = groundY - zLift` with velocity rotation)
+      if (!hideLooseBall) {
+        const bp = projectToPitch(b.x, b.y, b.z, W, H);
+        drawList.push({
+          sortY: bp.groundY + 0.5,
+          draw: () => {
+            const ballSize = Math.max(10, 15 * bp.depthScale * (1 + b.z * 0.012));
+            ctx.save();
+            ctx.translate(bp.sx, bp.sy - ballSize * 0.45);
+            ctx.rotate(b.rot);
+            if (bank?.ball) {
+              ctx.drawImage(bank.ball, -ballSize / 2, -ballSize / 2, ballSize, ballSize);
+            } else {
+              ctx.fillStyle = '#FFFFFF';
+              ctx.beginPath();
+              ctx.arc(0, 0, ballSize / 2, 0, Math.PI * 2);
+              ctx.fill();
+            }
+            ctx.restore();
+          },
+        });
+      }
+
+      drawList.sort((a, bItem) => a.sortY - bItem.sortY);
+      for (const item of drawList) {
+        item.draw();
+      }
+
+      // Goal foreground near-post & crossbar pass (so ball entering net visually goes behind near post)
+      drawGoal25D(ctx, 'left', W, H, 'front', leftBulge, timeSec);
+      drawGoal25D(ctx, 'right', W, H, 'front', rightBulge, timeSec);
+
+      // LAYER 4: Floating surname labels (max 2-3 active: carrier, receiver, pressing defender)
+      const labelQueue: { ent: SimPlayerEntity; isCarrier: boolean }[] = [];
+      if (b.carrier) {
+        const list = b.carrier.team === 'home' ? sim.home : sim.away;
+        const e = list[b.carrier.slotIdx];
+        if (e?.active) labelQueue.push({ ent: e, isCarrier: true });
+      }
+      if (b.passTarget) {
+        const list = b.passTarget.team === 'home' ? sim.home : sim.away;
+        const e = list[b.passTarget.slotIdx];
+        if (e?.active && !labelQueue.some((l) => l.ent === e)) {
+          labelQueue.push({ ent: e, isCarrier: false });
+        }
+      }
+      if (sim.pressingSlot && labelQueue.length < 3) {
+        const list = sim.pressingSlot.team === 'home' ? sim.home : sim.away;
+        const e = list[sim.pressingSlot.slotIdx];
+        if (
+          e?.active &&
+          !labelQueue.some((l) => l.ent === e) &&
+          Math.hypot(e.x - b.x, e.y - b.y) < 16
+        ) {
+          labelQueue.push({ ent: e, isCarrier: false });
+        }
+      }
+
+      for (const item of labelQueue) {
+        const proj = projectToPitch(item.ent.x, item.ent.y, 0, W, H);
+        const headTopY = proj.groundY - baseSpriteH * 0.92 * proj.depthScale;
+        const accent =
+          item.ent.team === 'home'
+            ? bank?.kits.home.primary ?? p.homeClub.primaryColor
+            : bank?.kits.away.primary ?? p.awayClub.primaryColor;
+        drawFloatingSurnamePill(ctx, item.ent.surname, proj.sx, headTopY, accent, item.isCarrier);
+      }
+
+      // LAYER 5: Stadium camera flash sparkles on goals / big saves / woodwork
+      if (sim.crowdFlashIntensity > 0.02) {
+        drawCrowdFlashes(ctx, W, H, sim.crowdFlashIntensity, timeSec);
+      }
+
+      ctx.restore();
+
+      // Subtle 220ms broadcast TV-cut fade overlay for set pieces (Kickoff, Corner, Free Kick, Penalty)
+      if (sim.cutFadeAlpha > 0.01) {
+        ctx.save();
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.fillStyle = `rgba(7, 15, 11, ${sim.cutFadeAlpha.toFixed(3)})`;
+        ctx.fillRect(0, 0, W, H);
+        ctx.restore();
+      }
+
+      // Compact live kit legend bar (subtle bottom-left/right overlay showing exact active kit colors & 11v11 count)
+      const homeActiveCount = sim.home.filter((s) => s.active).length;
+      const awayActiveCount = sim.away.filter((s) => s.active).length;
+      ctx.save();
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const pillY = H - 24;
+      const drawKitBadge = (
+        x: number,
+        alignRight: boolean,
+        shortName: string,
+        color: string,
+        activeCount: number
+      ) => {
+        const text = `${shortName} · ${activeCount}`;
+        ctx.font = '700 11px "JetBrains Mono", ui-monospace, monospace';
+        const tw = ctx.measureText(text).width;
+        const bw = tw + 24;
+        const bx = alignRight ? x - bw : x;
+        ctx.fillStyle = 'rgba(11, 20, 15, 0.78)';
+        ctx.strokeStyle = 'rgba(148, 197, 165, 0.28)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.roundRect(bx, pillY, bw, 18, 4);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.arc(bx + 9, pillY + 9, 4, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = '#EDF5F0';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(text, bx + 17, pillY + 9.5);
+      };
+
+      drawKitBadge(
+        10,
+        false,
+        p.homeClub.shortName,
+        bank?.kits.home.primary ?? p.homeClub.primaryColor,
+        homeActiveCount
       );
-
-      ctx.fillStyle = kits.away.fill;
-      ctx.beginPath();
-      ctx.arc(PITCH_W - PAD_X - 148, PITCH_H - PAD_Y - 15, 4.5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = kits.away.border;
-      ctx.lineWidth = 1.2;
-      ctx.stroke();
-      ctx.fillStyle = '#E2ECE6';
-      ctx.fillText(
-        `${awayClub.shortName} · ${awayClub.tactics.formation} (${awayActiveCount})`,
-        PITCH_W - PAD_X - 139,
-        PITCH_H - PAD_Y - 11.5
+      drawKitBadge(
+        W - 10,
+        true,
+        p.awayClub.shortName,
+        bank?.kits.away.primary ?? p.awayClub.primaryColor,
+        awayActiveCount
       );
+      ctx.restore();
 
-      rafId = requestAnimationFrame(render);
+      rafId = window.requestAnimationFrame(renderFrame);
     };
 
-    rafId = requestAnimationFrame(render);
-    return () => cancelAnimationFrame(rafId);
-  }, [
-    awayClub.primaryColor,
-    awayClub.secondaryColor,
-    awayClub.shortName,
-    awayClub.tactics.formation,
-    homeClub.primaryColor,
-    homeClub.secondaryColor,
-    homeClub.shortName,
-    homeClub.tactics.formation,
-  ]);
+    rafId = window.requestAnimationFrame(renderFrame);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+    };
+  }, [matchKey]);
 
   return (
     <canvas
       ref={canvasRef}
-      width={PITCH_W}
-      height={PITCH_H}
-      data-testid="match-pitch-canvas"
-      className="w-full h-auto block"
+      data-testid="match-pitch-25d-canvas"
+      className="w-full h-auto block aspect-[16/10] bg-[#0B140F]"
+      aria-label="Retransmisión 2.5D pixel-art del partido"
     />
   );
 };
-

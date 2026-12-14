@@ -2,6 +2,7 @@ import type {
   ActiveConsumableEffect,
   Club,
   ClubLoan,
+  LeagueGameMode,
   LeagueState,
   MatchAnalytics,
   MatchEconomicsBreakdown,
@@ -10,6 +11,7 @@ import type {
   MatchPlayerRating,
   MatchRecord,
   MatchTeamStats,
+  MatchVisualMode,
   Mentality,
   Player,
   PlayerStats,
@@ -57,8 +59,52 @@ import {
 } from '../config/careerBalance';
 import { getClubStaffLevel, STAFF_EFFECT_TABLES } from '../config/staffBalance';
 
-export const REAL_MATCH_DURATION_MS = 6 * 60 * 1000; // 6 real minutes (360s) = 94 match minutes (~3.83s/match min)
-export const ARCADE_MATCH_DURATION_MS = 60 * 1000; // 1 real minute (60s) = 94 match minutes (~0.64s/match min)
+export const CLASSIC_MATCH_DURATION_SEC = 360; // 6 real minutes = 94 match minutes (~3.83s/match min)
+export const ARCADE_2D_MATCH_DURATION_SEC = 60; // 1 real minute in classic 2D tokens mode
+export const ARCADE_25D_MATCH_DURATION_SEC = 120; // 2 real minutes in 2.5D pixel-art mode
+export const ARCADE_MATCH_DURATION_SEC = ARCADE_25D_MATCH_DURATION_SEC;
+export const REAL_MATCH_DURATION_MS = CLASSIC_MATCH_DURATION_SEC * 1000;
+export const ARCADE_MATCH_DURATION_MS = ARCADE_MATCH_DURATION_SEC * 1000;
+
+export type MatchDurationConfigLike =
+  | Pick<LeagueState, 'gameMode' | 'matchVisualMode'>
+  | {
+      gameMode?: LeagueGameMode;
+      matchVisualMode?: MatchVisualMode;
+    }
+  | null
+  | undefined;
+
+/**
+ * Resolves the effective match visual simulation mode (`'2d'` or `'25d'`).
+ * Legacy leagues without the field resolve cleanly to `'2d'`.
+ */
+export function getMatchVisualMode(config?: MatchDurationConfigLike): MatchVisualMode {
+  return config?.matchVisualMode === '25d' ? '25d' : '2d';
+}
+
+/**
+ * Returns the real-world broadcast duration in seconds for a league configuration:
+ * - Classic mode: always 360s (6 min) in both '2d' and '25d'.
+ * - Arcade mode: 60s (1 min) in '2d', 120s (2 min) in '25d'.
+ */
+export function getMatchDurationSec(config?: MatchDurationConfigLike): number {
+  if (config?.gameMode !== 'arcade') {
+    return CLASSIC_MATCH_DURATION_SEC;
+  }
+  return getMatchVisualMode(config) === '25d'
+    ? ARCADE_25D_MATCH_DURATION_SEC
+    : ARCADE_2D_MATCH_DURATION_SEC;
+}
+
+export function getMatchDurationMs(config?: MatchDurationConfigLike): number {
+  return getMatchDurationSec(config) * 1000;
+}
+
+export function getMatchDurationMinutesLabel(config?: MatchDurationConfigLike): string {
+  const mins = Math.round(getMatchDurationSec(config) / 60);
+  return `${mins} min`;
+}
 export const TOTAL_MATCH_MINUTES = 94;
 export const MAX_INJURY_SUBS_PER_TEAM = 5;
 export const MIN_PLAYERS_TO_START_MATCH = 7;

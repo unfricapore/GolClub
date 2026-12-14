@@ -1559,6 +1559,7 @@ export function createDemoLeagueState(
     inviteCode: 'GOL-OFI26',
     adminId: userId,
     status: 'active',
+    matchVisualMode: '25d',
     maxTeams: 10,
     matchesPerDay: 2,
     matchHours: ['13:00', '20:00'],
