@@ -6032,3 +6032,183 @@ test('getEnergyBandInfo and EnergyBar map exactly to the 4 ENERGY_BALANCE bands 
   assert.equal(sampleProg.statChips.length, 2);
   assert.equal(sampleProg.statChips[0].label, 'ATQ');
 });
+
+test('Berger double round-robin schedule: exact integrity, balanced H/A per leg, max streak <= 2 across seam (N=10..20), and fresh deterministic draw per season (T1/T2/T3)', () => {
+  const sizes = [10, 12, 14, 16, 18, 20] as const;
+  const baseTs = Date.UTC(2026, 8, 1, 18, 0, 0);
+
+  const verifySchedule = (
+    clubIds: string[],
+    matches: ReturnType<typeof generateRoundRobinSchedule>,
+    label: string
+  ) => {
+    const n = clubIds.length;
+    const singleLeg = n - 1;
+    const totalRounds = singleLeg * 2;
+    const matchesPerRound = n / 2;
+
+    assert.equal(matches.length, n * singleLeg, `${label}: total matches`);
+
+    const byRound = new Map<number, typeof matches>();
+    for (const m of matches) {
+      assert.notEqual(m.homeClubId, m.awayClubId, `${label}: no self-match`);
+      assert.ok(m.round >= 1 && m.round <= totalRounds, `${label}: valid round ${m.round}`);
+      const list = byRound.get(m.round) ?? [];
+      list.push(m);
+      byRound.set(m.round, list);
+    }
+
+    assert.equal(byRound.size, totalRounds, `${label}: exact round count`);
+
+    const orderedPairs = new Set<string>();
+    const teamVenues = new Map<string, ('H' | 'A')[]>();
+    for (const id of clubIds) teamVenues.set(id, []);
+
+    for (let r = 1; r <= totalRounds; r++) {
+      const rnd = byRound.get(r)!;
+      assert.equal(rnd.length, matchesPerRound, `${label}: R${r} match count`);
+      const seenInRound = new Set<string>();
+      for (const m of rnd) {
+        assert.ok(!seenInRound.has(m.homeClubId), `${label}: R${r} duplicate home ${m.homeClubId}`);
+        assert.ok(!seenInRound.has(m.awayClubId), `${label}: R${r} duplicate away ${m.awayClubId}`);
+        seenInRound.add(m.homeClubId);
+        seenInRound.add(m.awayClubId);
+
+        const pairKey = `${m.homeClubId}->${m.awayClubId}`;
+        assert.ok(!orderedPairs.has(pairKey), `${label}: duplicate ordered fixture ${pairKey}`);
+        orderedPairs.add(pairKey);
+
+        teamVenues.get(m.homeClubId)!.push('H');
+        teamVenues.get(m.awayClubId)!.push('A');
+      }
+      assert.equal(seenInRound.size, n, `${label}: R${r} covers all clubs`);
+    }
+
+    // Every ordered pair (A, B) with A !== B appears exactly once
+    assert.equal(orderedPairs.size, n * (n - 1), `${label}: complete double round-robin`);
+
+    // Strictly mirrored second leg: J(m + r) inverts Jr
+    for (let r = 1; r <= singleLeg; r++) {
+      const leg1Sig = byRound
+        .get(r)!
+        .map((m) => `${m.homeClubId}>${m.awayClubId}`)
+        .sort();
+      const leg2InvSig = byRound
+        .get(r + singleLeg)!
+        .map((m) => `${m.awayClubId}>${m.homeClubId}`)
+        .sort();
+      assert.deepEqual(leg2InvSig, leg1Sig, `${label}: R${r + singleLeg} strictly mirrors R${r}`);
+    }
+
+    // Home/Away balance per leg + max consecutive streak <= 2 across full season (including seam)
+    const minLegHome = Math.floor(singleLeg / 2);
+    const maxLegHome = Math.ceil(singleLeg / 2);
+
+    for (const id of clubIds) {
+      const seq = teamVenues.get(id)!;
+      assert.equal(seq.length, totalRounds, `${label}: ${id} plays every round`);
+
+      const leg1Home = seq.slice(0, singleLeg).filter((v) => v === 'H').length;
+      const leg2Home = seq.slice(singleLeg).filter((v) => v === 'H').length;
+      assert.ok(
+        leg1Home >= minLegHome && leg1Home <= maxLegHome,
+        `${label}: ${id} leg1 home=${leg1Home} outside [${minLegHome}..${maxLegHome}]`
+      );
+      assert.ok(
+        leg2Home >= minLegHome && leg2Home <= maxLegHome,
+        `${label}: ${id} leg2 home=${leg2Home} outside [${minLegHome}..${maxLegHome}]`
+      );
+      assert.equal(leg1Home + leg2Home, singleLeg, `${label}: ${id} total home=${singleLeg}`);
+
+      let maxHomeStreak = 0;
+      let maxAwayStreak = 0;
+      let curStreak = 0;
+      let curVenue: 'H' | 'A' | null = null;
+      for (const v of seq) {
+        if (v === curVenue) {
+          curStreak += 1;
+        } else {
+          curVenue = v;
+          curStreak = 1;
+        }
+        if (v === 'H' && curStreak > maxHomeStreak) maxHomeStreak = curStreak;
+        if (v === 'A' && curStreak > maxAwayStreak) maxAwayStreak = curStreak;
+      }
+      assert.ok(
+        maxHomeStreak <= 2 && maxAwayStreak <= 2,
+        `${label}: ${id} streak violation (H=${maxHomeStreak}, A=${maxAwayStreak}) in ${seq.join('')}`
+      );
+    }
+  };
+
+  // 1-3. Verify Berger guarantees for every supported even league size (N = 10, 12, 14, 16, 18, 20)
+  for (const n of sizes) {
+    const clubIds = Array.from({ length: n }, (_, i) => `club_${String(i + 1).padStart(2, '0')}`);
+    for (const season of [1, 2, 3]) {
+      const schedule = generateRoundRobinSchedule(
+        clubIds,
+        season,
+        1,
+        baseTs,
+        ['20:00'],
+        `lg_berger_${n}`
+      );
+      verifySchedule(clubIds, schedule, `N=${n} S=${season}`);
+    }
+  }
+
+  // 4. Verify determinism & distinct draws across Season 1, 2, and 3
+  const clubs10 = Array.from({ length: 10 }, (_, i) => `club_${String(i + 1).padStart(2, '0')}`);
+  const s1a = generateRoundRobinSchedule(clubs10, 1, 1, baseTs, ['20:00'], 'lg_seasons_check');
+  const s1b = generateRoundRobinSchedule(clubs10, 1, 1, baseTs, ['20:00'], 'lg_seasons_check');
+  const s2 = generateRoundRobinSchedule(clubs10, 2, 1, baseTs, ['20:00'], 'lg_seasons_check');
+  const s3 = generateRoundRobinSchedule(clubs10, 3, 1, baseTs, ['20:00'], 'lg_seasons_check');
+
+  const fullSig = (ms: typeof s1a) => ms.map((m) => `${m.round}:${m.homeClubId}>${m.awayClubId}`).join(';');
+  const r1Sig = (ms: typeof s1a) =>
+    ms
+      .filter((m) => m.round === 1)
+      .map((m) => `${m.homeClubId}>${m.awayClubId}`)
+      .sort()
+      .join('|');
+
+  assert.equal(fullSig(s1a), fullSig(s1b), 'Same (leagueId, season) must be 100% deterministic');
+  assert.notEqual(fullSig(s1a), fullSig(s2), 'Season 2 must have a different schedule from Season 1');
+  assert.notEqual(fullSig(s2), fullSig(s3), 'Season 3 must have a different schedule from Season 2');
+  assert.notEqual(fullSig(s1a), fullSig(s3), 'Season 3 must have a different schedule from Season 1');
+  assert.notEqual(r1Sig(s1a), r1Sig(s2), 'Season 2 Round 1 pairings must differ from Season 1');
+  assert.notEqual(r1Sig(s2), r1Sig(s3), 'Season 3 Round 1 pairings must differ from Season 2');
+
+  // 5. End-to-end startLeagueSeason transition (lobby T1 -> offseason T2 -> offseason T3)
+  const lobby = createNewLeagueLobby({
+    leagueName: 'Liga Berger Multi-Temp',
+    maxTeams: 10,
+    matchesPerDay: 1,
+    marketSize: 16,
+    adminId: 'u_berger_admin',
+    managerName: 'Admin Berger',
+    clubName: 'CD Berger',
+    primaryColor: '#15803D',
+    secondaryColor: '#FFFFFF',
+  });
+
+  const t1 = startLeagueSeason(lobby);
+  const t2 = startLeagueSeason({ ...t1, status: 'offseason', currentSeason: 2 });
+  const t3 = startLeagueSeason({ ...t2, status: 'offseason', currentSeason: 3 });
+
+  const clubIds = t1.clubs.map((c) => c.id);
+  verifySchedule(clubIds, t1.matches, 'startLeagueSeason T1');
+  verifySchedule(clubIds, t2.matches, 'startLeagueSeason T2');
+  verifySchedule(clubIds, t3.matches, 'startLeagueSeason T3');
+
+  assert.notEqual(r1Sig(t1.matches), r1Sig(t2.matches), 'startLeagueSeason T2 redraws Round 1');
+  assert.notEqual(r1Sig(t2.matches), r1Sig(t3.matches), 'startLeagueSeason T3 redraws Round 1');
+  assert.ok(
+    t2.matches.some((m) => m.round === 1 && m.id === t2.featuredMatchId),
+    'T2 recalculates featuredMatchId on the new Round 1 schedule'
+  );
+  assert.ok(
+    t3.matches.some((m) => m.round === 1 && m.id === t3.featuredMatchId),
+    'T3 recalculates featuredMatchId on the new Round 1 schedule'
+  );
+});

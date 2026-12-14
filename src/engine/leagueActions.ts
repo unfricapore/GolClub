@@ -1233,7 +1233,8 @@ export function startLeagueSeason(league: LeagueState): LeagueState {
     league.currentSeason,
     league.matchesPerDay,
     firstMatchMs,
-    league.matchHours
+    league.matchHours,
+    league.id
   );
   const totalRounds = (finalClubs.length - 1) * 2;
 
