@@ -54,6 +54,7 @@ import {
   approvePendingMember,
   cancelDirectTransferOffer,
   cancelMarketBid,
+  catchUpClassicLeagueRounds,
   chooseYouthTrialPlayer,
   claimConsumablePackChoice,
   completeCurrentRound,
@@ -61,10 +62,13 @@ import {
   discardClubConsumable,
   getArcadeRequiredReadyClubs,
   getArcadeRoundPhase,
+  getClassicRoundWindow,
   isArcadeLeague,
+  isClassicLiveLocked,
   leaveLeague,
   openPendingClubPack,
   placeBlindMarketBid,
+  prepareClassicLiveMatchForView,
   recordMinigameAttempt,
   rejectOrRemoveMember,
   repayBankLoanEarly,
@@ -141,6 +145,15 @@ import { FranchiseStayModal } from './components/FranchiseStayModal';
 import { PackOpeningModal } from './components/packs/PackOpeningModal';
 import { ConsumablePackModal } from './components/consumables/ConsumablePackModal';
 import { warmupPackAudio } from './utils/packAudio';
+import { getTrustedNow, startTrustedClockMonitor } from './utils/trustedClock';
+import {
+  getSpoilerProtectedRounds,
+  getUnseenFinishedClubMatches,
+  loadSeenMatchIds,
+  loadSpoilerFreePreference,
+  saveSeenMatchIds,
+  saveSpoilerFreePreference,
+} from './utils/spoilerShield';
 import { sfx } from './components/AudioFx';
 
 const TABS: {
@@ -207,8 +220,13 @@ export default function App() {
     skipAnimation: boolean;
   } | null>(null);
   const [activeMinigame, setActiveMinigame] = useState<MinigameType | null>(null);
-  const [activeMatchId, setActiveMatchId] = useState<string | null>(null);
-  const [nowMs, setNowMs] = useState(Date.now());
+  const [activeMatchModal, setActiveMatchModal] = useState<{
+    matchId: string;
+    mode: 'default' | 'replay';
+  } | null>(null);
+  const [nowMs, setNowMs] = useState(() => getTrustedNow());
+  const [spoilerFreeEnabled, setSpoilerFreeEnabled] = useState(false);
+  const [seenMatchIds, setSeenMatchIds] = useState<Set<string>>(() => new Set());
 
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [syncToast, setSyncToast] = useState<SyncToast | null>(null);
@@ -217,6 +235,8 @@ export default function App() {
   const busyActionRef = useRef<string | null>(null);
   const lastSyncCheckRef = useRef<number>(0);
   const listenerDisconnectedRef = useRef<boolean>(false);
+  const classicCatchUpInFlightRef = useRef<boolean>(false);
+  const classicCatchUpLastAttemptRef = useRef<{ key: string; at: number } | null>(null);
 
   const showToast = useCallback((kind: 'error' | 'info', message: string) => {
     setSyncToast({ id: Date.now(), kind, message });
@@ -232,10 +252,14 @@ export default function App() {
     return () => window.clearTimeout(t);
   }, [syncToast]);
 
-  // Tick clock for persistent header countdown
+  // Trusted anti-cheat server-synced clock monitor + 1s UI tick
   useEffect(() => {
-    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
-    return () => window.clearInterval(id);
+    const stopMonitor = startTrustedClockMonitor();
+    const id = window.setInterval(() => setNowMs(getTrustedNow()), 1000);
+    return () => {
+      window.clearInterval(id);
+      stopMonitor();
+    };
   }, []);
 
   const enterDemoMode = useCallback((managerName: string) => {
@@ -475,6 +499,97 @@ export default function App() {
     if (mail.length === 0) return 0;
     return mail.filter((m) => !readMailIds.has(m.id)).length;
   }, [myClub?.mailbox, readMailIds]);
+
+  // Anti-Spoiler preference & seen match IDs (100% localStorage, 0 Firestore writes)
+  useEffect(() => {
+    if (!user?.uid) {
+      setSpoilerFreeEnabled(false);
+      return;
+    }
+    setSpoilerFreeEnabled(loadSpoilerFreePreference(user.uid));
+  }, [user?.uid]);
+
+  useEffect(() => {
+    if (!activeLeague?.id || !user?.uid) {
+      setSeenMatchIds(new Set());
+      return;
+    }
+    setSeenMatchIds(loadSeenMatchIds(activeLeague.id, user.uid, activeLeague.currentSeason));
+  }, [activeLeague?.id, activeLeague?.currentSeason, user?.uid]);
+
+  const handleMarkMatchesSeen = useCallback(
+    (matchIds: string[]) => {
+      const lg = activeLeagueRef.current;
+      const uid = user?.uid;
+      if (!lg || !uid || matchIds.length === 0) return;
+      setSeenMatchIds((prev) => {
+        let changed = false;
+        const next = new Set(prev);
+        for (const id of matchIds) {
+          if (!next.has(id)) {
+            next.add(id);
+            changed = true;
+          }
+        }
+        if (!changed) return prev;
+        saveSeenMatchIds(lg.id, uid, lg.currentSeason, next);
+        return next;
+      });
+    },
+    [user?.uid]
+  );
+
+  const unseenFinishedMatches = useMemo(() => {
+    if (!spoilerFreeEnabled || !activeLeague || !myClub) return [];
+    return getUnseenFinishedClubMatches(activeLeague, myClub.id, seenMatchIds);
+  }, [activeLeague, myClub, seenMatchIds, spoilerFreeEnabled]);
+
+  const spoilerProtectedRounds = useMemo(
+    () =>
+      activeLeague && myClub
+        ? getSpoilerProtectedRounds(activeLeague, myClub.id, spoilerFreeEnabled, seenMatchIds)
+        : new Set<number>(),
+    [activeLeague, myClub, seenMatchIds, spoilerFreeEnabled]
+  );
+
+  const handleToggleSpoilerFree = useCallback(() => {
+    const uid = user?.uid;
+    const lg = activeLeagueRef.current;
+    if (!uid) return;
+    setSpoilerFreeEnabled((prev) => {
+      const next = !prev;
+      saveSpoilerFreePreference(uid, next);
+      // When enabling Anti-Spoiler, mark already-finished club matches in the current season as seen
+      // so old results are not retroactively hidden.
+      if (next && lg) {
+        const club = lg.clubs.find((c) => c.userId === uid && !c.isBot);
+        if (club) {
+          const alreadyFinishedIds = lg.matches
+            .filter(
+              (m) =>
+                m.season === lg.currentSeason &&
+                m.status === 'finished' &&
+                (m.homeClubId === club.id || m.awayClubId === club.id)
+            )
+            .map((m) => m.id);
+          if (alreadyFinishedIds.length > 0) {
+            setSeenMatchIds((prevSeen) => {
+              const merged = new Set(prevSeen);
+              for (const id of alreadyFinishedIds) merged.add(id);
+              saveSeenMatchIds(lg.id, uid, lg.currentSeason, merged);
+              return merged;
+            });
+          }
+        }
+      }
+      return next;
+    });
+  }, [user?.uid]);
+
+  const handleRevealAllSpoilers = useCallback(() => {
+    if (unseenFinishedMatches.length === 0) return;
+    handleMarkMatchesSeen(unseenFinishedMatches.map((m) => m.id));
+  }, [handleMarkMatchesSeen, unseenFinishedMatches]);
 
   /**
    * Authoritative league state mutator:
@@ -1071,6 +1186,10 @@ export default function App() {
       const lg = activeLeagueRef.current;
       const uid = user?.uid;
       if (!lg || !uid) return false;
+      if (isClassicLiveLocked(lg, getTrustedNow(), Boolean(user?.isDemo))) {
+        showToast('info', 'Partido en curso · Cambios bloqueados hasta el final.');
+        return false;
+      }
       const myClubObj = lg.clubs.find((c) => c.userId === uid && !c.isBot);
       if (!myClubObj) return false;
 
@@ -1110,6 +1229,10 @@ export default function App() {
       const lg = activeLeagueRef.current;
       const uid = user?.uid;
       if (!lg || !uid) return false;
+      if (isClassicLiveLocked(lg, getTrustedNow(), Boolean(user?.isDemo))) {
+        showToast('info', 'Partido en curso · Cambios bloqueados hasta el final.');
+        return false;
+      }
       const myClubObj = lg.clubs.find((c) => c.userId === uid && !c.isBot);
       if (!myClubObj) return false;
 
@@ -1429,57 +1552,149 @@ export default function App() {
     }
   };
 
-  const activeMatchObj = useMemo(
-    () => activeLeague?.matches.find((m) => m.id === activeMatchId) ?? null,
-    [activeLeague, activeMatchId]
+  // Arcade Mode, Classic Real-Clock Window & Dynamic Club Tab visibility
+  const isArcade = Boolean(activeLeague && isArcadeLeague(activeLeague));
+  const classicWindow = useMemo(
+    () => (activeLeague ? getClassicRoundWindow(activeLeague, nowMs) : null),
+    [activeLeague, nowMs]
+  );
+  const classicLiveLocked = useMemo(
+    () =>
+      Boolean(
+        activeLeague && isClassicLiveLocked(activeLeague, nowMs, Boolean(user?.isDemo))
+      ),
+    [activeLeague, nowMs, user?.isDemo]
   );
 
-  // Opens Match Center modal; when forceStart=true ("Adelantar jornada (Test)"), requires strict Admin confirmation in DB
-  const handleOpenMatch = (match: MatchRecord, forceStart = false) => {
-    if (forceStart && match.status === 'scheduled') {
-      const isAdminCheck = Boolean(user?.isDemo) || activeLeague?.adminId === user?.uid;
-      if (!isAdminCheck) {
-        showToast('error', 'Solo el administrador de la liga puede adelantar la jornada.');
-        return;
-      }
-      void (async () => {
-        const ok = await mutateActiveLeague(
-          (lg) => startCurrentRoundMatches(lg, Date.now()),
-          {
-            conflictMode: 'strict_conflict',
-            requireAdmin: true,
-            actionKey: 'advance_round',
-          }
-        );
-        if (ok) {
-          setActiveMatchId(match.id);
-        }
-      })();
+  // Close active training minigame immediately if Classic live kickoff locks edits
+  useEffect(() => {
+    if (classicLiveLocked && activeMinigame) {
+      setActiveMinigame(null);
+      showToast('info', 'Partido en curso · Entrenamientos bloqueados hasta el final.');
+    }
+  }, [activeMinigame, classicLiveLocked, showToast]);
+
+  // Silent atomic Classic auto-settlement & multi-round catch-up (online Classic only; 0 banners, 0 toasts)
+  useEffect(() => {
+    if (!user || user.isDemo) return;
+    if (!activeLeague || activeLeague.status !== 'active' || isArcade) return;
+    if (!classicWindow || classicWindow.window !== 'due_settle') return;
+    if (classicCatchUpInFlightRef.current) return;
+
+    const attemptKey = `${activeLeague.id}_${activeLeague.stateVersion || 1}_${activeLeague.currentRound}`;
+    const lastAttempt = classicCatchUpLastAttemptRef.current;
+    const nowWall = Date.now();
+    if (lastAttempt && lastAttempt.key === attemptKey && nowWall - lastAttempt.at < 5000) {
       return;
     }
-    setActiveMatchId(match.id);
-  };
+
+    classicCatchUpInFlightRef.current = true;
+    classicCatchUpLastAttemptRef.current = { key: attemptKey, at: nowWall };
+
+    const targetLeagueId = activeLeague.id;
+    const expectedVersion = activeLeague.stateVersion || 1;
+    const knownLocalClubs = activeLeague.clubs;
+    const currentUid = user.uid;
+
+    void (async () => {
+      try {
+        const result = await commitCloudLeagueMutation({
+          leagueId: targetLeagueId,
+          currentUid,
+          expectedVersion,
+          knownLocalClubs,
+          conflictMode: 'merge_retry',
+          actionName: 'classic_auto_catchup',
+          updater: (cur) => catchUpClassicLeagueRounds(cur, getTrustedNow()).league,
+        });
+        if (result.ok && result.league) {
+          const committed = result.league;
+          confirmedLeaguesRef.current.set(committed.id, committed);
+          setLeagues((prevList) =>
+            prevList.map((l) => (l.id === committed.id ? committed : l))
+          );
+        }
+      } catch (err) {
+        console.warn('Silent Classic catch-up deferred:', err);
+      } finally {
+        classicCatchUpInFlightRef.current = false;
+      }
+    })();
+  }, [activeLeague, classicWindow, isArcade, user]);
+
+  const activeMatchObj = useMemo(() => {
+    if (!activeLeague || !activeMatchModal) return null;
+    const raw = activeLeague.matches.find((m) => m.id === activeMatchModal.matchId) ?? null;
+    if (!raw) return null;
+    if (
+      activeMatchModal.mode !== 'replay' &&
+      !user?.isDemo &&
+      !isArcade &&
+      raw.status === 'scheduled' &&
+      raw.season === activeLeague.currentSeason &&
+      raw.round === activeLeague.currentRound &&
+      classicWindow?.window === 'live'
+    ) {
+      return prepareClassicLiveMatchForView(activeLeague, raw.id) ?? raw;
+    }
+    return raw;
+  }, [activeLeague, activeMatchModal, classicWindow?.window, isArcade, nowMs, user?.isDemo]);
+
+  // Opens Match Center modal; supports Replay mode (0 Firestore writes) and Admin force-start
+  const handleOpenMatch = useCallback(
+    (match: MatchRecord, forceStart = false, mode: 'default' | 'replay' = 'default') => {
+      if (mode === 'replay') {
+        setActiveMatchModal({ matchId: match.id, mode: 'replay' });
+        return;
+      }
+      if (forceStart && match.status === 'scheduled') {
+        const lg = activeLeagueRef.current;
+        const isAdminCheck = Boolean(user?.isDemo) || lg?.adminId === user?.uid;
+        if (!isAdminCheck) {
+          showToast('error', 'Solo el administrador de la liga puede adelantar la jornada.');
+          return;
+        }
+        void (async () => {
+          const ok = await mutateActiveLeague(
+            (cur) => startCurrentRoundMatches(cur, getTrustedNow()),
+            {
+              conflictMode: 'strict_conflict',
+              requireAdmin: true,
+              actionKey: 'advance_round',
+            }
+          );
+          if (ok) {
+            setActiveMatchModal({ matchId: match.id, mode: 'default' });
+          }
+        })();
+        return;
+      }
+      if (match.status === 'finished') {
+        handleMarkMatchesSeen([match.id]);
+      }
+      setActiveMatchModal({ matchId: match.id, mode: 'default' });
+    },
+    [handleMarkMatchesSeen, mutateActiveLeague, showToast, user?.isDemo, user?.uid]
+  );
 
   // Explicit match start triggered from inside the Previa modal
   const handleStartActiveMatch = (forceStart = false) => {
     if (!activeMatchObj || activeMatchObj.status !== 'scheduled') return;
     const isAdminCheck = Boolean(user?.isDemo) || activeLeague?.adminId === user?.uid;
-    const timeReached = Date.now() >= activeMatchObj.scheduledAt;
+    const timeReached = getTrustedNow() >= activeMatchObj.scheduledAt;
     if (forceStart && !isAdminCheck) {
       showToast('error', 'Solo el administrador de la liga puede adelantar la jornada.');
       return;
     }
     if (!user?.isDemo && !timeReached && !forceStart) return;
 
-    void mutateActiveLeague((lg) => startCurrentRoundMatches(lg, Date.now()), {
+    void mutateActiveLeague((lg) => startCurrentRoundMatches(lg, getTrustedNow()), {
       conflictMode: 'strict_conflict',
       requireAdmin: forceStart,
       actionKey: 'advance_round',
     });
   };
 
-  // Arcade Mode & Dynamic Club Tab visibility
-  const isArcade = Boolean(activeLeague && isArcadeLeague(activeLeague));
   const showClubTab = Boolean(activeLeague && shouldShowClubTab(activeLeague));
   const visibleTabs = useMemo(
     () =>
@@ -1595,7 +1810,7 @@ export default function App() {
           committed.currentRound === expectedRound &&
           getArcadeRoundPhase(committed) === 'live'
         ) {
-          setActiveMatchId(myCurrentMatch.id);
+          setActiveMatchModal({ matchId: myCurrentMatch.id, mode: 'default' });
         }
       })();
     },
@@ -1624,7 +1839,7 @@ export default function App() {
           }
         );
         if (ok && phase === 'prep' && myCurrentMatch) {
-          setActiveMatchId(myCurrentMatch.id);
+          setActiveMatchModal({ matchId: myCurrentMatch.id, mode: 'default' });
         }
       })();
     },
@@ -1717,17 +1932,31 @@ export default function App() {
       return 'Pretemporada';
     }
     if (!nextMatchForBar) return 'Sin partido';
-    if (nextMatchForBar.status === 'live') return 'En juego';
+    if (!user?.isDemo && classicWindow?.window === 'live') {
+      const m = classicWindow.liveMinute;
+      const minText = m > 90 ? `90+${m - 90}'` : `${m}'`;
+      return `● EN DIRECTO · ${minText}`;
+    }
+    if (nextMatchForBar.status === 'live') return '● EN DIRECTO';
     if (nextMatchForBar.status === 'finished') return 'Finalizado';
     const diff = Math.max(0, nextMatchForBar.scheduledAt - nowMs);
-    if (diff === 0) return 'Próximo · Listo';
+    if (diff === 0) return user?.isDemo ? 'Próximo · Listo' : '● EN DIRECTO';
     const totalSec = Math.floor(diff / 1000);
     const hrs = Math.floor(totalSec / 3600);
     const m = Math.floor((totalSec % 3600) / 60);
     const s = totalSec % 60;
     if (hrs > 0) return `Próximo · ${hrs}h ${String(m).padStart(2, '0')}m`;
     return `Próximo · ${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-  }, [arcadePhase, arcadeReadyClubIds.length, arcadeRequiredClubs.length, isArcade, nextMatchForBar, nowMs]);
+  }, [
+    arcadePhase,
+    arcadeReadyClubIds.length,
+    arcadeRequiredClubs.length,
+    classicWindow,
+    isArcade,
+    nextMatchForBar,
+    nowMs,
+    user?.isDemo,
+  ]);
 
   // Loading state while auth initializes
   if (!authReady && !user) {
@@ -2010,7 +2239,9 @@ export default function App() {
                 <div className="text-[11px] sm:text-xs text-[var(--text-secondary)] mt-0.5 truncate">
                   {activeLeague.name} ·{' '}
                   <span className="hidden sm:inline">Posición </span>
-                  <strong className="font-mono text-[var(--text-primary)]">{myRank || '-'}º</strong>
+                  <strong className="font-mono text-[var(--text-primary)]">
+                    {spoilerProtectedRounds.size > 0 ? '?' : `${myRank || '-'}º`}
+                  </strong>
                 </div>
               </div>
             </div>
@@ -2092,7 +2323,13 @@ export default function App() {
               <span className="block sm:inline text-[10px] sm:text-xs text-[var(--text-muted)] font-sans sm:mr-1.5 leading-tight">
                 Próx. Partido
               </span>
-              <strong className="block sm:inline text-xs text-[var(--accent-bright)] truncate">
+              <strong
+                className={`block sm:inline text-xs truncate ${
+                  countdownLabel.startsWith('● EN DIRECTO')
+                    ? 'text-[#DC2626] dark:text-[#F87171]'
+                    : 'text-[var(--accent-bright)]'
+                }`}
+              >
                 {countdownLabel}
               </strong>
             </div>
@@ -2218,6 +2455,13 @@ export default function App() {
             myClub={myClub}
             isDemo={user.isDemo}
             isAdmin={isLeagueAdmin}
+            nowMs={nowMs}
+            classicWindow={classicWindow}
+            spoilerFreeEnabled={spoilerFreeEnabled}
+            unseenMatches={unseenFinishedMatches}
+            spoilerProtectedRounds={spoilerProtectedRounds}
+            onToggleSpoilerFree={handleToggleSpoilerFree}
+            onRevealAllSpoilers={handleRevealAllSpoilers}
             arcadeReady={arcadeReadyProps}
             busyAction={busyAction}
             onNavigate={handleTabChange}
@@ -2242,6 +2486,13 @@ export default function App() {
             isAdmin={isLeagueAdmin}
             busyAction={busyAction}
             nowMs={nowMs}
+            classicWindow={classicWindow}
+            spoilerFreeEnabled={spoilerFreeEnabled}
+            unseenMatches={unseenFinishedMatches}
+            spoilerProtectedRounds={spoilerProtectedRounds}
+            onToggleSpoilerFree={handleToggleSpoilerFree}
+            onRevealMatch={(matchId) => handleMarkMatchesSeen([matchId])}
+            onRevealAllSpoilers={handleRevealAllSpoilers}
             onOpenMatch={handleOpenMatch}
             onInspectClub={handleInspectClub}
           />
@@ -2296,13 +2547,18 @@ export default function App() {
             league={activeLeague}
             myClub={myClub}
             busyAction={busyAction}
-            onUpdateTactics={(
+            classicLiveLocked={classicLiveLocked}
+            onUpdateTactics={async (
               formation: FormationId,
               mentality: Mentality,
               starterIds: string[],
               benchIds: string[]
-            ) =>
-              mutateActiveLeague(
+            ) => {
+              if (classicLiveLocked) {
+                showToast('info', 'Partido en curso · Cambios bloqueados hasta el final.');
+                return false;
+              }
+              return mutateActiveLeague(
                 (lg) =>
                   updateClubTactics(lg, myClub.id, formation, mentality, starterIds, benchIds),
                 {
@@ -2310,9 +2566,13 @@ export default function App() {
                   actionKey: 'save_lineup',
                   actionName: 'save_lineup',
                 }
-              )
-            }
+              );
+            }}
             onToggleForSale={(playerId: string) => {
+              if (classicLiveLocked) {
+                showToast('info', 'Partido en curso · Cambios bloqueados hasta el final.');
+                return;
+              }
               const target = activeLeague.players.find(
                 (p) => p.id === playerId && p.ownerClubId === myClub.id
               );
@@ -2338,7 +2598,14 @@ export default function App() {
           <TrainingTab
             league={activeLeague}
             myClub={myClub}
-            onLaunchMinigame={(type) => setActiveMinigame(type)}
+            classicLiveLocked={classicLiveLocked}
+            onLaunchMinigame={(type) => {
+              if (classicLiveLocked) {
+                showToast('info', 'Partido en curso · Entrenamientos bloqueados hasta el final.');
+                return;
+              }
+              setActiveMinigame(type);
+            }}
           />
         )}
 
@@ -2349,20 +2616,29 @@ export default function App() {
             isAdmin={isLeagueAdmin}
             isDemo={user.isDemo}
             busyAction={busyAction}
+            classicLiveLocked={classicLiveLocked}
             navTarget={marketNavTarget}
             onConsumeNavTarget={clearMarketNavTarget}
-            onPlaceBid={(playerId, amount) =>
+            onPlaceBid={(playerId, amount) => {
+              if (classicLiveLocked) {
+                showToast('info', 'Partido en curso · Pujas bloqueadas hasta el final.');
+                return;
+              }
               void mutateActiveLeague((lg) => placeBlindMarketBid(lg, myClub.id, playerId, amount), {
                 conflictMode: 'merge_retry',
                 actionName: 'place_bid',
-              })
-            }
-            onCancelBid={(bidId) =>
+              });
+            }}
+            onCancelBid={(bidId) => {
+              if (classicLiveLocked) {
+                showToast('info', 'Partido en curso · Cambios bloqueados hasta el final.');
+                return;
+              }
               void mutateActiveLeague((lg) => cancelMarketBid(lg, bidId, myClub.id), {
                 conflictMode: 'merge_retry',
                 actionName: 'cancel_bid',
-              })
-            }
+              });
+            }}
             onResolveMarket={async () =>
               mutateActiveLeague((lg) => resolveManualMarketAndRotate(lg), {
                 conflictMode: 'strict_conflict',
@@ -2372,6 +2648,10 @@ export default function App() {
               })
             }
             onToggleForSale={(playerId) => {
+              if (classicLiveLocked) {
+                showToast('info', 'Partido en curso · Cambios bloqueados hasta el final.');
+                return;
+              }
               const target = activeLeague.players.find(
                 (p) => p.id === playerId && p.ownerClubId === myClub.id
               );
@@ -2388,30 +2668,46 @@ export default function App() {
                 actionName: 'toggle_for_sale',
               });
             }}
-            onRespondCpuOffer={(playerId, accept) =>
+            onRespondCpuOffer={(playerId, accept) => {
+              if (classicLiveLocked) {
+                showToast('info', 'Partido en curso · Cambios bloqueados hasta el final.');
+                return;
+              }
               void mutateActiveLeague((lg) => respondCpuOffer(lg, myClub.id, playerId, accept), {
                 conflictMode: 'merge_retry',
                 actionName: 'respond_cpu_offer',
-              })
-            }
-            onSendDirectOffer={(toClubId, playerId, amount) =>
+              });
+            }}
+            onSendDirectOffer={(toClubId, playerId, amount) => {
+              if (classicLiveLocked) {
+                showToast('info', 'Partido en curso · Ofertas bloqueadas hasta el final.');
+                return;
+              }
               void mutateActiveLeague(
                 (lg) => sendDirectTransferOffer(lg, myClub.id, toClubId, playerId, amount),
                 { conflictMode: 'merge_retry', actionName: 'send_direct_offer' }
-              )
-            }
-            onCancelDirectOffer={(offerId) =>
+              );
+            }}
+            onCancelDirectOffer={(offerId) => {
+              if (classicLiveLocked) {
+                showToast('info', 'Partido en curso · Cambios bloqueados hasta el final.');
+                return;
+              }
               void mutateActiveLeague((lg) => cancelDirectTransferOffer(lg, offerId, myClub.id), {
                 conflictMode: 'merge_retry',
                 actionName: 'cancel_direct_offer',
-              })
-            }
-            onRespondDirectOffer={(offerId, accept) =>
+              });
+            }}
+            onRespondDirectOffer={(offerId, accept) => {
+              if (classicLiveLocked) {
+                showToast('info', 'Partido en curso · Cambios bloqueados hasta el final.');
+                return;
+              }
               void mutateActiveLeague((lg) => respondDirectTransferOffer(lg, offerId, accept), {
                 conflictMode: 'merge_retry',
                 actionName: 'respond_direct_offer',
-              })
-            }
+              });
+            }}
             onOpenPack={handleOpenPendingPack}
             onDemoOpenPack={user.isDemo ? handleDemoOpenPack : undefined}
             onSignPrivateScout={handleSignPrivateScout}
@@ -2575,10 +2871,11 @@ export default function App() {
         />
       )}
 
-      {/* Match Center Modal (Previa -> Live 2D Broadcast -> Post-Match Summary & MVP) */}
-      {activeMatchObj && homeClubForModal && awayClubForModal && (
+      {/* Match Center Modal (Previa -> Live / Replay 2D Broadcast -> Post-Match Summary & MVP) */}
+      {activeMatchObj && activeMatchModal && homeClubForModal && awayClubForModal && (
         <MatchSimulatorModal
           match={activeMatchObj}
+          mode={activeMatchModal.mode}
           homeClub={homeClubForModal}
           awayClub={awayClubForModal}
           homePlayers={activeLeague.players.filter((p) => p.ownerClubId === homeClubForModal.id)}
@@ -2599,8 +2896,9 @@ export default function App() {
           busyAction={busyAction}
           nowMs={nowMs}
           onStartMatch={handleStartActiveMatch}
+          onMatchSeen={(matchId) => handleMarkMatchesSeen([matchId])}
           onAdjustLineup={() => {
-            setActiveMatchId(null);
+            setActiveMatchModal(null);
             handleTabChange('squad');
           }}
           onSettleRound={() =>
@@ -2610,7 +2908,7 @@ export default function App() {
               actionKey: 'settle_round',
             })
           }
-          onClose={() => setActiveMatchId(null)}
+          onClose={() => setActiveMatchModal(null)}
         />
       )}
       {/* Club Mailbox Modal (Pixel Art 32-bit, localStorage read state) */}
@@ -2620,6 +2918,8 @@ export default function App() {
           club={myClub}
           clubPlayers={activeLeague.players.filter((p) => p.ownerClubId === myClub.id)}
           readIds={readMailIds}
+          currentSeason={activeLeague.currentSeason}
+          spoilerProtectedRounds={spoilerProtectedRounds}
           busyAction={busyAction}
           onMarkRead={handleMarkMailRead}
           onOpenPack={handleOpenPendingPack}

@@ -5,10 +5,13 @@ import {
   ChevronLeft,
   ChevronRight,
   Eye,
+  EyeOff,
   FastForward,
   Flame,
   ListOrdered,
   Play,
+  RotateCcw,
+  Shield,
   Trophy,
   Tv,
 } from 'lucide-react';
@@ -19,6 +22,7 @@ import {
   getTierLabel,
   sortStandings,
 } from '../engine/calculations';
+import type { ClassicRoundWindowInfo } from '../engine/leagueActions';
 import { ClubCrest } from '../components/ClubCrest';
 import { CountryFlag } from '../components/CountryFlag';
 import { CustomSelect } from '../components/CustomSelect';
@@ -36,7 +40,14 @@ interface LeagueTabProps {
   isAdmin: boolean;
   busyAction?: string | null;
   nowMs: number;
-  onOpenMatch: (match: MatchRecord, forceStart?: boolean) => void;
+  classicWindow?: ClassicRoundWindowInfo | null;
+  spoilerFreeEnabled?: boolean;
+  unseenMatches?: MatchRecord[];
+  spoilerProtectedRounds?: ReadonlySet<number>;
+  onToggleSpoilerFree?: () => void;
+  onRevealMatch?: (matchId: string) => void;
+  onRevealAllSpoilers?: () => void;
+  onOpenMatch: (match: MatchRecord, forceStart?: boolean, mode?: 'default' | 'replay') => void;
   onInspectClub?: (clubId: string) => void;
 }
 
@@ -59,10 +70,24 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
   isAdmin,
   busyAction,
   nowMs,
+  classicWindow,
+  spoilerFreeEnabled = false,
+  unseenMatches = [],
+  spoilerProtectedRounds,
+  onToggleSpoilerFree,
+  onRevealMatch,
+  onRevealAllSpoilers,
   onOpenMatch,
   onInspectClub,
 }) => {
   const isArcade = league.gameMode === 'arcade';
+  const protectedRounds = spoilerProtectedRounds ?? new Set<number>();
+  const unseenMatchIdSet = useMemo(
+    () => new Set(unseenMatches.map((m) => m.id)),
+    [unseenMatches]
+  );
+  const oldestUnseenMatch = unseenMatches[0] ?? null;
+  const hasUnseenSpoilers = spoilerFreeEnabled && unseenMatches.length > 0;
   const [subTab, setSubTab] = useState<LeagueSubTab>('standings');
   const maxRound = Math.max(1, league.totalRounds || 18);
   const [selectedRound, setSelectedRound] = useState<number>(() =>
@@ -201,6 +226,46 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
         </div>
       </section>
 
+      {/* Anti-Spoiler Banner */}
+      {hasUnseenSpoilers && oldestUnseenMatch && (
+        <section className="bg-[#EEF7F0] dark:bg-[#13291E] border border-[#15803D]/50 dark:border-[#56D382]/50 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start sm:items-center gap-2.5 min-w-0">
+            <Shield className="w-4 h-4 text-[#15803D] dark:text-[#56D382] shrink-0 mt-0.5 sm:mt-0" />
+            <div className="min-w-0 text-xs sm:text-sm">
+              <strong className="text-[var(--text-primary)]">
+                Tienes {unseenMatches.length}{' '}
+                {unseenMatches.length === 1
+                  ? 'partido disputado sin ver'
+                  : 'partidos disputados sin ver'}.
+              </strong>{' '}
+              <span className="text-[var(--text-secondary)]">
+                Clasificación, goleadores y tus marcadores están protegidos.
+              </span>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => onOpenMatch(oldestUnseenMatch, false, 'replay')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              Ver en diferido (J{oldestUnseenMatch.round})
+            </button>
+            {onRevealAllSpoilers && (
+              <button
+                type="button"
+                onClick={onRevealAllSpoilers}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--text-primary)] text-xs font-semibold cursor-pointer whitespace-nowrap"
+              >
+                <Eye className="w-3.5 h-3.5" />
+                Revelar resultados
+              </button>
+            )}
+          </div>
+        </section>
+      )}
+
       {/* SUBTAB 1: FULL STANDINGS */}
       {subTab === 'standings' && (
         <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl overflow-hidden">
@@ -223,8 +288,40 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
             </div>
           </div>
 
-          <div className="overflow-x-auto app-scrollbar">
-            <table className="w-full table-fixed sm:table-auto text-left border-collapse text-xs sm:text-sm">
+          <div className="relative">
+            {protectedRounds.size > 0 && oldestUnseenMatch && (
+              <div className="absolute inset-0 z-10 backdrop-blur-md bg-[var(--bg-card)]/80 flex flex-col items-center justify-center p-6 text-center gap-3">
+                <Shield className="w-7 h-7 text-[#15803D] dark:text-[#56D382]" />
+                <div className="text-sm font-bold text-[var(--text-primary)]">
+                  Clasificación oculta · Modo Sin Spoilers
+                </div>
+                <p className="text-xs text-[var(--text-secondary)] max-w-xs">
+                  Mira tus partidos pendientes en diferido o revela los resultados para consultar la tabla.
+                </p>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onOpenMatch(oldestUnseenMatch, false, 'replay')}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white text-xs font-semibold cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    Ver en diferido (J{oldestUnseenMatch.round})
+                  </button>
+                  {onRevealAllSpoilers && (
+                    <button
+                      type="button"
+                      onClick={onRevealAllSpoilers}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--text-primary)] text-xs font-semibold cursor-pointer"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      Revelar igual
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+            <div className="overflow-x-auto app-scrollbar">
+              <table className="w-full table-fixed sm:table-auto text-left border-collapse text-xs sm:text-sm">
               <thead>
                 <tr className="border-b border-[var(--border-inner)] bg-[var(--bg-elevated)] text-[11px] font-semibold text-[var(--text-muted)]">
                   <th className="py-2.5 pl-3 pr-1 sm:pl-4 sm:pr-2 w-9 sm:w-10">#</th>
@@ -329,6 +426,7 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
               </tbody>
             </table>
           </div>
+          </div>
         </section>
       )}
 
@@ -378,16 +476,37 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
               )}
             </div>
 
-            <button
-              type="button"
-              onClick={() => setOnlyMyMatches((v) => !v)}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${onlyMyMatches
-                  ? 'bg-[var(--accent-primary)] text-white border-[var(--accent-primary)]'
-                  : 'bg-[var(--bg-elevated)] text-[var(--text-primary)] border-[var(--border-subtle)] hover:border-[var(--accent-primary)]'
-                }`}
-            >
-              {onlyMyMatches ? 'Ver por jornadas' : 'Solo mis partidos'}
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {onToggleSpoilerFree && (
+                <button
+                  type="button"
+                  onClick={onToggleSpoilerFree}
+                  data-testid="calendar-spoiler-toggle"
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                    spoilerFreeEnabled
+                      ? 'bg-[#EEF7F0] dark:bg-[#183024] border-[#15803D] dark:border-[#56D382] text-[#15803D] dark:text-[#56D382]'
+                      : 'bg-[var(--bg-elevated)] text-[var(--text-primary)] border-[var(--border-subtle)] hover:border-[var(--accent-primary)]'
+                  }`}
+                >
+                  {spoilerFreeEnabled ? (
+                    <EyeOff className="w-3.5 h-3.5" />
+                  ) : (
+                    <Eye className="w-3.5 h-3.5" />
+                  )}
+                  Sin spoilers
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setOnlyMyMatches((v) => !v)}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${onlyMyMatches
+                    ? 'bg-[var(--accent-primary)] text-white border-[var(--accent-primary)]'
+                    : 'bg-[var(--bg-elevated)] text-[var(--text-primary)] border-[var(--border-subtle)] hover:border-[var(--accent-primary)]'
+                  }`}
+              >
+                {onlyMyMatches ? 'Ver por jornadas' : 'Solo mis partidos'}
+              </button>
+            </div>
           </div>
 
           {displayedMatches.length === 0 ? (
@@ -402,9 +521,31 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
                 if (!home || !away) return null;
                 const isMine = home.id === myClub.id || away.id === myClub.id;
                 const isCurrentRound = m.round === league.currentRound;
+                const isClassicLiveRow =
+                  !isDemo &&
+                  !isArcade &&
+                  isCurrentRound &&
+                  classicWindow?.window === 'live' &&
+                  m.status !== 'finished';
+                const isUnseenMine =
+                  spoilerFreeEnabled &&
+                  isMine &&
+                  m.status === 'finished' &&
+                  unseenMatchIdSet.has(m.id);
                 const timeReached = nowMs >= m.scheduledAt;
                 const canAdminForce =
-                  !isArcade && !isDemo && isAdmin && isCurrentRound && m.status === 'scheduled' && !timeReached;
+                  !isArcade &&
+                  !isDemo &&
+                  isAdmin &&
+                  isCurrentRound &&
+                  m.status === 'scheduled' &&
+                  !timeReached &&
+                  !isClassicLiveRow;
+                const liveMinText = classicWindow
+                  ? classicWindow.liveMinute > 90
+                    ? `90+${classicWindow.liveMinute - 90}'`
+                    : `${classicWindow.liveMinute}'`
+                  : '';
 
                 return (
                   <div
@@ -414,13 +555,20 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
                   >
                     <div className="flex items-center justify-between sm:justify-start gap-2 text-[11px] font-mono text-[var(--text-muted)] sm:w-40 shrink-0 flex-wrap">
                       <span className="font-bold text-[var(--text-primary)]">J{m.round}</span>
-                      <span>
-                        {isArcade && m.status === 'scheduled'
-                          ? isCurrentRound
-                            ? 'Ready-Check'
-                            : 'Modo Arcade'
-                          : formatMatchDate(m.scheduledAt)}
-                      </span>
+                      {isClassicLiveRow ? (
+                        <span className="inline-flex items-center gap-1 text-[#DC2626] dark:text-[#F87171] font-bold">
+                          <span className="w-1.5 h-1.5 rounded-full bg-[#DC2626] dark:bg-[#F87171] animate-pulse" />
+                          EN DIRECTO · {liveMinText}
+                        </span>
+                      ) : (
+                        <span>
+                          {isArcade && m.status === 'scheduled'
+                            ? isCurrentRound
+                              ? 'Ready-Check'
+                              : 'Modo Arcade'
+                            : formatMatchDate(m.scheduledAt)}
+                        </span>
+                      )}
                       {league.extraRevenueEnabled && league.featuredMatchId === m.id && (
                         <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#FEF3C7] dark:bg-[#2B2210] border border-[#D97706]/55 text-[#92400E] dark:text-[#FDE047] text-[9px] font-bold leading-none">
                           <Tv className="w-2.5 h-2.5" />
@@ -448,8 +596,22 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
                         />
                       </div>
 
-                      <div className="px-2.5 py-1 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-inner)] font-mono text-xs sm:text-sm font-bold text-[var(--text-primary)] tabular-nums text-center min-w-[58px]">
-                        {m.status === 'scheduled' ? 'vs' : `${m.homeScore} - ${m.awayScore}`}
+                      <div
+                        className={`px-2.5 py-1 rounded-md border font-mono text-xs sm:text-sm font-bold tabular-nums text-center min-w-[58px] ${
+                          isUnseenMine
+                            ? 'bg-[#EEF7F0] dark:bg-[#183024] border-[#15803D]/50 dark:border-[#56D382]/50 text-[#15803D] dark:text-[#56D382]'
+                            : isClassicLiveRow
+                              ? 'bg-[#FEE2E2]/70 dark:bg-[#7F1D1D]/40 border-[#EF4444]/60 text-[#DC2626] dark:text-[#FCA5A5]'
+                              : 'bg-[var(--bg-elevated)] border-[var(--border-inner)] text-[var(--text-primary)]'
+                        }`}
+                      >
+                        {isUnseenMine
+                          ? '? - ?'
+                          : isClassicLiveRow
+                            ? 'LIVE'
+                            : m.status === 'scheduled'
+                              ? 'vs'
+                              : `${m.homeScore} - ${m.awayScore}`}
                       </div>
 
                       <div className="flex items-center gap-2 min-w-0">
@@ -471,17 +633,51 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
                       </div>
                     </div>
 
-                    <div className="flex items-center justify-end gap-2 sm:w-40 shrink-0">
-                      {m.status === 'finished' && (
-                        <button
-                          type="button"
-                          onClick={() => onOpenMatch(m)}
-                          className="px-3 py-1.5 min-h-[36px] sm:min-h-0 sm:px-2.5 sm:py-1 rounded-md text-xs font-semibold bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--text-primary)] cursor-pointer whitespace-nowrap"
-                        >
-                          Ver Resumen
-                        </button>
+                    <div className="flex flex-wrap items-center justify-end gap-1.5 sm:w-56 shrink-0">
+                      {m.status === 'finished' && isUnseenMine && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => onOpenMatch(m, false, 'replay')}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 min-h-[36px] sm:min-h-0 sm:px-2.5 sm:py-1 rounded-md text-xs font-semibold bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white cursor-pointer whitespace-nowrap"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            Ver en diferido
+                          </button>
+                          {onRevealMatch && (
+                            <button
+                              type="button"
+                              onClick={() => onRevealMatch(m.id)}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 min-h-[36px] sm:min-h-0 sm:px-2.5 sm:py-1 rounded-md text-xs font-semibold bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--text-primary)] cursor-pointer whitespace-nowrap"
+                            >
+                              <Eye className="w-3 h-3" />
+                              Revelar
+                            </button>
+                          )}
+                        </>
                       )}
-                      {m.status === 'live' && (
+                      {m.status === 'finished' && !isUnseenMine && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => onOpenMatch(m, false, 'replay')}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[36px] sm:min-h-0 sm:px-2 sm:py-1 rounded-md text-xs font-semibold bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--accent-bright)] cursor-pointer whitespace-nowrap"
+                            title="Revivir este partido en diferido desde el minuto 0'"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            <span className="hidden sm:inline">Ver en diferido</span>
+                            <span className="sm:hidden">Diferido</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onOpenMatch(m)}
+                            className="px-3 py-1.5 min-h-[36px] sm:min-h-0 sm:px-2.5 sm:py-1 rounded-md text-xs font-semibold bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--text-primary)] cursor-pointer whitespace-nowrap"
+                          >
+                            Ver Resumen
+                          </button>
+                        </>
+                      )}
+                      {(m.status === 'live' || isClassicLiveRow) && (
                         <button
                           type="button"
                           onClick={() => onOpenMatch(m)}
@@ -491,7 +687,7 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
                           En vivo
                         </button>
                       )}
-                      {m.status === 'scheduled' && (
+                      {m.status === 'scheduled' && !isClassicLiveRow && (
                         <button
                           type="button"
                           onClick={() => onOpenMatch(m)}
@@ -540,8 +736,40 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
               Aún no se han registrado goles en jornadas finalizadas esta temporada. ¡Disputa y liquida la Jornada 1 para inaugurar el Pichichi!
             </div>
           ) : (
-            <div className="overflow-x-auto app-scrollbar">
-              <table className="w-full table-fixed sm:table-auto text-left border-collapse text-xs sm:text-sm">
+            <div className="relative">
+              {protectedRounds.size > 0 && oldestUnseenMatch && (
+                <div className="absolute inset-0 z-10 backdrop-blur-md bg-[var(--bg-card)]/80 flex flex-col items-center justify-center p-6 text-center gap-3">
+                  <Shield className="w-7 h-7 text-[#15803D] dark:text-[#56D382]" />
+                  <div className="text-sm font-bold text-[var(--text-primary)]">
+                    Goleadores ocultos · Modo Sin Spoilers
+                  </div>
+                  <p className="text-xs text-[var(--text-secondary)] max-w-xs">
+                    Mira tus partidos pendientes en diferido o revela los resultados para ver el Pichichi.
+                  </p>
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onOpenMatch(oldestUnseenMatch, false, 'replay')}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white text-xs font-semibold cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      Ver en diferido (J{oldestUnseenMatch.round})
+                    </button>
+                    {onRevealAllSpoilers && (
+                      <button
+                        type="button"
+                        onClick={onRevealAllSpoilers}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--text-primary)] text-xs font-semibold cursor-pointer"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        Revelar igual
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+              <div className="overflow-x-auto app-scrollbar">
+                <table className="w-full table-fixed sm:table-auto text-left border-collapse text-xs sm:text-sm">
                 <thead>
                   <tr className="border-b border-[var(--border-inner)] bg-[var(--bg-elevated)] text-[11px] font-semibold text-[var(--text-muted)]">
                     <th className="py-2.5 pl-3 pr-1 sm:pl-4 sm:pr-2 w-9 sm:w-10">#</th>
@@ -638,6 +866,7 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
                   })}
                 </tbody>
               </table>
+            </div>
             </div>
           )}
         </section>

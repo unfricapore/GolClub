@@ -23,6 +23,8 @@ interface MatchSummaryViewProps {
   awayPlayers: Player[];
   myClubId: string;
   canSettle: boolean;
+  isReadOnlyReplay?: boolean;
+  isClassicOnline?: boolean;
   isArcade?: boolean;
   isFeaturedMatch?: boolean;
   extraRevenueEnabled?: boolean;
@@ -77,6 +79,8 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
   awayPlayers,
   myClubId,
   canSettle,
+  isReadOnlyReplay = false,
+  isClassicOnline = false,
   isArcade = false,
   isFeaturedMatch = false,
   extraRevenueEnabled = false,
@@ -89,7 +93,7 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
   const [summaryTab, setSummaryTab] = useState<'stats' | 'ratings'>('stats');
   const isSettling = busyAction === 'settle_round';
   const arcadeSettleActive = Boolean(
-    isArcade && !settledClicked && arcadeReady && arcadeReady.phase === 'live'
+    !isReadOnlyReplay && isArcade && !settledClicked && arcadeReady && arcadeReady.phase === 'live'
   );
   const arcadeReadySet = useMemo(
     () => new Set(arcadeReady?.readyClubIds ?? []),
@@ -436,21 +440,25 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
               )}
             </div>
             <p className="text-xs text-[#9BB0A4]">
-              {settledClicked
-                ? isArcade
-                  ? 'Jornada liquidada: puntos, economía y evolución de stats por rendimiento aplicados.'
-                  : 'Jornada liquidada: puntos, taquilla, patrocinadores y salarios aplicados.'
-                : arcadeSettleActive && arcadeReady?.isFinalRound
-                  ? totalRequired > 0 && readyCount >= totalRequired
-                    ? canSettle
-                      ? `¡Todos listos (${readyCount}/${totalRequired})! Pulsa Cerrar Temporada ${arcadeReady.currentSeason} para repartir premios y abrir pretemporada.`
-                      : `¡Todos listos (${readyCount}/${totalRequired})! Esperando a que el administrador cierre la Temporada ${arcadeReady.currentSeason}.`
-                    : `Última jornada · Ready-Check (${readyCount}/${totalRequired}): cuando todos confirmen, el administrador cerrará la Temporada ${arcadeReady.currentSeason}.`
-                  : arcadeSettleActive
-                    ? `Ready-Check para liquidar (${readyCount}/${totalRequired}): cuando todos estén listos se aplicarán puntos, economía y cambios de stats.`
-                    : canSettle
-                      ? 'Procesa el cierre de jornada para acreditar taquilla, patrocinadores y descontar salarios.'
-                      : 'Marcador y estadísticas listas. Solo el administrador puede liquidar la jornada para avanzar.'}
+              {isReadOnlyReplay
+                ? `Reproducción en diferido (solo lectura) · Acta oficial de la Jornada ${match.round}.`
+                : settledClicked
+                  ? isArcade
+                    ? 'Jornada liquidada: puntos, economía y evolución de stats por rendimiento aplicados.'
+                    : 'Jornada liquidada: puntos, taquilla, patrocinadores y salarios aplicados.'
+                  : arcadeSettleActive && arcadeReady?.isFinalRound
+                    ? totalRequired > 0 && readyCount >= totalRequired
+                      ? canSettle
+                        ? `¡Todos listos (${readyCount}/${totalRequired})! Pulsa Cerrar Temporada ${arcadeReady.currentSeason} para repartir premios y abrir pretemporada.`
+                        : `¡Todos listos (${readyCount}/${totalRequired})! Esperando a que el administrador cierre la Temporada ${arcadeReady.currentSeason}.`
+                      : `Última jornada · Ready-Check (${readyCount}/${totalRequired}): cuando todos confirmen, el administrador cerrará la Temporada ${arcadeReady.currentSeason}.`
+                    : arcadeSettleActive
+                      ? `Ready-Check para liquidar (${readyCount}/${totalRequired}): cuando todos estén listos se aplicarán puntos, economía y cambios de stats.`
+                      : isClassicOnline
+                        ? 'En Modo Clásico la jornada se liquida automáticamente al completarse el reloj oficial.'
+                        : canSettle
+                          ? 'Procesa el cierre de jornada para acreditar taquilla, patrocinadores y descontar salarios.'
+                          : 'Marcador y estadísticas listas. Solo el administrador puede liquidar la jornada para avanzar.'}
             </p>
           </div>
           {arcadeSettleActive && arcadeReady ? (() => {
@@ -510,7 +518,7 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
                 )}
               </div>
             );
-          })() : !settledClicked && canSettle ? (
+          })() : !isReadOnlyReplay && !settledClicked && canSettle ? (
           <button
             type="button"
             disabled={Boolean(busyAction)}

@@ -14,6 +14,7 @@ import type {
   LeagueGameMode,
   LeagueState,
   MarketBid,
+  MatchRecord,
   Mentality,
   MinigameType,
   PackRewardItem,
@@ -171,6 +172,8 @@ import {
 import {
   applyMatchSettlement,
   getClubStartingXISlots,
+  getSynchronizedMatchMinute,
+  REAL_MATCH_DURATION_MS,
   simulateDeterministicMatch,
   type MatchPerformanceChange,
   type MatchSettlementIncident,
@@ -2534,6 +2537,201 @@ export function startCurrentRoundMatches(league: LeagueState, nowMs = Date.now()
  */
 export function isArcadeLeague(league: LeagueState): boolean {
   return league.gameMode === 'arcade';
+}
+
+export type ClassicRoundWindow = 'idle' | 'preview' | 'live' | 'due_settle';
+
+export interface ClassicRoundWindowInfo {
+  window: ClassicRoundWindow;
+  kickoffAt: number | null;
+  settleAt: number | null;
+  liveMinute: number;
+  dueRoundsCount: number;
+}
+
+/**
+ * Computes the earliest scheduled settle timestamp (`kickoffAt + 6 min`) of the current active
+ * Classic round, or `null` in Arcade / Lobby / Offseason. Stored top-level in Firestore as
+ * `nextClassicSettleAt` so `firestore.rules` can enforce server-side time checks against `request.time`.
+ */
+export function computeNextClassicSettleAtMs(league: LeagueState): number | null {
+  if (league.status !== 'active' || isArcadeLeague(league)) return null;
+  const roundMatches = league.matches.filter(
+    (m) =>
+      m.season === league.currentSeason &&
+      m.round === league.currentRound &&
+      m.status !== 'finished'
+  );
+  if (roundMatches.length === 0) return null;
+  const kickoffAt = Math.min(...roundMatches.map((m) => m.scheduledAt));
+  if (!Number.isFinite(kickoffAt) || kickoffAt <= 0) return null;
+  return kickoffAt + REAL_MATCH_DURATION_MS;
+}
+
+/**
+ * Evaluates the current Classic Mode real-clock window using `nowMs` (trusted server clock):
+ * - `preview`: `now < kickoffAt` (all pre-match actions allowed)
+ * - `live`: `kickoffAt <= now < kickoffAt + 6 min` (live broadcast synced to real elapsed second, pre-match edits locked)
+ * - `due_settle`: `now >= kickoffAt + 6 min` (1+ rounds overdue and ready for silent atomic catch-up)
+ */
+export function getClassicRoundWindow(
+  league: LeagueState,
+  nowMs: number
+): ClassicRoundWindowInfo {
+  if (league.status !== 'active' || isArcadeLeague(league)) {
+    return { window: 'idle', kickoffAt: null, settleAt: null, liveMinute: 0, dueRoundsCount: 0 };
+  }
+
+  const seasonMatches = league.matches.filter(
+    (m) => m.season === league.currentSeason && m.status !== 'finished'
+  );
+  const currentRoundMatches = seasonMatches.filter((m) => m.round === league.currentRound);
+  if (currentRoundMatches.length === 0) {
+    return { window: 'idle', kickoffAt: null, settleAt: null, liveMinute: 0, dueRoundsCount: 0 };
+  }
+
+  const kickoffAt = Math.min(...currentRoundMatches.map((m) => m.scheduledAt));
+  const settleAt = kickoffAt + REAL_MATCH_DURATION_MS;
+  const hasExplicitLive = currentRoundMatches.some((m) => m.status === 'live');
+
+  // Count how many consecutive rounds starting from currentRound are already past kickoff + 6 min
+  let dueRoundsCount = 0;
+  for (let r = league.currentRound; r <= (league.totalRounds || league.currentRound); r++) {
+    const rMatches = seasonMatches.filter((m) => m.round === r);
+    if (rMatches.length === 0) break;
+    const rKickoff = Math.min(...rMatches.map((m) => m.scheduledAt));
+    if (nowMs >= rKickoff + REAL_MATCH_DURATION_MS) {
+      dueRoundsCount += 1;
+    } else {
+      break;
+    }
+  }
+
+  if (nowMs >= settleAt) {
+    return {
+      window: 'due_settle',
+      kickoffAt,
+      settleAt,
+      liveMinute: 94,
+      dueRoundsCount: Math.max(1, dueRoundsCount),
+    };
+  }
+
+  if (hasExplicitLive || nowMs >= kickoffAt) {
+    const liveMinute = getSynchronizedMatchMinute(kickoffAt, nowMs, 1, REAL_MATCH_DURATION_MS);
+    return {
+      window: 'live',
+      kickoffAt,
+      settleAt,
+      liveMinute,
+      dueRoundsCount: 0,
+    };
+  }
+
+  return {
+    window: 'preview',
+    kickoffAt,
+    settleAt,
+    liveMinute: 0,
+    dueRoundsCount: 0,
+  };
+}
+
+/**
+ * Returns `true` when pre-match mutations (lineup, mentality, market bids/offers, consumables,
+ * training) must be locked because a Classic Mode online match is currently live or settling.
+ * Demo leagues remain manual for testing.
+ */
+export function isClassicLiveLocked(
+  league: LeagueState,
+  nowMs: number,
+  isDemo = false
+): boolean {
+  if (isDemo || league.status !== 'active' || isArcadeLeague(league)) return false;
+  const info = getClassicRoundWindow(league, nowMs);
+  return info.window === 'live' || info.window === 'due_settle';
+}
+
+/**
+ * Produces a deterministic live `MatchRecord` for viewing a Classic match during its 6-min
+ * real-clock window (`kickoffAt <= now < kickoffAt + 6 min`) without needing any extra Firestore
+ * write before settlement. Because `simulateDeterministicMatch` is 100% seeded from the locked
+ * pre-kickoff squads and match ID, every friend sees the exact same match and events that
+ * `catchUpClassicLeagueRounds` will settle at `kickoffAt + 6 min`.
+ */
+export function prepareClassicLiveMatchForView(
+  league: LeagueState,
+  matchId: string
+): MatchRecord | null {
+  const m = league.matches.find((item) => item.id === matchId);
+  if (!m) return null;
+  if (m.status === 'live' && m.timeline.length > 0) return m;
+  if (m.status === 'finished') return m;
+
+  const home = league.clubs.find((c) => c.id === m.homeClubId);
+  const away = league.clubs.find((c) => c.id === m.awayClubId);
+  if (!home || !away) return m;
+
+  const simulated = simulateDeterministicMatch(
+    m,
+    home,
+    away,
+    league.players.filter((p) => p.ownerClubId === home.id),
+    league.players.filter((p) => p.ownerClubId === away.id),
+    league.totalRounds,
+    {
+      dynamicTicketingEnabled: league.dynamicTicketingEnabled,
+      clubStaffEnabled: league.clubStaffEnabled,
+    }
+  );
+  return {
+    ...simulated,
+    scheduledAt: m.scheduledAt,
+    status: 'live',
+  };
+}
+
+/**
+ * Deterministic chained auto-settlement for Classic Mode:
+ * - Settles 1 or multiple consecutive overdue rounds (`kickoffAt + 6 min <= nowMs`) in strict
+ *   chronological order inside ONE atomic state transition (matches, market, training, economy,
+ *   consumable packs, neutral dilemma auto-resolution, and clean offseason closure if the final
+ *   round expired).
+ * - Returns `{ league, settledRounds: 0 }` (no-op) when nothing is overdue or in Arcade/Preseason.
+ */
+export function catchUpClassicLeagueRounds(
+  league: LeagueState,
+  nowMs: number,
+  maxRoundsPerPass = 40
+): { league: LeagueState; settledRounds: number } {
+  if (league.status !== 'active' || isArcadeLeague(league)) {
+    return { league, settledRounds: 0 };
+  }
+
+  let current = league;
+  let settledRounds = 0;
+
+  while (current.status === 'active' && settledRounds < maxRoundsPerPass) {
+    const info = getClassicRoundWindow(current, nowMs);
+    if (info.window !== 'due_settle') break;
+
+    const prevRound = current.currentRound;
+    const prevSeason = current.currentSeason;
+    const prevStatus = current.status;
+    const next = completeCurrentRound(current);
+    // Safety guard against infinite loops if a malformed state couldn't advance
+    if (
+      next.currentRound === prevRound &&
+      next.currentSeason === prevSeason &&
+      next.status === prevStatus
+    ) {
+      break;
+    }
+    current = next;
+    settledRounds += 1;
+  }
+
+  return { league: current, settledRounds };
 }
 
 export function getArcadeRequiredReadyClubs(league: LeagueState): Club[] {

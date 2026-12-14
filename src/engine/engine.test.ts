@@ -55,6 +55,8 @@ import {
   YouthDirectorAvatar,
 } from '../components/mailbox/MailboxSprites';
 import { MatchSummaryView } from '../views/MatchSummaryView';
+import { MatchSimulatorModal } from '../views/MatchSimulatorModal';
+import { DashboardTab } from '../views/DashboardTab';
 import { ClubTab } from '../views/ClubTab';
 import { StadiumTab } from '../views/StadiumTab';
 import {
@@ -179,20 +181,25 @@ import {
   approvePendingMember,
   autoResolveUnansweredDilemmas,
   cancelDirectTransferOffer,
+  catchUpClassicLeagueRounds,
   chooseYouthTrialPlayer,
   claimConsumablePackChoice,
   completeCurrentRound,
+  computeNextClassicSettleAtMs,
   countHumanManagers,
   createNewLeagueLobby,
   deliverDilemmaToClub,
   discardClubConsumable,
   getArcadeRequiredReadyClubs,
   getArcadeRoundPhase,
+  getClassicRoundWindow,
   getEligibleConsumablesForPlayer,
   getEligiblePlayersForConsumable,
+  isClassicLiveLocked,
   leaveLeague,
   openPendingClubPack,
   placeBlindMarketBid,
+  prepareClassicLiveMatchForView,
   processRoundDynamicSponsors,
   processSeasonRolloverCareerCycle,
   recordMinigameAttempt,
@@ -229,6 +236,7 @@ import {
 import {
   applyMatchSettlement,
   ARCADE_MATCH_DURATION_MS,
+  buildReplayTimelineForMatch,
   computeTeamRatings,
   getMentalityMods,
   getSynchronizedMatchMinute,
@@ -240,6 +248,16 @@ import {
   simulateDeterministicMatch,
   TOTAL_MATCH_MINUTES,
 } from './matchSimulator';
+import {
+  getSpoilerProtectedRounds,
+  getUnseenFinishedClubMatches,
+  isFeedEventSpoiler,
+  isMailboxMessageSpoilerProtected,
+} from '../utils/spoilerShield';
+import {
+  getTrustedNow,
+  setTrustedClockOffsetForTest,
+} from '../utils/trustedClock';
 import {
   extractStateVersion,
   isNonRetryableFirestoreError,
@@ -6211,4 +6229,300 @@ test('Berger double round-robin schedule: exact integrity, balanced H/A per leg,
     t3.matches.some((m) => m.round === 1 && m.id === t3.featuredMatchId),
     'T3 recalculates featuredMatchId on the new Round 1 schedule'
   );
+});
+
+test('Classic real-clock auto-advance: trustedClock offset, live window lock + synced minute, chained J1-J4 silent catch-up & offseason closure', () => {
+  // 1. Trusted clock offset sanity
+  const beforeWall = Date.now();
+  setTrustedClockOffsetForTest(60_000);
+  const shifted = getTrustedNow();
+  assert.ok(shifted >= beforeWall + 59_000 && shifted <= beforeWall + 65_000);
+  setTrustedClockOffsetForTest(0);
+
+  // Create a 10-team Classic league (18 rounds)
+  let lg = createNewLeagueLobby({
+    leagueName: 'Liga Reloj Real',
+    maxTeams: 10,
+    matchesPerDay: 2,
+    matchHours: ['14:00', '20:00'],
+    marketSize: 16,
+    adminId: 'u_clock',
+    managerName: 'Rubén',
+    clubName: 'Real Reloj FC',
+    primaryColor: '#15803D',
+    secondaryColor: '#FFFFFF',
+    gameMode: 'classic',
+  });
+  lg = startLeagueSeason(lg);
+  const myClub = lg.clubs.find((c) => c.userId === 'u_clock')!;
+
+  // Assign deterministic tightly-spaced round kickoffs: J1..J4 in the past, J5 in the future
+  const baseKickoff = 1_800_000_000_000;
+  const hourMs = 3_600_000;
+  lg = {
+    ...lg,
+    matches: lg.matches.map((m) => ({
+      ...m,
+      scheduledAt: baseKickoff + (m.round - 1) * hourMs,
+    })),
+  };
+
+  // Next settle timestamp for J1 must be kickoff(J1) + 6 min
+  assert.equal(computeNextClassicSettleAtMs(lg), baseKickoff + REAL_MATCH_DURATION_MS);
+
+  // Window 1 (Preview): 10s before J1 kickoff
+  const wPreview = getClassicRoundWindow(lg, baseKickoff - 10_000);
+  assert.equal(wPreview.window, 'preview');
+  assert.equal(isClassicLiveLocked(lg, baseKickoff - 10_000, false), false);
+
+  // Window 2 (Live): 2 minutes after J1 kickoff (~31' of 94' over 6 min)
+  const twoMinIn = baseKickoff + 120_000;
+  const wLive = getClassicRoundWindow(lg, twoMinIn);
+  assert.equal(wLive.window, 'live');
+  assert.ok(
+    wLive.liveMinute >= 30 && wLive.liveMinute <= 32,
+    `Expected ~31' at 2 min elapsed, got ${wLive.liveMinute}`
+  );
+  assert.equal(isClassicLiveLocked(lg, twoMinIn, false), true, 'Online Classic MUST lock during Window 2');
+  assert.equal(isClassicLiveLocked(lg, twoMinIn, true), false, 'Demo league MUST stay manual/unlocked');
+
+  // In-memory live view simulation must match atomic settlement score 100% identically
+  const myJ1 = lg.matches.find(
+    (m) => m.round === 1 && (m.homeClubId === myClub.id || m.awayClubId === myClub.id)
+  )!;
+  const liveInMemory = prepareClassicLiveMatchForView(lg, myJ1.id);
+  assert.ok(liveInMemory, 'prepareClassicLiveMatchForView must return a simulated live match');
+  assert.equal(liveInMemory.status, 'live');
+  assert.ok(liveInMemory.timeline.length > 5);
+  assert.equal(myJ1.status, 'scheduled', 'prepareClassicLiveMatchForView must NOT mutate source match');
+
+  // Window 3 (Chained Catch-Up): nowMs is after J4 kickoff + 6 min, BEFORE J5 kickoff
+  const afterJ4 = baseKickoff + 3 * hourMs + REAL_MATCH_DURATION_MS + 30_000;
+  assert.equal(getClassicRoundWindow(lg, afterJ4).window, 'due_settle');
+
+  const catchUp = catchUpClassicLeagueRounds(lg, afterJ4);
+  assert.equal(catchUp.settledRounds, 4, 'Must settle exactly J1..J4 in one atomic pass');
+  assert.equal(catchUp.league.status, 'active');
+  assert.equal(catchUp.league.currentRound, 5, 'Must land cleanly on J5');
+
+  // Verify J1 in-memory preview score matches persisted J1 settled score bit-for-bit!
+  const settledJ1 = catchUp.league.matches.find((m) => m.id === myJ1.id)!;
+  assert.equal(settledJ1.status, 'finished');
+  assert.equal(settledJ1.homeScore, liveInMemory.homeScore);
+  assert.equal(settledJ1.awayScore, liveInMemory.awayScore);
+
+  // Every club must have played exactly 4 matches (no duplicates), and J5 remains scheduled
+  for (const c of catchUp.league.clubs) {
+    assert.equal(c.standing.played, 4, `Club ${c.clubName} must have 4 matches played`);
+  }
+  const j5Matches = catchUp.league.matches.filter((m) => m.round === 5);
+  assert.ok(j5Matches.every((m) => m.status === 'scheduled'));
+
+  // Re-running catchUp at the same timestamp is a strict no-op
+  const noop = catchUpClassicLeagueRounds(catchUp.league, afterJ4);
+  assert.equal(noop.settledRounds, 0);
+  assert.equal(noop.league.currentRound, 5);
+
+  // Final-round catch-up: when all remaining rounds through totalRounds are overdue, closes cleanly into offseason
+  const afterFinalRound =
+    baseKickoff + (lg.totalRounds - 1) * hourMs + REAL_MATCH_DURATION_MS + 60_000;
+  const fullSeasonCatchUp = catchUpClassicLeagueRounds(catchUp.league, afterFinalRound);
+  assert.equal(fullSeasonCatchUp.settledRounds, lg.totalRounds - 4);
+  assert.equal(fullSeasonCatchUp.league.status, 'offseason');
+  assert.equal(fullSeasonCatchUp.league.champions.length, 1);
+  assert.equal(computeNextClassicSettleAtMs(fullSeasonCatchUp.league), null);
+});
+
+test('Replay (Ver en diferido): exact fidelity on full & compacted matches, 0 mutation, and SSR DIFERIDO starting at 0-0', () => {
+  let lg = createDemoLeagueState('u_rep', 'Míster Replay', 'replay_test_seed');
+  lg = completeCurrentRound(lg); // J1 finished
+  lg = completeCurrentRound(lg); // J2 finished
+  lg = completeCurrentRound(lg); // J3 finished (J1 is now compacted!)
+
+  const myClub = lg.clubs[0];
+  const j1Match = lg.matches.find(
+    (m) => m.season === 1 && m.round === 1 && (m.homeClubId === myClub.id || m.awayClubId === myClub.id)
+  )!;
+  const homeClub = lg.clubs.find((c) => c.id === j1Match.homeClubId)!;
+  const awayClub = lg.clubs.find((c) => c.id === j1Match.awayClubId)!;
+  assert.equal(j1Match.status, 'finished');
+
+  // Simulate an old compacted match (only goal events persisted, empty text)
+  const persistedGoals = j1Match.timeline.filter(
+    (e) => e.kind === 'goal' || e.kind === 'penalty_goal'
+  );
+  const compactedMatch = {
+    ...j1Match,
+    timeline: persistedGoals.map((g) => ({ ...g, text: '', ballZone: 0 })),
+  };
+  const snapshotBefore = JSON.stringify(compactedMatch);
+
+  const replayTimeline = buildReplayTimelineForMatch(compactedMatch, homeClub, awayClub);
+  assert.equal(JSON.stringify(compactedMatch), snapshotBefore, 'Replay must NEVER mutate match');
+  assert.equal(replayTimeline[0].kind, 'kickoff');
+  assert.equal(replayTimeline[0].minute, 0);
+  assert.equal(replayTimeline[0].homeScore, 0);
+  assert.equal(replayTimeline[0].awayScore, 0);
+  assert.equal(replayTimeline[replayTimeline.length - 1].kind, 'fulltime');
+  assert.equal(replayTimeline[replayTimeline.length - 1].homeScore, compactedMatch.homeScore);
+  assert.equal(replayTimeline[replayTimeline.length - 1].awayScore, compactedMatch.awayScore);
+  const replayedGoals = replayTimeline.filter(
+    (e) => e.kind === 'goal' || e.kind === 'penalty_goal'
+  );
+  assert.equal(replayedGoals.length, persistedGoals.length, 'Every persisted goal must appear verbatim');
+  for (let i = 0; i < persistedGoals.length; i++) {
+    assert.equal(replayedGoals[i].minute, persistedGoals[i].minute);
+    assert.equal(replayedGoals[i].playerName, persistedGoals[i].playerName);
+    assert.equal(replayedGoals[i].team, persistedGoals[i].team);
+  }
+
+  // SSR of MatchSimulatorModal in mode="replay": must render DIFERIDO badge, start at 0-0, never show En directo
+  const nonZeroGoalMatch = {
+    ...compactedMatch,
+    homeScore: 3,
+    awayScore: 2,
+    timeline: [
+      { minute: 15, kind: 'goal' as const, team: 'home' as const, ballZone: 3, ballY: 0.5, playerName: 'Tester A', text: '', homeScore: 1, awayScore: 0 },
+      { minute: 30, kind: 'goal' as const, team: 'away' as const, ballZone: -3, ballY: 0.5, playerName: 'Tester B', text: '', homeScore: 1, awayScore: 1 },
+      { minute: 55, kind: 'goal' as const, team: 'home' as const, ballZone: 3, ballY: 0.5, playerName: 'Tester A', text: '', homeScore: 2, awayScore: 1 },
+      { minute: 72, kind: 'goal' as const, team: 'away' as const, ballZone: -3, ballY: 0.5, playerName: 'Tester B', text: '', homeScore: 2, awayScore: 2 },
+      { minute: 88, kind: 'goal' as const, team: 'home' as const, ballZone: 3, ballY: 0.5, playerName: 'Tester A', text: '', homeScore: 3, awayScore: 2 },
+    ],
+  };
+  const replayHtml = renderToStaticMarkup(
+    React.createElement(MatchSimulatorModal, {
+      match: nonZeroGoalMatch,
+      mode: 'replay',
+      homeClub,
+      awayClub,
+      homePlayers: lg.players.filter((p) => p.ownerClubId === homeClub.id),
+      awayPlayers: lg.players.filter((p) => p.ownerClubId === awayClub.id),
+      homeRank: 1,
+      awayRank: 2,
+      currentRound: lg.currentRound,
+      myClubId: myClub.id,
+      isDemo: true,
+      isAdmin: true,
+      nowMs: Date.now(),
+      onStartMatch: () => {},
+      onAdjustLineup: () => {},
+      onSettleRound: () => {},
+      onClose: () => {},
+    })
+  );
+  assert.ok(replayHtml.includes('match-replay-badge'), 'Replay modal must render DIFERIDO badge');
+  assert.ok(replayHtml.includes('DIFERIDO'));
+  assert.equal(replayHtml.includes('>En directo<'), false, 'Replay must not show En directo');
+  assert.ok(replayHtml.includes('1ª PARTE · 0&#x27;'), 'Replay must start at minute 0');
+  assert.equal(replayHtml.includes('3 - 2'), false, 'Replay must NOT leak final 3-2 score at minute 0');
+
+  // SSR of MatchSummaryView in read-only replay mode hides Liquidar Jornada
+  const readOnlySummaryHtml = renderToStaticMarkup(
+    React.createElement(MatchSummaryView, {
+      match: j1Match,
+      homeClub,
+      awayClub,
+      homePlayers: lg.players.filter((p) => p.ownerClubId === homeClub.id),
+      awayPlayers: lg.players.filter((p) => p.ownerClubId === awayClub.id),
+      myClubId: myClub.id,
+      canSettle: false,
+      isReadOnlyReplay: true,
+      settledClicked: true,
+      onSettleRound: () => {},
+      onClose: () => {},
+    })
+  );
+  assert.ok(readOnlySummaryHtml.includes('solo lectura'));
+  assert.equal(readOnlySummaryHtml.includes('Liquidar Jornada'), false);
+});
+
+test('Anti-Spoiler shield: unseen matches, feed filtering, mailbox masking & DashboardTab veil SSR', () => {
+  let lg = createDemoLeagueState('u_sp', 'Míster Spoiler', 'spoiler_test_seed');
+  lg = completeCurrentRound(lg); // J1 finished
+  lg = completeCurrentRound(lg); // J2 finished
+  const myClub = lg.clubs[0];
+
+  const myFinished = lg.matches
+    .filter((m) => m.season === 1 && m.status === 'finished' && (m.homeClubId === myClub.id || m.awayClubId === myClub.id))
+    .sort((a, b) => a.round - b.round);
+  assert.equal(myFinished.length, 2);
+
+  // J1 seen, J2 unseen -> only J2 is unseen & protected
+  const seenSet = new Set<string>([myFinished[0].id]);
+  const unseen = getUnseenFinishedClubMatches(lg, myClub.id, seenSet);
+  assert.equal(unseen.length, 1);
+  assert.equal(unseen[0].round, 2);
+
+  const protectedRounds = getSpoilerProtectedRounds(lg, myClub.id, true, seenSet);
+  assert.equal(protectedRounds.has(2), true);
+  assert.equal(protectedRounds.has(1), false);
+
+  // Feed spoiler detection: match feed in J2 is hidden, unrelated transfer is visible
+  assert.equal(
+    isFeedEventSpoiler(
+      { id: 'f1', category: 'match', message: 'Jornada 2 liquidada: gran victoria 3-0.', createdAt: Date.now() },
+      protectedRounds,
+      myClub.clubName
+    ),
+    true
+  );
+  assert.equal(
+    isFeedEventSpoiler(
+      { id: 'f2', category: 'transfer', message: 'Otro club fichó a un delantero libre.', createdAt: Date.now() },
+      protectedRounds,
+      myClub.clubName
+    ),
+    false
+  );
+
+  // Mailbox consumable pack from J2 is protected & masked in ClubMailboxModal SSR
+  const packMail = (myClub.mailbox ?? []).find(
+    (m) => m.category === 'consumable_pack' && m.round === 2
+  );
+  assert.ok(packMail, 'Demo club should have a J2 consumable pack mail');
+  assert.equal(
+    isMailboxMessageSpoilerProtected(packMail!.season, packMail!.round ?? 0, 1, protectedRounds),
+    true
+  );
+
+  const mailboxHtml = renderToStaticMarkup(
+    React.createElement(ClubMailboxModal, {
+      leagueId: lg.id,
+      club: myClub,
+      clubPlayers: lg.players.filter((p) => p.ownerClubId === myClub.id),
+      readIds: new Set<string>(),
+      currentSeason: 1,
+      spoilerProtectedRounds: protectedRounds,
+      onMarkRead: () => {},
+      onOpenConsumablePack: () => {},
+      onClose: () => {},
+    })
+  );
+  assert.ok(
+    mailboxHtml.includes('Resultado oculto (Sin spoilers)'),
+    'ClubMailboxModal must mask post-match consumable pack result label when round is spoiler-protected'
+  );
+
+  // DashboardTab SSR with Anti-Spoiler enabled shows banner, masks position with ?, and overlays standings veil
+  const dashHtml = renderToStaticMarkup(
+    React.createElement(DashboardTab, {
+      league: lg,
+      myClub,
+      isDemo: true,
+      isAdmin: true,
+      nowMs: Date.now(),
+      spoilerFreeEnabled: true,
+      unseenMatches: unseen,
+      spoilerProtectedRounds: protectedRounds,
+      onToggleSpoilerFree: () => {},
+      onRevealAllSpoilers: () => {},
+      onNavigate: () => {},
+      onOpenMatch: () => {},
+      onOpenLeagueAdmin: () => {},
+    })
+  );
+  assert.ok(dashHtml.includes('anti-spoiler-banner'));
+  assert.ok(dashHtml.includes('Ver en diferido (J2)'));
+  assert.ok(dashHtml.includes('dashboard-standings-spoiler-veil'));
+  assert.ok(dashHtml.includes('Tu posición: ? de'));
 });

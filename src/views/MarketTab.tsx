@@ -66,6 +66,7 @@ interface MarketTabProps {
   isAdmin: boolean;
   isDemo: boolean;
   busyAction?: string | null;
+  classicLiveLocked?: boolean;
   navTarget?: { subTab: MarketSubTab; rivalClubId?: string; nonce: number } | null;
   onConsumeNavTarget?: () => void;
   onPlaceBid: (playerId: string, amount: number) => void;
@@ -115,6 +116,7 @@ export const MarketTab: React.FC<MarketTabProps> = ({
   isAdmin,
   isDemo,
   busyAction,
+  classicLiveLocked = false,
   navTarget,
   onConsumeNavTarget,
   onPlaceBid,
@@ -549,6 +551,18 @@ export const MarketTab: React.FC<MarketTabProps> = ({
 
   return (
     <div className="space-y-4 sm:space-y-6">
+      {classicLiveLocked && (
+        <div
+          data-testid="market-live-lock-banner"
+          className="px-4 py-3 rounded-xl bg-[#FEE2E2]/85 dark:bg-[#7F1D1D]/35 border border-[#EF4444]/60 flex items-center gap-2.5 text-xs sm:text-sm font-semibold text-[#991B1B] dark:text-[#FECACA]"
+        >
+          <AlertTriangle className="w-4 h-4 shrink-0" />
+          <span>
+            Partido en curso · Cambios bloqueados hasta el final (pujas, ventas y ofertas pausadas).
+          </span>
+        </div>
+      )}
+
       {/* Header & Sub-Navigation (Responsive 5-tab switcher) */}
       <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-3.5 sm:p-5 space-y-3 sm:space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">

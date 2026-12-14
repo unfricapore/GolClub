@@ -11,6 +11,7 @@ import {
   runTransaction,
   serverTimestamp,
   setDoc,
+  Timestamp,
   updateDoc,
   where,
   type Unsubscribe,
@@ -34,6 +35,7 @@ import {
   type MutationConflictMode,
   type PackedStateSnapshotV2,
 } from '../engine/syncCodec';
+import { computeNextClassicSettleAtMs } from '../engine/leagueActions';
 import { db, handleFirestoreError, OperationType } from './firebase';
 
 export {
@@ -524,6 +526,10 @@ export async function createCloudLeague(league: LeagueState): Promise<void> {
       memberUids,
       pendingUids: [],
       stateSnapshot: packed,
+      nextClassicSettleAt: (() => {
+        const ms = computeNextClassicSettleAtMs(league);
+        return ms !== null ? Timestamp.fromMillis(ms) : null;
+      })(),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -649,6 +655,8 @@ export async function commitCloudLeagueMutation(params: {
         }
         const packed = packStateSnapshot(nextLeague);
         const safeName = nextLeague.name.slice(0, 60);
+        const nextSettleMs = computeNextClassicSettleAtMs(nextLeague);
+        const nextClassicSettleAt = nextSettleMs !== null ? Timestamp.fromMillis(nextSettleMs) : null;
 
         if (isAdmin) {
           const memberUids = nextLeague.clubs
@@ -673,6 +681,7 @@ export async function commitCloudLeagueMutation(params: {
             memberUids,
             pendingUids,
             stateSnapshot: packed,
+            nextClassicSettleAt,
             updatedAt: serverTimestamp(),
           });
 
@@ -705,10 +714,21 @@ export async function commitCloudLeagueMutation(params: {
             stateSnapshot: packed,
             updatedAt: serverTimestamp(),
           });
+        } else if (data.status === 'active' && nextLeague.status === 'offseason') {
+          // Non-admin silently settling final overdue Classic round into offseason (Action 2b in firestore.rules)
+          tx.update(leagueRef, {
+            stateSnapshot: packed,
+            status: nextLeague.status,
+            currentSeason: nextLeague.currentSeason,
+            currentRound: nextLeague.currentRound,
+            nextClassicSettleAt: null,
+            updatedAt: serverTimestamp(),
+          });
         } else {
           tx.update(leagueRef, {
             stateSnapshot: packed,
             currentRound: nextLeague.currentRound,
+            nextClassicSettleAt,
             updatedAt: serverTimestamp(),
           });
         }

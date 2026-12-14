@@ -2127,3 +2127,176 @@ export function applyMatchSettlement(
     incidents,
   };
 }
+
+/**
+ * Builds a complete, broadcast-ready replay timeline strictly faithful to a persisted `MatchRecord`.
+ * - NEVER re-simulates a different score or alters any persisted goals, minutes, cards, injuries,
+ *   substitutions, saves, ratings, or MVP.
+ * - If the match was compacted for Firestore storage (retaining only key events or goals),
+ *   deterministically weaves smooth 2D pitch possession frames, kickoff (0'), halftime (45'),
+ *   and fulltime (94') around the exact persisted events using `match.id` as seed.
+ */
+export function buildReplayTimelineForMatch(
+  match: MatchRecord,
+  homeClub: Club,
+  awayClub: Club
+): MatchEvent[] {
+  if (match.forfeit) return match.timeline;
+
+  const hasKickoff = match.timeline.some((ev) => ev.kind === 'kickoff');
+  const hasHalftime = match.timeline.some((ev) => ev.kind === 'halftime');
+  const hasFulltime = match.timeline.some((ev) => ev.kind === 'fulltime');
+  const hasAmbient = match.timeline.some((ev) => ev.kind === 'possession');
+
+  if (hasKickoff && hasHalftime && hasFulltime && hasAmbient && match.timeline.length >= 25) {
+    return match.timeline;
+  }
+
+  const rng = createSeededRng(`replay_${match.id}_s${match.season}_r${match.round}`);
+  const homePossShare = (match.analytics?.homeStats.possessionPct ?? 50) / 100;
+
+  // Preserve every persisted non-structural event verbatim, filling visual coordinates/text if compacted
+  const persistedEvents = match.timeline
+    .filter((ev) => ev.kind !== 'kickoff' && ev.kind !== 'halftime' && ev.kind !== 'fulltime')
+    .sort((a, b) => a.minute - b.minute);
+
+  const enrichedPersisted: MatchEvent[] = persistedEvents.map((ev) => {
+    const isGoal = ev.kind === 'goal' || ev.kind === 'penalty_goal';
+    const clubName = ev.team === 'home' ? homeClub.clubName : awayClub.clubName;
+    const ballZone =
+      ev.ballZone !== 0
+        ? ev.ballZone
+        : isGoal
+          ? ev.team === 'home'
+            ? 0.92
+            : -0.92
+          : ev.team === 'home'
+            ? 0.45
+            : -0.45;
+    const ballY =
+      ev.ballZone !== 0
+        ? ev.ballY
+        : isGoal
+          ? +(0.38 + rng() * 0.24).toFixed(2)
+          : +(0.2 + rng() * 0.6).toFixed(2);
+    const text =
+      ev.text && ev.text.trim().length > 0
+        ? ev.text
+        : ev.kind === 'penalty_goal'
+          ? `¡GOL de penalti de ${clubName}! ${ev.playerName ?? 'El lanzador'} engaña al portero desde los once metros.`
+          : ev.kind === 'goal'
+            ? `¡GOL de ${clubName}! ${ev.playerName ?? 'El delantero'} culmina la jugada${ev.assistPlayerName ? ` tras asistencia de ${ev.assistPlayerName}` : ''}.`
+            : `${clubName} protagoniza una acción clave en el minuto ${ev.minute}'.`;
+    return {
+      ...ev,
+      ballZone,
+      ballY,
+      text,
+    };
+  });
+
+  const busyMinutes = new Set<number>([0, 45, TOTAL_MATCH_MINUTES]);
+  for (const ev of enrichedPersisted) {
+    busyMinutes.add(ev.minute);
+  }
+
+  const ambientPhrasesHome = [
+    `${homeClub.clubName} toca en mediocampo buscando espacios entre líneas.`,
+    `Circulación paciente de ${homeClub.clubName} por banda para abrir la defensa.`,
+    `${homeClub.clubName} presiona arriba y recupera rápido en campo rival.`,
+    `Balón filtrado de ${homeClub.clubName} hacia tres cuartos de campo.`,
+  ];
+  const ambientPhrasesAway = [
+    `${awayClub.clubName} construye desde atrás buscando salida limpia.`,
+    `${awayClub.clubName} avanza por el costado intentando sorprender a la contra.`,
+    `Buena posesión de ${awayClub.clubName} enfriando el ritmo del encuentro.`,
+    `${awayClub.clubName} gana metros en la medular y merodea el área local.`,
+  ];
+
+  // Weave smooth ambient possession frames roughly every 3 minutes for continuous 2D pitch motion
+  const ambientEvents: MatchEvent[] = [];
+  for (let m = 2; m < TOTAL_MATCH_MINUTES; m += 3) {
+    if (busyMinutes.has(m)) continue;
+    const isHome = rng() < homePossShare;
+    const team: 'home' | 'away' = isHome ? 'home' : 'away';
+    const zone = isHome ? +(0.05 + rng() * 0.65).toFixed(2) : +(-0.05 - rng() * 0.65).toFixed(2);
+    const y = +(0.18 + rng() * 0.64).toFixed(2);
+    const phrases = isHome ? ambientPhrasesHome : ambientPhrasesAway;
+    ambientEvents.push({
+      minute: m,
+      kind: 'possession',
+      team,
+      ballZone: zone,
+      ballY: y,
+      text: phrases[Math.floor(rng() * phrases.length)],
+      homeScore: 0,
+      awayScore: 0,
+    });
+  }
+
+  // Merge all events chronologically and compute exact running scores strictly from persisted goals
+  const combined: MatchEvent[] = [
+    {
+      minute: 0,
+      kind: 'kickoff',
+      team: 'neutral',
+      ballZone: 0,
+      ballY: 0.5,
+      text: `¡Comienza el partido en el estadio de ${homeClub.clubName}!`,
+      homeScore: 0,
+      awayScore: 0,
+    },
+    ...enrichedPersisted,
+    ...ambientEvents,
+    {
+      minute: 45,
+      kind: 'halftime',
+      team: 'neutral',
+      ballZone: 0,
+      ballY: 0.5,
+      text: 'Pitido del árbitro: descanso tras los primeros 45 minutos.',
+      homeScore: 0,
+      awayScore: 0,
+    },
+    {
+      minute: TOTAL_MATCH_MINUTES,
+      kind: 'fulltime',
+      team: 'neutral',
+      ballZone: 0,
+      ballY: 0.5,
+      text: `Final del encuentro: ${homeClub.clubName} ${match.homeScore} - ${match.awayScore} ${awayClub.clubName}.`,
+      homeScore: match.homeScore,
+      awayScore: match.awayScore,
+    },
+  ];
+
+  const kindPriority = (k: MatchEvent['kind']): number => {
+    if (k === 'kickoff') return 0;
+    if (k === 'halftime') return 50;
+    if (k === 'fulltime') return 99;
+    if (k === 'possession') return 10;
+    return 20;
+  };
+  combined.sort((a, b) => a.minute - b.minute || kindPriority(a.kind) - kindPriority(b.kind));
+
+  let runningHome = 0;
+  let runningAway = 0;
+  return combined.map((ev) => {
+    if (ev.kind === 'goal' || ev.kind === 'penalty_goal') {
+      if (ev.team === 'home') runningHome += 1;
+      else if (ev.team === 'away') runningAway += 1;
+    }
+    if (ev.kind === 'fulltime') {
+      return {
+        ...ev,
+        homeScore: match.homeScore,
+        awayScore: match.awayScore,
+      };
+    }
+    return {
+      ...ev,
+      homeScore: runningHome,
+      awayScore: runningAway,
+    };
+  });
+}

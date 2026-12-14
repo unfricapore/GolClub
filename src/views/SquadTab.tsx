@@ -84,6 +84,7 @@ interface SquadTabProps {
   league: LeagueState;
   myClub: Club;
   busyAction?: string | null;
+  classicLiveLocked?: boolean;
   onUpdateTactics: (
     formation: FormationId,
     mentality: Mentality,
@@ -226,6 +227,7 @@ export const SquadTab: React.FC<SquadTabProps> = ({
   league,
   myClub,
   busyAction,
+  classicLiveLocked = false,
   onUpdateTactics,
   onToggleForSale,
   onApplyConsumable,
@@ -721,7 +723,7 @@ export const SquadTab: React.FC<SquadTabProps> = ({
   const isSavingLineup = busyAction === 'save_lineup';
 
   const handleSaveLineup = async () => {
-    if (!hasUnsavedChanges || isSavingLineup) return;
+    if (classicLiveLocked || !hasUnsavedChanges || isSavingLineup) return;
     const benchIds = myPlayers
       .map((p) => p.id)
       .filter((id) => !draftTactics.starterIds.includes(id));
@@ -857,6 +859,18 @@ export const SquadTab: React.FC<SquadTabProps> = ({
 
   return (
     <div className="space-y-3.5 sm:space-y-6">
+      {classicLiveLocked && (
+        <div
+          data-testid="classic-live-lock-banner"
+          className="px-4 py-3 rounded-xl bg-[#FEE2E2]/85 dark:bg-[#7F1D1D]/35 border border-[#EF4444]/60 flex items-center gap-2.5 text-xs sm:text-sm font-semibold text-[#991B1B] dark:text-[#FECACA]"
+        >
+          <AlertTriangle className="w-4 h-4 shrink-0" />
+          <span>
+            Partido en curso · Cambios bloqueados hasta el final (alineación, mentalidad y consumibles).
+          </span>
+        </div>
+      )}
+
       {/* Unified 3-sibling sub-navigation bar: Alineación | Vista Detallada | Consumibles (zero truncation at 375px) */}
       <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3">
         <div
@@ -1037,9 +1051,9 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                   <button
                     type="button"
                     data-testid="save-lineup-btn"
-                    disabled={!hasUnsavedChanges || isSavingLineup}
+                    disabled={classicLiveLocked || !hasUnsavedChanges || isSavingLineup}
                     onClick={() => void handleSaveLineup()}
-                    className={`inline-flex items-center justify-center gap-1.5 px-3 sm:px-3.5 py-1.5 min-h-[36px] sm:min-h-0 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${hasUnsavedChanges && !isSavingLineup
+                    className={`inline-flex items-center justify-center gap-1.5 px-3 sm:px-3.5 py-1.5 min-h-[36px] sm:min-h-0 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${!classicLiveLocked && hasUnsavedChanges && !isSavingLineup
                       ? 'bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white shadow-sm cursor-pointer'
                       : 'bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-muted)] opacity-65 cursor-not-allowed'
                       }`}
@@ -1359,11 +1373,13 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                       <button
                         key={m.id}
                         type="button"
+                        disabled={classicLiveLocked}
                         onClick={() => {
+                          if (classicLiveLocked) return;
                           setDraftTactics((prev) => ({ ...prev, mentality: m.id }));
                           setJustSaved(false);
                         }}
-                        className={`py-2.5 px-2 rounded-lg border text-center transition-colors cursor-pointer ${active
+                        className={`py-2.5 px-2 rounded-lg border text-center transition-colors ${classicLiveLocked ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'} ${active
                           ? 'bg-[var(--bg-highlight)] border-[var(--accent-primary)] text-[var(--accent-bright)] shadow-2xs'
                           : 'bg-[var(--bg-elevated)] border-[var(--border-inner)] text-[var(--text-secondary)] hover:border-[var(--accent-primary)]/60 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
                           }`}
