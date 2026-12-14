@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { AlertTriangle, ArrowRight, Check, Info, X } from 'lucide-react';
 import type { Club, ConsumableItem, Player, Position } from '../../types/game';
 import {
@@ -91,10 +92,10 @@ export const ApplyConsumableModal: React.FC<ApplyConsumableModalProps> = ({
   );
 
   const [selectedPlayerId, setSelectedPlayerId] = useState<string | null>(
-    eligiblePlayers[0]?.id ?? null
+    eligiblePlayers.length === 1 ? eligiblePlayers[0].id : null
   );
   const [selectedTargetPosition, setSelectedTargetPosition] = useState<Position | undefined>(() => {
-    const first = eligiblePlayers[0];
+    const first = eligiblePlayers.length === 1 ? eligiblePlayers[0] : null;
     if (consumable.defId === 'pos_perm_diamond' && first) {
       const targets = getPermanentConversionTargets(first.position);
       return targets.length === 1 ? targets[0] : undefined;
@@ -221,26 +222,27 @@ export const ApplyConsumableModal: React.FC<ApplyConsumableModalProps> = ({
     }
   };
 
-  return (
+  const modalContent = (
     <div
       role="dialog"
       aria-modal="true"
       aria-label={`Aplicar ${labels.name}`}
+      data-testid="apply-consumable-modal"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
-      className="fixed inset-0 z-50 bg-[#14201A]/70 dark:bg-[#0B140F]/82 backdrop-blur-[2px] flex items-center justify-center p-3 sm:p-4"
+      className="fixed inset-0 z-[75] bg-[#14201A]/75 dark:bg-[#0B140F]/84 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4 pt-[max(0.75rem,env(safe-area-inset-top))]"
     >
-      <div className="w-full max-w-2xl max-h-[90vh] flex flex-col rounded-2xl bg-[var(--bg-card)] border border-[var(--border-strong)] shadow-2xl overflow-hidden">
-        {/* Header */}
-        <header className="shrink-0 px-4 sm:px-6 py-4 bg-[var(--bg-elevated)] border-b border-[var(--border-inner)] flex items-start justify-between gap-4">
-          <div className="flex items-center gap-3.5 min-w-0">
-            <div className="w-[64px] sm:w-[74px] shrink-0">
+      <div className="w-full sm:max-w-2xl max-h-[90dvh] flex flex-col rounded-t-2xl sm:rounded-2xl bg-[var(--bg-card)] border-t sm:border border-[var(--border-strong)] shadow-2xl overflow-hidden">
+        {/* Zone 1: Compact Fixed Header (shrink-0) */}
+        <header className="shrink-0 px-3.5 sm:px-6 py-3 sm:py-4 bg-[var(--bg-elevated)] border-b border-[var(--border-inner)] flex items-center sm:items-start justify-between gap-3">
+          <div className="flex items-center gap-2.5 sm:gap-3.5 min-w-0">
+            <div className="w-[42px] sm:w-[74px] shrink-0">
               <ConsumableCard consumable={consumable} showFoil={false} />
             </div>
-            <div className="min-w-0 space-y-1">
-              <div className="flex items-center gap-2 flex-wrap">
-                <h2 className="font-display text-2xl font-bold text-[var(--text-primary)] leading-none">
+            <div className="min-w-0 space-y-0.5 sm:space-y-1">
+              <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
+                <h2 className="font-display text-xl sm:text-2xl font-bold text-[var(--text-primary)] leading-none truncate">
                   {labels.name}
                 </h2>
                 <span
@@ -248,15 +250,15 @@ export const ApplyConsumableModal: React.FC<ApplyConsumableModalProps> = ({
                     borderColor: `${rarityMeta.accent}90`,
                     color: rarityMeta.accent,
                   }}
-                  className="px-2 py-0.5 rounded-full bg-[#111E17] border text-[10px] font-mono font-bold uppercase"
+                  className="px-1.5 sm:px-2 py-0.5 rounded-full bg-[#111E17] border text-[9px] sm:text-[10px] font-mono font-bold uppercase shrink-0"
                 >
                   {rarityMeta.label}
                 </span>
               </div>
-              <div className="text-xs font-mono font-bold text-[var(--accent-bright)]">
+              <div className="text-[11px] sm:text-xs font-mono font-bold text-[var(--accent-bright)]">
                 {labels.effectPill}
               </div>
-              <p className="text-xs text-[var(--text-secondary)] leading-snug">
+              <p className="hidden sm:block text-xs text-[var(--text-secondary)] leading-snug">
                 {labels.description}
               </p>
             </div>
@@ -266,78 +268,48 @@ export const ApplyConsumableModal: React.FC<ApplyConsumableModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Cerrar modal"
-            className="w-8 h-8 rounded-lg bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-[var(--text-secondary)] inline-flex items-center justify-center cursor-pointer shrink-0 transition-colors"
+            className="w-10 h-10 sm:w-8 sm:h-8 rounded-lg bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-[var(--text-secondary)] inline-flex items-center justify-center cursor-pointer shrink-0 transition-colors"
           >
             <X className="w-4 h-4" />
           </button>
         </header>
 
-        {/* Body */}
-        <div className="flex-1 min-h-0 overflow-y-auto app-scrollbar p-4 sm:p-5 space-y-4">
+        {/* Zone 2: Single Scrollable Body (flex-1 min-h-0 overflow-y-auto overscroll-contain) */}
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain app-scrollbar p-3.5 sm:p-5 space-y-3">
+          <p className="sm:hidden text-xs text-[var(--text-secondary)] leading-snug">
+            {labels.description}
+          </p>
+
           {isTeamScope ? (
             /* Direct team confirmation */
-            <div className="space-y-3">
-              <div className="p-4 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-strong)] space-y-2">
-                <div className="text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
-                  Impacto en el Equipo ({club.clubName})
-                </div>
-                {preview.valid ? (
-                  <div className="space-y-2.5">
-                    {energyPreview && (
-                      <div
-                        data-testid="apply-consumable-energy-preview"
-                        className="p-2.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-subtle)] space-y-1.5"
-                      >
-                        <div className="flex items-center justify-between gap-2 text-xs font-mono font-bold tabular-nums">
-                          <span className="font-sans text-[var(--text-secondary)] font-semibold">
-                            {energyPreview.label}
-                          </span>
-                          <span className="text-[var(--accent-bright)]">
-                            {energyPreview.before}% → {energyPreview.after}%
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <EnergyBar
-                            stamina={energyPreview.before}
-                            variant="table"
-                            interactive={false}
-                            className="flex-1 w-full"
-                          />
-                          <ArrowRight className="w-3.5 h-3.5 text-[var(--accent-bright)] shrink-0" />
-                          <EnergyBar
-                            stamina={energyPreview.after}
-                            variant="table"
-                            interactive={false}
-                            className="flex-1 w-full"
-                          />
-                        </div>
-                      </div>
-                    )}
-                    <ul className="space-y-1.5">
-                      {preview.beforeAfterLines.map((line, i) => (
-                        <li
-                          key={i}
-                          className="flex items-start gap-2 text-sm font-medium text-[var(--text-primary)]"
-                        >
-                          <ArrowRight className="w-4 h-4 text-[var(--accent-bright)] shrink-0 mt-0.5" />
-                          <span>{line}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                ) : (
-                  <div className="p-3 rounded-lg bg-[#FEF3C7] dark:bg-[#B45309]/25 border border-[#F59E0B]/60 flex items-start gap-2 text-xs sm:text-sm text-[#92400E] dark:text-[#FDE68A]">
-                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                    <span>{preview.errorMessage}</span>
-                  </div>
-                )}
+            <div className="p-3.5 sm:p-4 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-strong)] space-y-2">
+              <div className="text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+                Impacto en el Equipo ({club.clubName})
               </div>
+              {preview.valid ? (
+                <ul className="space-y-1.5">
+                  {preview.beforeAfterLines.map((line, i) => (
+                    <li
+                      key={i}
+                      className="flex items-start gap-2 text-xs sm:text-sm font-medium text-[var(--text-primary)]"
+                    >
+                      <ArrowRight className="w-4 h-4 text-[var(--accent-bright)] shrink-0 mt-0.5" />
+                      <span>{line}</span>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <div className="p-3 rounded-lg bg-[#FEF3C7] dark:bg-[#B45309]/25 border border-[#F59E0B]/60 flex items-start gap-2 text-xs sm:text-sm text-[#92400E] dark:text-[#FDE68A]">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{preview.errorMessage}</span>
+                </div>
+              )}
             </div>
           ) : (
             /* Eligible Players Selector */
             <>
               {eligiblePlayers.length === 0 ? (
-                <div className="py-10 px-4 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-center space-y-2">
+                <div className="py-8 sm:py-10 px-4 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-center space-y-2">
                   <Info className="w-7 h-7 mx-auto text-[var(--text-secondary)]" />
                   <div className="font-display text-xl font-bold text-[var(--text-primary)]">
                     Sin futbolistas elegibles
@@ -347,19 +319,19 @@ export const ApplyConsumableModal: React.FC<ApplyConsumableModalProps> = ({
                   </p>
                 </div>
               ) : (
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between text-xs text-[var(--text-secondary)]">
+                <div className="space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-1 text-xs text-[var(--text-secondary)]">
                     <span className="font-semibold">
-                      Futbolistas elegibles ({eligiblePlayers.length})
+                      Elige futbolista ({eligiblePlayers.length})
                     </span>
                     {def.isTemporary && (
-                      <span className="font-mono text-[11px]">
-                        Efecto temporal · consume 1/3 cupos de partido
+                      <span className="font-mono text-[10px] sm:text-[11px]">
+                        Temporal · 1/3 cupos partido
                       </span>
                     )}
                   </div>
 
-                  <div className="space-y-1.5 max-h-[240px] overflow-y-auto app-scrollbar pr-1">
+                  <div className="space-y-1.5">
                     {eligiblePlayers.map((p) => {
                       const isSelected = selectedPlayer?.id === p.id;
                       const tier = getTierFromOvr(p.ovr);
@@ -374,7 +346,7 @@ export const ApplyConsumableModal: React.FC<ApplyConsumableModalProps> = ({
                           type="button"
                           onClick={() => setSelectedPlayerId(p.id)}
                           data-testid={`apply-consumable-player-${p.id}`}
-                          className={`w-full p-2.5 rounded-xl border flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
+                          className={`w-full p-2.5 rounded-xl border flex items-center justify-between gap-2.5 text-left transition-colors cursor-pointer min-h-[54px] ${
                             isSelected
                               ? 'bg-[var(--bg-highlight)] border-[var(--accent-bright)] ring-1 ring-[var(--accent-bright)]/40'
                               : 'bg-[var(--bg-elevated)] border-[var(--border-subtle)] hover:border-[var(--accent-bright)]/60'
@@ -386,17 +358,17 @@ export const ApplyConsumableModal: React.FC<ApplyConsumableModalProps> = ({
                               tier={tier}
                               primaryColor={club.primaryColor}
                               secondaryColor={club.secondaryColor}
-                              size={36}
+                              size={34}
                             />
                             <div className="min-w-0">
                               <div className="flex items-center gap-1.5 flex-wrap">
-                                <CountryFlag code={p.nationality} size={14} showTooltip={false} />
-                                <span className="text-sm font-bold text-[var(--text-primary)] truncate">
+                                <CountryFlag code={p.nationality} size={13} showTooltip={false} />
+                                <span className="text-xs sm:text-sm font-bold text-[var(--text-primary)] truncate">
                                   {p.name}
                                 </span>
                                 <PlayerStatusBadges player={p} compact />
                               </div>
-                              <div className="mt-0.5 flex items-center gap-1.5 flex-wrap text-xs font-mono text-[var(--text-secondary)] tabular-nums">
+                              <div className="mt-0.5 flex items-center gap-1.5 flex-wrap text-[11px] sm:text-xs font-mono text-[var(--text-secondary)] tabular-nums">
                                 <span className="font-bold text-[var(--text-primary)]">
                                   {p.position}
                                 </span>
@@ -412,9 +384,9 @@ export const ApplyConsumableModal: React.FC<ApplyConsumableModalProps> = ({
                                     {Math.round(p.stamina)}%
                                   </span>
                                 )}
-                                {health === 'injured' && <span>· Lesión {injRounds} jor.</span>}
+                                {health === 'injured' && <span>· Lesión {injRounds}j</span>}
                                 {health === 'knock' && <span>· Tocado</span>}
-                                {suspRounds > 0 && <span>· Sanción {suspRounds} jor.</span>}
+                                {suspRounds > 0 && <span>· Sanción {suspRounds}j</span>}
                                 {yellows > 0 && <span>· {yellows} amar.</span>}
                               </div>
                             </div>
@@ -438,134 +410,149 @@ export const ApplyConsumableModal: React.FC<ApplyConsumableModalProps> = ({
                       );
                     })}
                   </div>
-
-                  {/* Permanent Position Destination Picker (MCD/MCO for MC; single target for others) */}
-                  {consumable.defId === 'pos_perm_diamond' &&
-                    selectedPlayer &&
-                    conversionTargets.length > 0 && (
-                      <div className="p-3.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-strong)] space-y-2">
-                        <div className="text-xs font-bold text-[var(--text-primary)]">
-                          {conversionTargets.length > 1
-                            ? `Elige la nueva posición permanente para ${selectedPlayer.name} (${selectedPlayer.position}):`
-                            : `Destino de reconversión permanente (${selectedPlayer.position}):`}
-                        </div>
-                        <div className="flex flex-wrap gap-2">
-                          {conversionTargets.map((pos) => {
-                            const active = selectedTargetPosition === pos;
-                            return (
-                              <button
-                                key={pos}
-                                type="button"
-                                onClick={() => setSelectedTargetPosition(pos)}
-                                data-testid={`pos-convert-target-${pos}`}
-                                className={`px-3.5 py-2 rounded-lg border text-xs font-mono font-bold transition-colors cursor-pointer ${
-                                  active
-                                    ? 'bg-[var(--accent-primary)] border-[var(--accent-bright)] text-white'
-                                    : 'bg-[var(--bg-card)] border-[var(--border-strong)] text-[var(--text-primary)] hover:border-[var(--accent-bright)]'
-                                }`}
-                              >
-                                {selectedPlayer.position} → {pos} ({getPositionFullName(pos)})
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
-
-                  {/* Exact Before -> After Preview Box */}
-                  {selectedPlayer && (
-                    <div className="p-3.5 rounded-xl bg-[var(--bg-highlight)] border border-[var(--accent-bright)]/35 space-y-2">
-                      <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[var(--accent-bright)]">
-                        <ConsumableCardsIcon className="w-3.5 h-3.5" />
-                        Vista previa · Antes → Después
-                      </div>
-                      {preview.valid ? (
-                        <div className="space-y-2">
-                          {energyPreview && (
-                            <div
-                              data-testid="apply-consumable-energy-preview"
-                              className="p-2.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-subtle)] space-y-1.5"
-                            >
-                              <div className="flex items-center justify-between gap-2 text-xs font-mono font-bold tabular-nums">
-                                <span className="font-sans text-[var(--text-secondary)] font-semibold">
-                                  Energía
-                                </span>
-                                <span className="text-[var(--accent-bright)]">
-                                  {energyPreview.before}% → {energyPreview.after}%
-                                </span>
-                              </div>
-                              <div className="flex items-center gap-2">
-                                <EnergyBar
-                                  stamina={energyPreview.before}
-                                  variant="table"
-                                  interactive={false}
-                                  className="flex-1 w-full"
-                                />
-                                <ArrowRight className="w-3.5 h-3.5 text-[var(--accent-bright)] shrink-0" />
-                                <EnergyBar
-                                  stamina={energyPreview.after}
-                                  variant="table"
-                                  interactive={false}
-                                  className="flex-1 w-full"
-                                />
-                              </div>
-                            </div>
-                          )}
-                          <ul className="space-y-1">
-                            {preview.beforeAfterLines.map((line, idx) => (
-                              <li
-                                key={idx}
-                                className="text-xs sm:text-sm font-mono font-semibold text-[var(--text-primary)]"
-                              >
-                                {line}
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
-                      ) : (
-                        <div className="flex items-start gap-2 text-xs text-[#92400E] dark:text-[#FDE68A]">
-                          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                          <span>{preview.errorMessage}</span>
-                        </div>
-                      )}
-                      {preview.spilloverNotice && (
-                        <div className="mt-1.5 px-2.5 py-1.5 rounded-lg bg-[#FEF3C7] dark:bg-[#2B2210] border border-[#F59E0B]/55 text-[11px] font-medium text-[#92400E] dark:text-[#FDE68A]">
-                          {preview.spilloverNotice}
-                        </div>
-                      )}
-                    </div>
-                  )}
                 </div>
               )}
             </>
           )}
         </div>
 
-        {/* Footer */}
-        <footer className="shrink-0 px-4 sm:px-6 py-3.5 bg-[var(--bg-elevated)] border-t border-[var(--border-inner)] flex items-center justify-end gap-2.5">
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-4 py-2 rounded-lg bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-xs font-semibold text-[var(--text-secondary)] cursor-pointer transition-colors"
-          >
-            Cancelar
-          </button>
-          <button
-            type="button"
-            disabled={!preview.valid || isSubmitting}
-            onClick={() => void handleConfirm()}
-            data-testid="confirm-apply-consumable-btn"
-            className={`inline-flex items-center gap-1.5 px-5 py-2 rounded-lg text-xs sm:text-sm font-bold transition-colors ${
-              preview.valid && !isSubmitting
-                ? 'bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white cursor-pointer shadow-sm'
-                : 'bg-[var(--bg-pill)] border border-[var(--border-strong)] text-[var(--text-muted)] cursor-not-allowed'
-            }`}
-          >
-            <Check className="w-4 h-4" />
-            {isSubmitting ? 'Aplicando...' : 'Aplicar consumible'}
-          </button>
+        {/* Zone 3: Always-Visible Pinned Footer (shrink-0) with Compact Before->After Preview + Safe Area */}
+        <footer className="shrink-0 px-3.5 sm:px-6 pt-2.5 sm:pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-[var(--bg-elevated)] border-t border-[var(--border-strong)] space-y-2.5">
+          {/* Permanent Position Destination Picker (MCD / MCO for MC) pinned so user never scrolls past 15 players */}
+          {!isTeamScope &&
+            consumable.defId === 'pos_perm_diamond' &&
+            selectedPlayer &&
+            conversionTargets.length > 0 && (
+              <div className="p-2.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-strong)] space-y-1.5">
+                <div className="text-[11px] font-bold text-[var(--text-primary)]">
+                  {conversionTargets.length > 1
+                    ? `Destino permanente para ${selectedPlayer.name} (${selectedPlayer.position}):`
+                    : `Reconversión permanente (${selectedPlayer.position}):`}
+                </div>
+                <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-1.5">
+                  {conversionTargets.map((pos) => {
+                    const active = selectedTargetPosition === pos;
+                    return (
+                      <button
+                        key={pos}
+                        type="button"
+                        onClick={() => setSelectedTargetPosition(pos)}
+                        data-testid={`pos-convert-target-${pos}`}
+                        className={`min-h-[38px] px-2.5 py-1.5 rounded-lg border text-xs font-mono font-bold transition-colors cursor-pointer text-center ${
+                          active
+                            ? 'bg-[var(--accent-primary)] border-[var(--accent-bright)] text-white'
+                            : 'bg-[var(--bg-elevated)] border-[var(--border-strong)] text-[var(--text-primary)] hover:border-[var(--accent-bright)]'
+                        }`}
+                      >
+                        {selectedPlayer.position} → {pos}
+                        <span className="hidden sm:inline font-sans font-normal">
+                          {' '}({getPositionFullName(pos)})
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+          {/* Compact Before -> After Preview anchored right above CTA */}
+          {(isTeamScope || selectedPlayer) ? (
+            <div className="px-3 py-2 rounded-xl bg-[var(--bg-highlight)] border border-[var(--accent-bright)]/35 space-y-1.5">
+              {preview.valid ? (
+                <>
+                  {energyPreview ? (
+                    <div
+                      data-testid="apply-consumable-energy-preview"
+                      className="space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-2 text-xs font-mono font-bold tabular-nums">
+                        <span className="font-sans text-[var(--text-secondary)] font-semibold truncate">
+                          {energyPreview.label}
+                        </span>
+                        <span className="text-[var(--accent-bright)] shrink-0">
+                          {energyPreview.before}% → {energyPreview.after}%
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <EnergyBar
+                          stamina={energyPreview.before}
+                          variant="table"
+                          interactive={false}
+                          className="flex-1 w-full"
+                        />
+                        <ArrowRight className="w-3.5 h-3.5 text-[var(--accent-bright)] shrink-0" />
+                        <EnergyBar
+                          stamina={energyPreview.after}
+                          variant="table"
+                          interactive={false}
+                          className="flex-1 w-full"
+                        />
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex items-start gap-1.5 text-xs font-mono font-semibold text-[var(--text-primary)]">
+                      <ConsumableCardsIcon className="w-3.5 h-3.5 text-[var(--accent-bright)] shrink-0 mt-0.5" />
+                      <div className="min-w-0 space-y-0.5">
+                        {preview.beforeAfterLines.slice(0, 2).map((line, idx) => (
+                          <div key={idx} className="leading-snug">
+                            {line}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  {preview.spilloverNotice && (
+                    <div className="px-2 py-1 rounded-md bg-[#FEF3C7] dark:bg-[#2B2210] border border-[#F59E0B]/55 text-[11px] font-medium text-[#92400E] dark:text-[#FDE68A]">
+                      {preview.spilloverNotice}
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div className="flex items-start gap-2 text-xs text-[#92400E] dark:text-[#FDE68A]">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{preview.errorMessage}</span>
+                </div>
+              )}
+            </div>
+          ) : eligiblePlayers.length > 0 ? (
+            <div className="px-3 py-2 rounded-xl bg-[var(--bg-card)] border border-[var(--border-subtle)] text-xs text-[var(--text-secondary)] flex items-center gap-2">
+              <ConsumableCardsIcon className="w-3.5 h-3.5 text-[var(--accent-bright)] shrink-0" />
+              <span>Toca un futbolista arriba para ver el efecto antes → después y confirmar.</span>
+            </div>
+          ) : null}
+
+          {/* Primary CTA Row (Full-width 44px CTA on mobile, clean right-aligned pair on sm+) */}
+          <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="w-full sm:w-auto min-h-[40px] sm:min-h-0 px-4 py-2 rounded-lg bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-xs font-semibold text-[var(--text-secondary)] cursor-pointer transition-colors"
+            >
+              Cancelar
+            </button>
+            <button
+              type="button"
+              disabled={!preview.valid || isSubmitting}
+              onClick={() => void handleConfirm()}
+              data-testid="confirm-apply-consumable-btn"
+              className={`w-full sm:w-auto min-h-[44px] sm:min-h-0 inline-flex items-center justify-center gap-1.5 px-5 py-2.5 sm:py-2 rounded-xl sm:rounded-lg text-sm font-bold transition-colors ${
+                preview.valid && !isSubmitting
+                  ? 'bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white cursor-pointer shadow-sm'
+                  : 'bg-[var(--bg-pill)] border border-[var(--border-strong)] text-[var(--text-muted)] cursor-not-allowed'
+              }`}
+            >
+              <Check className="w-4 h-4" />
+              {isSubmitting
+                ? 'Aplicando...'
+                : !isTeamScope && !selectedPlayer && eligiblePlayers.length > 0
+                  ? 'Selecciona un jugador'
+                  : 'Aplicar consumible'}
+            </button>
+          </div>
         </footer>
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent;
 };

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
   ArrowRight,
@@ -1366,16 +1367,16 @@ export const MinigameCanvasModal: React.FC<MinigameCanvasModalProps> = ({
     3 - (attemptsUsed + (phase === 'finished' ? 1 : 0))
   );
 
-  return (
+  const modalContent = (
     <div
-      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-2.5 sm:p-6 overflow-y-auto"
+      className="fixed inset-0 z-[75] bg-black/80 backdrop-blur-sm flex items-center justify-center p-2 sm:p-6 pt-[max(0.5rem,env(safe-area-inset-top))] pb-[max(0.5rem,env(safe-area-inset-bottom))]"
       role="dialog"
       aria-modal="true"
       aria-label={`Minijuego de ${meta.name}`}
     >
-      <div className="w-full max-w-2xl bg-[#101C16] border border-[#2A3F34] dark:border-[#94C5A5]/30 rounded-xl overflow-hidden text-white shadow-2xl my-auto">
+      <div className="w-full max-w-2xl max-h-[94dvh] flex flex-col bg-[#101C16] border border-[#2A3F34] dark:border-[#94C5A5]/30 rounded-xl overflow-hidden text-white shadow-2xl">
         {/* Top Arcade HUD Bar */}
-        <div className="flex items-center justify-between gap-2 sm:gap-4 px-3.5 sm:px-4 py-3 bg-[#0B1410] border-b border-[#24372D]">
+        <div className="shrink-0 flex items-center justify-between gap-2 sm:gap-4 px-3 sm:px-4 py-2.5 sm:py-3 bg-[#0B1410] border-b border-[#24372D]">
           <div className="flex items-center gap-2.5 min-w-0">
             <span className="font-display text-xl sm:text-2xl font-bold tracking-wide text-white whitespace-nowrap">
               {meta.name}
@@ -1440,14 +1441,14 @@ export const MinigameCanvasModal: React.FC<MinigameCanvasModalProps> = ({
         </div>
 
         {/* Canvas Arena */}
-        <div className="relative bg-[#143D23]">
+        <div className="relative bg-[#143D23] flex-1 min-h-0 flex items-center justify-center overflow-hidden">
           <canvas
             ref={canvasRef}
             width={CANVAS_W}
             height={CANVAS_H}
             onPointerDown={handleCanvasPointerDown}
             data-testid="minigame-canvas"
-            className={`w-full h-auto block touch-none select-none ${
+            className={`w-full max-h-[52dvh] sm:max-h-none h-auto object-contain block touch-none select-none ${
               type === 'regate' ? 'cursor-default' : 'cursor-pointer'
             }`}
           />
@@ -1553,7 +1554,7 @@ export const MinigameCanvasModal: React.FC<MinigameCanvasModalProps> = ({
 
         {/* Dedicated Tactile Arcade Controls (prevents direct lane teleport in Regate & boosts mobile playability) */}
         {type === 'regate' && (
-          <div className="px-4 py-3 bg-[#0E1914] border-t border-[#24372D] grid grid-cols-2 gap-3">
+          <div className="shrink-0 px-3 sm:px-4 py-2.5 sm:py-3 bg-[#0E1914] border-t border-[#24372D] grid grid-cols-2 gap-3">
             <button
               type="button"
               disabled={phase !== 'playing'}
@@ -1561,9 +1562,9 @@ export const MinigameCanvasModal: React.FC<MinigameCanvasModalProps> = ({
                 e.preventDefault();
                 stepRegateLane(-1);
               }}
-              className="py-3.5 px-4 rounded-xl bg-[#1A2E24] active:bg-[#15803D] hover:bg-[#223B2E] border border-[#2F4A3D] disabled:opacity-40 flex items-center justify-center gap-2 text-base font-bold text-white touch-manipulation select-none cursor-pointer"
+              className="py-3 sm:py-3.5 px-4 min-h-[48px] rounded-xl bg-[#1A2E24] active:bg-[#15803D] hover:bg-[#223B2E] border border-[#2F4A3D] disabled:opacity-40 flex items-center justify-center gap-2 text-sm sm:text-base font-bold text-white touch-manipulation select-none cursor-pointer"
             >
-              <ArrowLeft className="w-6 h-6" />
+              <ArrowLeft className="w-5 h-5 sm:w-6 sm:h-6" />
               Izquierda
             </button>
             <button
@@ -1573,16 +1574,16 @@ export const MinigameCanvasModal: React.FC<MinigameCanvasModalProps> = ({
                 e.preventDefault();
                 stepRegateLane(1);
               }}
-              className="py-3.5 px-4 rounded-xl bg-[#1A2E24] active:bg-[#15803D] hover:bg-[#223B2E] border border-[#2F4A3D] disabled:opacity-40 flex items-center justify-center gap-2 text-base font-bold text-white touch-manipulation select-none cursor-pointer"
+              className="py-3 sm:py-3.5 px-4 min-h-[48px] rounded-xl bg-[#1A2E24] active:bg-[#15803D] hover:bg-[#223B2E] border border-[#2F4A3D] disabled:opacity-40 flex items-center justify-center gap-2 text-sm sm:text-base font-bold text-white touch-manipulation select-none cursor-pointer"
             >
               Derecha
-              <ArrowRight className="w-6 h-6" />
+              <ArrowRight className="w-5 h-5 sm:w-6 sm:h-6" />
             </button>
           </div>
         )}
 
         {type === 'defensa' && (
-          <div className="px-4 py-3 bg-[#0E1914] border-t border-[#24372D] grid grid-cols-3 gap-2.5">
+          <div className="shrink-0 px-3 sm:px-4 py-2.5 sm:py-3 bg-[#0E1914] border-t border-[#24372D] grid grid-cols-3 gap-2.5">
             {['Carril 1', 'Carril 2', 'Carril 3'].map((label, idx) => (
               <button
                 key={label}
@@ -1592,7 +1593,7 @@ export const MinigameCanvasModal: React.FC<MinigameCanvasModalProps> = ({
                   e.preventDefault();
                   handleDefenseLane(idx);
                 }}
-                className="py-3 px-2 rounded-xl bg-[#1A2E24] active:bg-[#15803D] hover:bg-[#223B2E] border border-[#2F4A3D] disabled:opacity-40 text-xs sm:text-sm font-bold text-white touch-manipulation select-none cursor-pointer"
+                className="py-3 px-2 min-h-[48px] rounded-xl bg-[#1A2E24] active:bg-[#15803D] hover:bg-[#223B2E] border border-[#2F4A3D] disabled:opacity-40 text-xs sm:text-sm font-bold text-white touch-manipulation select-none cursor-pointer"
               >
                 {label}
               </button>
@@ -1601,7 +1602,7 @@ export const MinigameCanvasModal: React.FC<MinigameCanvasModalProps> = ({
         )}
 
         {type === 'ataque' && (
-          <div className="px-4 py-3 bg-[#0E1914] border-t border-[#24372D]">
+          <div className="shrink-0 px-3 sm:px-4 py-2.5 sm:py-3 bg-[#0E1914] border-t border-[#24372D]">
             <button
               type="button"
               disabled={phase !== 'playing'}
@@ -1609,7 +1610,7 @@ export const MinigameCanvasModal: React.FC<MinigameCanvasModalProps> = ({
                 e.preventDefault();
                 handleAttackShoot();
               }}
-              className="w-full py-3 px-4 rounded-xl bg-[#15803D] active:bg-[#16A34A] hover:bg-[#166534] disabled:opacity-40 flex items-center justify-center gap-2 text-sm sm:text-base font-bold text-white touch-manipulation select-none cursor-pointer"
+              className="w-full py-3 px-4 min-h-[48px] rounded-xl bg-[#15803D] active:bg-[#16A34A] hover:bg-[#166534] disabled:opacity-40 flex items-center justify-center gap-2 text-sm sm:text-base font-bold text-white touch-manipulation select-none cursor-pointer"
             >
               <Target className="w-5 h-5" />
               CHUTAR A PUERTA
@@ -1618,7 +1619,7 @@ export const MinigameCanvasModal: React.FC<MinigameCanvasModalProps> = ({
         )}
 
         {/* Bottom Controls Strip */}
-        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-[#0B1410] border-t border-[#24372D] text-xs text-[#9BB0A4]">
+        <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-2 sm:py-2.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] bg-[#0B1410] border-t border-[#24372D] text-xs text-[#9BB0A4]">
           <span className="truncate">{meta.controlsHint}</span>
           {phase === 'playing' && (
             <button
@@ -1633,4 +1634,6 @@ export const MinigameCanvasModal: React.FC<MinigameCanvasModalProps> = ({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent;
 };

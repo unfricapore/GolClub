@@ -461,22 +461,22 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/70 dark:bg-black/80 backdrop-blur-[2px] flex items-center justify-center p-3 sm:p-4 overflow-hidden"
+      className="fixed inset-0 z-[75] bg-black/70 dark:bg-black/80 backdrop-blur-[2px] flex items-center justify-center p-2.5 sm:p-4 pt-[max(0.5rem,env(safe-area-inset-top))] pb-[max(0.5rem,env(safe-area-inset-bottom))] overflow-hidden"
       role="dialog"
       aria-modal="true"
       aria-label="Gestión de Ligas Privadas"
     >
-      <div className="relative w-full max-w-2xl max-h-[90vh] bg-[var(--bg-card)] border border-[var(--border-strong)] rounded-xl overflow-hidden shadow-2xl flex flex-col">
+      <div className="relative w-full max-w-2xl max-h-[92dvh] sm:max-h-[90dvh] bg-[var(--bg-card)] border border-[var(--border-strong)] rounded-xl overflow-hidden shadow-2xl flex flex-col">
         {/* Header */}
-        <div className="shrink-0 px-5 py-4 border-b border-[var(--border-inner)] flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            <BrandLogo variant="mark" size={32} />
+        <div className="shrink-0 px-3.5 sm:px-5 py-3 sm:py-4 border-b border-[var(--border-inner)] flex items-center justify-between gap-2.5 sm:gap-3">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+            <BrandLogo variant="mark" size={30} />
             <div className="min-w-0">
-              <h2 className="font-display text-2xl font-bold text-[var(--text-primary)] leading-tight">
+              <h2 className="font-display text-xl sm:text-2xl font-bold text-[var(--text-primary)] leading-tight">
                 Ligas Privadas y Lobby
               </h2>
-              <p className="text-xs text-[var(--text-secondary)]">
-                Crea tu liga entre amigos (10-20 equipos), personaliza tu club y gestiona temporadas
+              <p className="text-[11px] sm:text-xs text-[var(--text-secondary)] truncate">
+                Crea tu liga entre amigos (10-20 equipos) y gestiona temporadas
               </p>
             </div>
           </div>
@@ -531,7 +531,7 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
         </div>
 
         {/* Scrollable Content */}
-        <div className="flex-1 min-h-0 p-4 sm:p-5 overflow-y-auto app-scrollbar space-y-5">
+        <div className="flex-1 min-h-0 p-3.5 sm:p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-5 overflow-y-auto overscroll-contain app-scrollbar space-y-4 sm:space-y-5">
           {/* EDIT OWN CLUB IDENTITY (Preseason / Offseason ONLY) */}
           {mode === 'edit-club' && activeLeague && myClubInLeague && (
             <form onSubmit={handleSaveClubIdentity} className="space-y-4">
@@ -1141,7 +1141,7 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                   value={leagueName}
                   onChange={(e) => setLeagueName(e.target.value)}
                   placeholder="Ej. Liga de los Viernes"
-                  className="w-full px-3 py-2 text-sm bg-[var(--bg-elevated)] border border-[var(--border-strong)] rounded-lg text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-primary)]/40"
+                  className="w-full px-3 py-2 text-base sm:text-sm bg-[var(--bg-elevated)] border border-[var(--border-strong)] rounded-lg text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-primary)]/40"
                 />
               </div>
 
@@ -1404,7 +1404,7 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                           type="time"
                           value={matchHour2}
                           onChange={(e) => setMatchHour2(e.target.value)}
-                          className="w-full px-3 py-1.5 text-sm font-mono bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-lg text-[var(--text-primary)]"
+                          className="w-full px-3 py-1.5 text-base sm:text-sm font-mono bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-lg text-[var(--text-primary)]"
                         />
                       </div>
                     )}
@@ -1420,7 +1420,7 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                         type="time"
                         value={matchHour1}
                         onChange={(e) => setMatchHour1(e.target.value)}
-                        className="w-full px-3 py-1.5 text-sm font-mono bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-lg text-[var(--text-primary)]"
+                        className="w-full px-3 py-1.5 text-base sm:text-sm font-mono bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-lg text-[var(--text-primary)]"
                       />
                     </div>
                   </div>
@@ -1468,7 +1468,7 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                   value={inviteCode}
                   onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
                   placeholder="GOL-OFI26"
-                  className="w-full px-3 py-2 text-sm font-mono uppercase tracking-wider bg-[var(--bg-elevated)] border border-[var(--border-strong)] rounded-lg text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-primary)]/40"
+                  className="w-full px-3 py-2 text-base sm:text-sm font-mono uppercase tracking-wider bg-[var(--bg-elevated)] border border-[var(--border-strong)] rounded-lg text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-primary)]/40"
                 />
               </div>
 
@@ -1685,7 +1685,7 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                             value={deleteConfirmText}
                             onChange={(e) => setDeleteConfirmText(e.target.value)}
                             placeholder={activeLeague.name}
-                            className="w-full px-3 py-2 text-xs bg-[var(--bg-elevated)] border border-[#EF4444]/40 rounded-lg text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-[#EF4444]/40"
+                            className="w-full px-3 py-2 text-base sm:text-xs bg-[var(--bg-elevated)] border border-[#EF4444]/40 rounded-lg text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-[#EF4444]/40"
                           />
                         </div>
                       )}

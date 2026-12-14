@@ -90,7 +90,7 @@ export const CurrencyInput: React.FC<CurrencyInputProps> = ({
     <div className={`relative flex items-center ${wrapperClassName}`}>
       <span
         aria-hidden="true"
-        className="pointer-events-none absolute left-2.5 text-xs font-mono font-semibold text-[var(--text-muted)]"
+        className="pointer-events-none absolute left-2.5 text-sm sm:text-xs font-mono font-semibold text-[var(--text-muted)]"
       >
         €
       </span>

@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type { ActiveConsumableEffect, ConsumableItem } from '../../types/game';
 import {
   CONSUMABLE_DEF_MAP,
@@ -452,6 +453,8 @@ export const ConsumableCard: React.FC<ConsumableCardProps> = ({
 interface ConsumableEffectMicroBadgeProps {
   effect: ActiveConsumableEffect;
   size?: number;
+  /** Disable button semantics when rendered inside another `<button>` (e.g. pitch slots). */
+  interactive?: boolean;
   className?: string;
 }
 
@@ -477,47 +480,159 @@ export function getActiveEffectTooltip(effect: ActiveConsumableEffect): string {
 
 /**
  * Reusable 18-22px dark micro-badge using the exact extracted WebP sprite from `public/consumables/`
- * with tier-colored border and clear Spanish tooltip.
+ * with tier-colored border and tap/hover viewport-clamped Spanish popover.
  */
 export const ConsumableEffectMicroBadge: React.FC<ConsumableEffectMicroBadgeProps> = ({
   effect,
   size = 20,
+  interactive = true,
   className = '',
 }) => {
   const [iconFailed, setIconFailed] = useState(false);
+  const [open, setOpen] = useState(false);
+  const [coords, setCoords] = useState<{ top: number; left: number; placement: 'top' | 'bottom' }>({
+    top: 0,
+    left: 0,
+    placement: 'top',
+  });
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+
   const def = CONSUMABLE_DEF_MAP[effect.defId];
+
+  const computeCoords = useCallback(() => {
+    const el = triggerRef.current;
+    if (!el || typeof window === 'undefined') return;
+    const rect = el.getBoundingClientRect();
+    const popWidth = Math.min(236, window.innerWidth - 16);
+    const estHeight = 64;
+    const margin = 8;
+    const placement: 'top' | 'bottom' =
+      rect.top >= estHeight + margin || rect.top >= window.innerHeight - rect.bottom
+        ? 'top'
+        : 'bottom';
+    const top =
+      placement === 'top'
+        ? Math.max(estHeight + margin, rect.top - 7)
+        : Math.min(window.innerHeight - estHeight - margin, rect.bottom + 7);
+    const idealLeft = rect.left + rect.width / 2 - popWidth / 2;
+    const left = Math.max(margin, Math.min(window.innerWidth - popWidth - margin, idealLeft));
+    setCoords({ top, left, placement });
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    computeCoords();
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (
+        target &&
+        !triggerRef.current?.contains(target) &&
+        !popoverRef.current?.contains(target)
+      ) {
+        setOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('scroll', computeCoords, true);
+    window.addEventListener('resize', computeCoords);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('scroll', computeCoords, true);
+      window.removeEventListener('resize', computeCoords);
+    };
+  }, [computeCoords, open]);
+
   if (!def) return null;
   const rarityMeta = CONSUMABLE_RARITY_META[def.rarity];
   const tooltip = getActiveEffectTooltip(effect);
   const iconSize = Math.max(12, size - 4);
 
+  const innerIcon = iconFailed ? (
+    <ConsumableCardsIcon className="w-[70%] h-[70%]" />
+  ) : (
+    <img
+      src={def.iconSrc}
+      alt={def.name}
+      width={iconSize}
+      height={iconSize}
+      draggable={false}
+      onError={() => setIconFailed(true)}
+      className="object-contain pixel-crisp pointer-events-none"
+      style={{ width: `${iconSize}px`, height: `${iconSize}px` }}
+    />
+  );
+
+  const badgeStyle: React.CSSProperties = {
+    width: `${size}px`,
+    height: `${size}px`,
+    backgroundColor: '#111E17',
+    borderColor: rarityMeta.accent,
+    color: rarityMeta.accent,
+  };
+
+  if (!interactive) {
+    return (
+      <span
+        title={tooltip}
+        aria-label={tooltip}
+        style={badgeStyle}
+        className={`inline-flex items-center justify-center rounded-[5px] border shadow-sm shrink-0 overflow-hidden ${className}`}
+      >
+        {innerIcon}
+      </span>
+    );
+  }
+
   return (
-    <span
-      title={tooltip}
-      aria-label={tooltip}
-      style={{
-        width: `${size}px`,
-        height: `${size}px`,
-        backgroundColor: '#111E17',
-        borderColor: rarityMeta.accent,
-        color: rarityMeta.accent,
-      }}
-      className={`inline-flex items-center justify-center rounded-[5px] border shadow-sm shrink-0 cursor-help overflow-hidden ${className}`}
-    >
-      {iconFailed ? (
-        <ConsumableCardsIcon className="w-[70%] h-[70%]" />
-      ) : (
-        <img
-          src={def.iconSrc}
-          alt={def.name}
-          width={iconSize}
-          height={iconSize}
-          draggable={false}
-          onError={() => setIconFailed(true)}
-          className="object-contain pixel-crisp pointer-events-none"
-          style={{ width: `${iconSize}px`, height: `${iconSize}px` }}
-        />
-      )}
-    </span>
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        title={tooltip}
+        aria-label={tooltip}
+        aria-expanded={open}
+        style={badgeStyle}
+        onClick={(e) => {
+          e.stopPropagation();
+          computeCoords();
+          setOpen((v) => !v);
+        }}
+        className={`inline-flex items-center justify-center rounded-[5px] border shadow-sm shrink-0 cursor-pointer overflow-hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-bright)] ${className}`}
+      >
+        {innerIcon}
+      </button>
+      {open &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={popoverRef}
+            role="tooltip"
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              top: coords.top,
+              left: coords.left,
+              transform: coords.placement === 'top' ? 'translateY(-100%)' : undefined,
+            }}
+            className="fixed z-[90] w-[236px] max-w-[calc(100vw-16px)] rounded-xl border border-[var(--border-strong)] bg-[#0F1B15] text-[#EDF5F0] shadow-2xl px-3 py-2 text-left pointer-events-auto"
+          >
+            <div className="flex items-center justify-between gap-2 text-[11px] font-bold">
+              <span style={{ color: rarityMeta.accent }} className="truncate">
+                {def.name}
+              </span>
+              <span className="font-mono text-[10px] text-[#9AB3A3] shrink-0">
+                {effect.remainingMatches === 1 ? '1 part.' : `${effect.remainingMatches} part.`}
+              </span>
+            </div>
+            <p className="mt-0.5 text-[11px] text-[#C4D4CA] leading-snug">{tooltip}</p>
+          </div>,
+          document.body
+        )}
+    </>
   );
 };

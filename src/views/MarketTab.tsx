@@ -10,6 +10,7 @@ import {
   RotateCcw,
   Search,
   Send,
+  SlidersHorizontal,
   Sparkles,
   Tag,
   Wallet,
@@ -154,6 +155,7 @@ export const MarketTab: React.FC<MarketTabProps> = ({
   const [marketSource, setMarketSource] = useState<MarketSourceFilter>('all');
   const [withinBudgetOnly, setWithinBudgetOnly] = useState(false);
   const [priceRange, setPriceRange] = useState<[number | null, number | null]>([null, null]);
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
   const [bidInputs, setBidInputs] = useState<Record<string, string>>({});
   const [offerInputs, setOfferInputs] = useState<Record<string, string>>({});
   const [selectedRivalId, setSelectedRivalId] = useState<string>(() => {
@@ -297,6 +299,12 @@ export const MarketTab: React.FC<MarketTabProps> = ({
     withinBudgetOnly ||
     minPriceFilter !== null ||
     maxPriceFilter !== null;
+
+  const activeAdvancedFilterCount =
+    (tierFilter !== 'ALL' ? 1 : 0) +
+    (activeSourceFilter !== 'all' ? 1 : 0) +
+    (withinBudgetOnly ? 1 : 0) +
+    (minPriceFilter !== null || maxPriceFilter !== null ? 1 : 0);
 
   const clearMarketFilters = () => {
     setPosFilter('ALL');
@@ -540,9 +548,9 @@ export const MarketTab: React.FC<MarketTabProps> = ({
   };
 
   return (
-    <div className="space-y-6">
-      {/* Header & Sub-Navigation (Responsive 4-tab switcher) */}
-      <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-4 sm:p-5 space-y-4">
+    <div className="space-y-4 sm:space-y-6">
+      {/* Header & Sub-Navigation (Responsive 5-tab switcher) */}
+      <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-3.5 sm:p-5 space-y-3 sm:space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
             <h2 className="font-display text-2xl sm:text-3xl font-bold text-[var(--text-primary)]">
@@ -594,12 +602,12 @@ export const MarketTab: React.FC<MarketTabProps> = ({
           </div>
         </div>
 
-        {/* 2x2 grid on narrow mobile, clean inline flex on sm+ */}
-        <div className="grid grid-cols-2 sm:inline-flex items-center gap-1 p-1 bg-[var(--bg-pill)] border border-[var(--border-inner)] rounded-lg w-full sm:w-auto">
+        {/* Single clean horizontal scrollable strip on mobile (no orphan 3rd row), inline-flex on sm+ */}
+        <div className="flex overflow-x-auto no-scrollbar sm:inline-flex items-center gap-1 p-1 bg-[var(--bg-pill)] border border-[var(--border-inner)] rounded-lg w-full sm:w-auto">
           <button
             type="button"
             onClick={() => setSubTab('daily')}
-            className={`px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs font-semibold rounded-md transition-colors cursor-pointer text-center leading-tight ${
+            className={`shrink-0 px-3 py-2 sm:py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer text-center leading-tight whitespace-nowrap ${
               subTab === 'daily'
                 ? 'bg-[var(--bg-card)] dark:bg-[#1E3529] text-[var(--text-primary)] shadow-xs'
                 : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -611,7 +619,7 @@ export const MarketTab: React.FC<MarketTabProps> = ({
           <button
             type="button"
             onClick={() => setSubTab('sales')}
-            className={`px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs font-semibold rounded-md transition-colors cursor-pointer text-center leading-tight ${
+            className={`shrink-0 px-3 py-2 sm:py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer text-center leading-tight whitespace-nowrap ${
               subTab === 'sales'
                 ? 'bg-[var(--bg-card)] dark:bg-[#1E3529] text-[var(--text-primary)] shadow-xs'
                 : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -623,7 +631,7 @@ export const MarketTab: React.FC<MarketTabProps> = ({
           <button
             type="button"
             onClick={() => setSubTab('rivals')}
-            className={`px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs font-semibold rounded-md transition-colors cursor-pointer text-center leading-tight ${
+            className={`shrink-0 px-3 py-2 sm:py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer text-center leading-tight whitespace-nowrap ${
               subTab === 'rivals'
                 ? 'bg-[var(--bg-card)] dark:bg-[#1E3529] text-[var(--text-primary)] shadow-xs'
                 : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -637,7 +645,7 @@ export const MarketTab: React.FC<MarketTabProps> = ({
             type="button"
             onClick={() => setSubTab('packs')}
             data-testid="market-subtab-packs"
-            className={`inline-flex items-center justify-center gap-1 px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs font-semibold rounded-md transition-colors cursor-pointer text-center leading-tight ${
+            className={`shrink-0 inline-flex items-center justify-center gap-1 px-3 py-2 sm:py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer text-center leading-tight whitespace-nowrap ${
               subTab === 'packs'
                 ? 'bg-[var(--bg-card)] dark:bg-[#1E3529] text-[var(--text-primary)] shadow-xs'
                 : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -654,7 +662,7 @@ export const MarketTab: React.FC<MarketTabProps> = ({
           <button
             type="button"
             onClick={() => setSubTab('history')}
-            className={`inline-flex items-center justify-center gap-1 px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs font-semibold rounded-md transition-colors cursor-pointer text-center leading-tight ${
+            className={`shrink-0 inline-flex items-center justify-center gap-1 px-3 py-2 sm:py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer text-center leading-tight whitespace-nowrap ${
               subTab === 'history'
                 ? 'bg-[var(--bg-card)] dark:bg-[#1E3529] text-[var(--text-primary)] shadow-xs'
                 : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -817,11 +825,11 @@ export const MarketTab: React.FC<MarketTabProps> = ({
             </div>
           )}
 
-          {/* Filters: Lines -> Specific Positions, Tiers, Budget Toggle, Max Price */}
-          <div className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-3.5 space-y-3">
+          {/* Filters: Lines -> Specific Positions, Tiers, Budget Toggle, Max Price (collapsible advanced filters on mobile) */}
+          <div className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-3 sm:p-3.5 space-y-2.5 sm:space-y-3">
             <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5">
               {/* Line Filter */}
-              <div className="flex flex-wrap items-center gap-1 p-1 bg-[var(--bg-pill)] border border-[var(--border-inner)] rounded-lg">
+              <div className="flex items-center gap-1 p-1 bg-[var(--bg-pill)] border border-[var(--border-inner)] rounded-lg">
                 {(['ALL', 'POR', 'DEF', 'MED', 'DEL'] as const).map((line) => (
                   <button
                     key={line}
@@ -830,7 +838,7 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                       setPosFilter(line);
                       setSpecificPosFilter('ALL');
                     }}
-                    className={`flex-1 sm:flex-none px-2.5 sm:px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer whitespace-nowrap transition-colors ${
+                    className={`flex-1 sm:flex-none px-2 sm:px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer whitespace-nowrap transition-colors ${
                       posFilter === line
                         ? 'bg-[#14201A] dark:bg-[#1E3529] text-white'
                         : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -841,8 +849,48 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                 ))}
               </div>
 
-              {/* Tier Filter */}
-              <div className="flex flex-wrap items-center gap-1 p-1 bg-[var(--bg-pill)] border border-[var(--border-inner)] rounded-lg">
+              {/* Mobile compact advanced-filters toggle + result counter */}
+              <div className="flex md:hidden items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setMobileFiltersOpen((v) => !v)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-lg border text-xs font-semibold cursor-pointer transition-colors ${
+                    mobileFiltersOpen || activeAdvancedFilterCount > 0
+                      ? 'bg-[var(--bg-highlight)] border-[var(--accent-primary)] text-[var(--accent-bright)]'
+                      : 'bg-[var(--bg-elevated)] border-[var(--border-subtle)] text-[var(--text-primary)]'
+                  }`}
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  <span>{mobileFiltersOpen ? 'Ocultar filtros' : 'Filtros avanzados'}</span>
+                  {activeAdvancedFilterCount > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-[var(--accent-primary)] text-white font-mono text-[10px] leading-none">
+                      {activeAdvancedFilterCount}
+                    </span>
+                  )}
+                </button>
+                <div className="flex items-center gap-2 text-xs">
+                  <span className="font-mono text-[var(--text-secondary)] tabular-nums">
+                    <strong className="text-[var(--text-primary)]">{marketPlayers.length}</strong>/{allMarketPool.length}
+                  </span>
+                  {hasActiveMarketFilters && (
+                    <button
+                      type="button"
+                      onClick={clearMarketFilters}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[11px] font-semibold text-[var(--text-primary)] cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      Limpiar
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Tier Filter (always visible on md+, collapsible on mobile) */}
+              <div
+                className={`${
+                  mobileFiltersOpen ? 'flex' : 'hidden md:flex'
+                } flex-wrap items-center gap-1 p-1 bg-[var(--bg-pill)] border border-[var(--border-inner)] rounded-lg`}
+              >
                 {(['ALL', 'bronze', 'silver', 'gold', 'diamond'] as const).map((t) => (
                   <button
                     key={t}
@@ -909,7 +957,11 @@ export const MarketTab: React.FC<MarketTabProps> = ({
             )}
 
             {/* Budget, Min–Max Price Range Slider, Source Toggle & Active Counter */}
-            <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 pt-2.5 border-t border-[var(--border-inner)]">
+            <div
+              className={`${
+                mobileFiltersOpen ? 'flex' : 'hidden md:flex'
+              } flex-col lg:flex-row lg:items-center lg:justify-between gap-3 pt-2.5 border-t border-[var(--border-inner)]`}
+            >
               <div className="flex flex-wrap items-center gap-3">
                 <button
                   type="button"
@@ -1276,7 +1328,7 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                           }}
                           ariaLabel={`Oferta directa por ${p.name}`}
                           wrapperClassName="w-full min-w-0"
-                          className="w-full min-w-0 pr-2.5 py-2 text-xs font-mono tabular-nums bg-white/90 dark:bg-[#17281F] border border-[var(--border-subtle)] rounded-lg text-[var(--text-primary)]"
+                          className="w-full min-w-0 pr-2.5 py-2 min-h-[42px] sm:min-h-0 text-base sm:text-xs font-mono tabular-nums bg-white/90 dark:bg-[#17281F] border border-[var(--border-subtle)] rounded-lg text-[var(--text-primary)]"
                         />
                         <button
                           type="button"
@@ -1289,7 +1341,7 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                                 ? `Enviar oferta directa a ${ownerClub.clubName}`
                                 : `Saldo disponible insuficiente (${formatExactMoney(maxAllowedDirectOffer)})`
                           }
-                          className={`inline-flex items-center gap-1 px-3 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                          className={`inline-flex items-center justify-center gap-1 px-3 py-2 min-h-[42px] sm:min-h-0 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
                             isSameAsActiveOffer
                               ? 'bg-[var(--bg-elevated)] text-[var(--text-muted)] border border-[var(--border-subtle)] cursor-not-allowed'
                               : canAffordOffer
@@ -1357,7 +1409,7 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                           }}
                           ariaLabel={`Importe de puja por ${p.name}`}
                           wrapperClassName="w-full min-w-0"
-                          className="w-full min-w-0 pr-2.5 py-2 text-xs font-mono tabular-nums bg-white/90 dark:bg-[#17281F] border border-[var(--border-subtle)] rounded-lg text-[var(--text-primary)]"
+                          className="w-full min-w-0 pr-2.5 py-2 min-h-[42px] sm:min-h-0 text-base sm:text-xs font-mono tabular-nums bg-white/90 dark:bg-[#17281F] border border-[var(--border-subtle)] rounded-lg text-[var(--text-primary)]"
                         />
                         <button
                           type="button"
@@ -1372,7 +1424,7 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                                   ? `Supera tu saldo disponible (${formatExactMoney(maxAllowedBid)})`
                                   : `Registrar puja de ${formatExactMoney(parsedBidInput)}`
                           }
-                          className={`px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                          className={`px-3.5 py-2 min-h-[42px] sm:min-h-0 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
                             canBid
                               ? 'bg-[#15803D] hover:bg-[#166534] dark:bg-[#3E8E52] dark:hover:bg-[#4DA864] text-white cursor-pointer'
                               : 'bg-[var(--bg-elevated)] text-[var(--text-muted)] border border-[var(--border-subtle)] opacity-70 cursor-not-allowed'
@@ -1702,14 +1754,14 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                   Sin cláusulas de rescisión: puedes modificar o retirar tus ofertas pendientes antes de que se resuelvan.
                 </p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-2 w-full sm:w-auto">
                 <span className="text-xs font-semibold text-[var(--text-secondary)]">
                   Club rival:
                 </span>
                 <CustomSelect
                   ariaLabel="Club rival"
                   compact
-                  className="min-w-[220px]"
+                  className="w-full sm:w-auto sm:min-w-[220px]"
                   value={activeRivalId}
                   onChange={setSelectedRivalId}
                   options={rivalClubs.map((c) => ({
@@ -1787,7 +1839,7 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                           ⏳ Se retira al final de temporada
                         </span>
                       ) : (
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 w-full sm:w-auto">
                           <label htmlFor={`offer-${p.id}`} className="sr-only">
                             Oferta por {p.name}
                           </label>
@@ -1796,14 +1848,14 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                             value={displayedOffer}
                             onChange={(val) => setOfferInputs((prev) => ({ ...prev, [p.id]: val }))}
                             ariaLabel={`Oferta por ${p.name}`}
-                            wrapperClassName="w-36"
-                            className="w-full pr-2.5 py-1.5 text-xs font-mono tabular-nums bg-white/90 dark:bg-[#17281F] border border-[var(--border-subtle)] rounded-lg text-[var(--text-primary)]"
+                            wrapperClassName="flex-1 sm:flex-none sm:w-36"
+                            className="w-full pr-2.5 py-2 sm:py-1.5 min-h-[42px] sm:min-h-0 text-base sm:text-xs font-mono tabular-nums bg-white/90 dark:bg-[#17281F] border border-[var(--border-subtle)] rounded-lg text-[var(--text-primary)]"
                           />
                           <button
                             type="button"
                             disabled={unchangedOffer}
                             onClick={() => submitRivalOffer(p)}
-                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap transition-colors ${
+                            className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 sm:py-1.5 min-h-[42px] sm:min-h-0 text-xs font-semibold rounded-lg whitespace-nowrap transition-colors ${
                               unchangedOffer
                                 ? 'bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-muted)] cursor-not-allowed'
                                 : 'bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white cursor-pointer'
@@ -1820,7 +1872,7 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                               }
                               title="Retirar oferta"
                               aria-label={`Retirar oferta por ${p.name}`}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#EF4444]/40 bg-[var(--bg-card)] hover:bg-[#FEE2E2] dark:hover:bg-[#7F1D1D]/35 text-[var(--danger-text)] text-xs font-semibold cursor-pointer transition-colors"
+                              className="inline-flex items-center justify-center gap-1 px-2.5 py-2 sm:py-1.5 min-h-[42px] sm:min-h-0 rounded-lg border border-[#EF4444]/40 bg-[var(--bg-card)] hover:bg-[#FEE2E2] dark:hover:bg-[#7F1D1D]/35 text-[var(--danger-text)] text-xs font-semibold cursor-pointer transition-colors"
                             >
                               <X className="w-3.5 h-3.5" />
                               <span className="hidden sm:inline">Quitar</span>
@@ -2045,11 +2097,11 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                 ))}
               </div>
 
-              <div className="flex items-center gap-1.5 ml-auto">
+              <div className="flex items-center gap-1.5 w-full sm:w-auto sm:ml-auto">
                 <CustomSelect
                   ariaLabel="Filtrar por club"
                   compact
-                  className="min-w-[185px]"
+                  className="w-full sm:w-auto sm:min-w-[185px]"
                   value={historyClubId}
                   onChange={setHistoryClubId}
                   options={[
@@ -2476,7 +2528,7 @@ export const MarketTab: React.FC<MarketTabProps> = ({
           )}
 
           {/* Pending Reward Packs */}
-          <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-4 sm:p-5 space-y-4">
+          <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-3.5 sm:p-5 space-y-3.5 sm:space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 className="font-display text-2xl font-bold text-[var(--text-primary)]">
@@ -2548,7 +2600,7 @@ export const MarketTab: React.FC<MarketTabProps> = ({
           </section>
 
           {/* Compact Pack Odds Reference Table (dynamically driven by packBalance.ts) */}
-          <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-4 sm:p-5 space-y-3.5">
+          <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-3.5 sm:p-5 space-y-3 sm:space-y-3.5">
             <div>
               <h3 className="font-display text-xl font-bold text-[var(--text-primary)]">
                 Probabilidades por Tipo de Sobre

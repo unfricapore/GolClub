@@ -57,9 +57,9 @@ export const TrainingTab: React.FC<TrainingTabProps> = ({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 sm:space-y-6">
       {/* Header & Round Cycle Info (Synchronized 1:1 with Round Settlement) */}
-      <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-4 sm:p-5 space-y-3">
+      <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-3.5 sm:p-5 space-y-2.5 sm:space-y-3">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
             <h2 className="font-display text-2xl sm:text-3xl font-bold text-[var(--text-primary)]">
@@ -100,7 +100,7 @@ export const TrainingTab: React.FC<TrainingTabProps> = ({
       </section>
 
       {/* 5 Arcade Minigames Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 sm:gap-4">
         {DISCIPLINES.map((type) => {
           const meta = MINIGAME_META[type];
           const myEntry = isActiveSeason
@@ -116,7 +116,7 @@ export const TrainingTab: React.FC<TrainingTabProps> = ({
           return (
             <div
               key={type}
-              className={`bg-[var(--bg-card)] rounded-xl p-4 border flex flex-col justify-between gap-4 transition-colors ${
+              className={`bg-[var(--bg-card)] rounded-xl p-3.5 sm:p-4 border flex flex-col justify-between gap-3 sm:gap-4 transition-colors ${
                 isSelected
                   ? 'border-[var(--accent-primary)] ring-1 ring-[var(--accent-primary)]/35'
                   : 'border-[var(--border-subtle)]'
@@ -162,7 +162,7 @@ export const TrainingTab: React.FC<TrainingTabProps> = ({
                       setSelectedDiscipline(type);
                       onLaunchMinigame(type);
                     }}
-                    className={`flex-1 inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-semibold transition-colors ${
+                    className={`flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 sm:py-2 px-3 min-h-[40px] sm:min-h-0 rounded-lg text-xs font-semibold transition-colors ${
                       exhausted
                         ? 'bg-[var(--bg-elevated)] text-[var(--text-muted)] border border-[var(--border-inner)] cursor-not-allowed'
                         : 'bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white cursor-pointer'
@@ -175,7 +175,7 @@ export const TrainingTab: React.FC<TrainingTabProps> = ({
                     <button
                       type="button"
                       onClick={() => setSelectedDiscipline(type)}
-                      className="px-2.5 py-2 rounded-lg text-xs font-semibold bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-inner)] text-[var(--text-primary)] cursor-pointer"
+                      className="px-3 sm:px-2.5 py-2.5 sm:py-2 min-h-[40px] sm:min-h-0 rounded-lg text-xs font-semibold bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-inner)] text-[var(--text-primary)] cursor-pointer"
                       aria-label={`Ver ranking de ${meta.name}`}
                     >
                       <Trophy className="w-3.5 h-3.5" />
@@ -190,7 +190,7 @@ export const TrainingTab: React.FC<TrainingTabProps> = ({
 
       {/* Round Human-Only Leaderboard for Selected Discipline */}
       <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-[var(--border-inner)] flex flex-wrap items-center justify-between gap-3">
+        <div className="px-3.5 sm:px-5 py-3.5 sm:py-4 border-b border-[var(--border-inner)] flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="font-display text-2xl font-bold text-[var(--text-primary)]">
               {isActiveSeason
@@ -225,14 +225,14 @@ export const TrainingTab: React.FC<TrainingTabProps> = ({
           </div>
         ) : (
           <div className="overflow-x-auto app-scrollbar">
-            <table className="w-full text-left border-collapse text-sm">
+            <table className="w-full table-fixed sm:table-auto text-left border-collapse text-xs sm:text-sm">
               <thead>
                 <tr className="border-b border-[var(--border-inner)] bg-[var(--bg-elevated)] text-[11px] font-semibold text-[var(--text-muted)]">
-                  <th className="py-2.5 px-4 w-12">Pos</th>
-                  <th className="py-2.5 px-2">Mánager / Club</th>
-                  <th className="py-2.5 px-2 text-right">Intentos</th>
-                  <th className="py-2.5 px-2 text-right">Mejor Marca</th>
-                  <th className="py-2.5 px-4 text-right">Cambio al Cierre</th>
+                  <th className="py-2.5 pl-3 pr-1 sm:px-4 w-9 sm:w-12">Pos</th>
+                  <th className="py-2.5 px-1.5 sm:px-2">Mánager / Club</th>
+                  <th className="py-2.5 px-2 text-right hidden sm:table-cell">Intentos</th>
+                  <th className="py-2.5 px-1.5 sm:px-2 w-16 sm:w-auto text-right">Marca</th>
+                  <th className="py-2.5 pl-1.5 pr-3 sm:px-4 w-24 sm:w-auto text-right">Cambio</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border-inner)]">
@@ -249,11 +249,11 @@ export const TrainingTab: React.FC<TrainingTabProps> = ({
                           : 'hover:bg-[var(--bg-hover)]/50 transition-colors'
                       }
                     >
-                      <td className="py-3 px-4 font-mono text-xs tabular-nums text-[var(--text-secondary)]">
+                      <td className="py-2.5 sm:py-3 pl-3 pr-1 sm:px-4 font-mono text-xs tabular-nums text-[var(--text-secondary)]">
                         {entry.rank}º
                       </td>
-                      <td className="py-3 px-2">
-                        <div className="flex items-center gap-2.5">
+                      <td className="py-2.5 sm:py-3 px-1.5 sm:px-2 min-w-0">
+                        <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
                           <ClubCrest
                             primaryColor={club.primaryColor}
                             secondaryColor={club.secondaryColor}
@@ -263,22 +263,23 @@ export const TrainingTab: React.FC<TrainingTabProps> = ({
                             crestPattern={club.crestPattern}
                             size={24}
                           />
-                          <div>
-                            <div className="text-[var(--text-primary)]">{club.managerName}</div>
-                            <div className="text-[11px] font-normal text-[var(--text-muted)]">
+                          <div className="min-w-0 flex-1">
+                            <div className="text-[var(--text-primary)] truncate">{club.managerName}</div>
+                            <div className="text-[10px] sm:text-[11px] font-normal text-[var(--text-muted)] truncate">
                               {club.clubName}
+                              <span className="sm:hidden font-mono ml-1">· {entry.attemptsUsed}/3</span>
                             </div>
                           </div>
                         </div>
                       </td>
-                      <td className="py-3 px-2 text-right font-mono text-xs tabular-nums text-[var(--text-secondary)]">
+                      <td className="py-2.5 sm:py-3 px-2 text-right font-mono text-xs tabular-nums text-[var(--text-secondary)] hidden sm:table-cell">
                         {entry.attemptsUsed}/3
                       </td>
-                      <td className="py-3 px-2 text-right font-mono font-bold tabular-nums text-[var(--text-primary)]">
+                      <td className="py-2.5 sm:py-3 px-1.5 sm:px-2 text-right font-mono font-bold tabular-nums text-[var(--text-primary)] whitespace-nowrap">
                         {entry.score} pts
                       </td>
                       <td
-                        className={`py-3 px-4 text-right font-mono text-xs font-bold tabular-nums ${
+                        className={`py-2.5 sm:py-3 pl-1.5 pr-3 sm:px-4 text-right font-mono text-[11px] sm:text-xs font-bold tabular-nums ${
                           entry.mainDelta > 0
                             ? 'text-[var(--accent-bright)]'
                             : entry.mainDelta < 0
@@ -286,7 +287,10 @@ export const TrainingTab: React.FC<TrainingTabProps> = ({
                             : 'text-[var(--text-muted)]'
                         }`}
                       >
-                        {formatDeltaText(entry.mainDelta)}
+                        <span className="hidden sm:inline">{formatDeltaText(entry.mainDelta)}</span>
+                        <span className="sm:hidden">
+                          {entry.mainDelta > 0 ? `+${entry.mainDelta} ${selectedMeta.mainPositions.join('/')}` : '0'}
+                        </span>
                       </td>
                     </tr>
                   );

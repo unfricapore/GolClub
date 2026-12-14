@@ -441,12 +441,12 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-2.5 sm:p-4 overflow-hidden"
+      className="fixed inset-0 z-[75] bg-black/75 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4 pt-[max(0.5rem,env(safe-area-inset-top))] pb-[max(0.5rem,env(safe-area-inset-bottom))] overflow-hidden"
       role="dialog"
       aria-modal="true"
       aria-label="Match Center · Partido"
     >
-      <div className="w-full max-w-5xl max-h-[90vh] bg-[#0F1B15] border border-[#283E33] dark:border-[#94C5A5]/30 rounded-2xl overflow-hidden text-white shadow-2xl flex flex-col">
+      <div className="w-full max-w-5xl max-h-[94dvh] sm:max-h-[90dvh] bg-[#0F1B15] border border-[#283E33] dark:border-[#94C5A5]/30 rounded-2xl overflow-hidden text-white shadow-2xl flex flex-col">
         {/* Broadcast Scoreboard Header (Always pinned; stacked crest+name on mobile for full readability) */}
         <div className="shrink-0 px-3 sm:px-6 py-3 sm:py-4 bg-gradient-to-r from-[#0B1410] via-[#112119] to-[#0B1410] border-b border-[#24392E] grid grid-cols-[1fr_auto_1fr] items-center gap-2 sm:gap-5">
           {/* Home Team */}
@@ -635,8 +635,8 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
 
         {/* PHASE 2: LIVE 2-COLUMN BROADCAST SIMULATION (Single internal modal scrollbar) */}
         {viewPhase === 'live' && (
-          <div className="flex-1 min-h-0 overflow-y-auto match-scrollbar bg-[#0D1812]">
-            <div className="p-3.5 sm:p-4 grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+          <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain match-scrollbar bg-[#0D1812]">
+            <div className="p-2.5 sm:p-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-4 grid grid-cols-1 lg:grid-cols-12 gap-3 sm:gap-4 items-stretch">
               {/* Left (~66% / 8 cols): 2D Tactical Pitch + Dramatic Goal / Halftime Overlays + Fixed Commentary Bar */}
               <div className="lg:col-span-8 flex flex-col gap-3">
                 <div className="relative rounded-xl overflow-hidden border border-[#274033] bg-[#16572E] shadow-lg">
@@ -856,7 +856,7 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
 
         {/* PHASE 3: POST-MATCH SUMMARY, STATS, RATINGS & MVP (Single internal modal scrollbar) */}
         {viewPhase === 'summary' && (
-          <div className="flex-1 min-h-0 overflow-y-auto match-scrollbar bg-[#0E1914]">
+          <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain match-scrollbar bg-[#0E1914]">
             <MatchSummaryView
               match={match}
               homeClub={homeClub}

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Check, Handshake, Scale, Sparkles, X } from 'lucide-react';
+import { ArrowLeft, Check, Handshake, Scale, Sparkles, X } from 'lucide-react';
 import type { Club, ClubMailCategory, ClubMailMessage, Player } from '../types/game';
 import { formatExactMoney, getPositionFullName } from '../engine/calculations';
 import { PACK_DEFINITIONS } from '../config/packBalance';
@@ -281,6 +281,7 @@ export const ClubMailboxModal: React.FC<ClubMailboxModalProps> = ({
 
   const [filter, setFilter] = useState<MailFilter>('all');
   const [selectedId, setSelectedId] = useState<string | null>(messages[0]?.id ?? null);
+  const [mobileView, setMobileView] = useState<'list' | 'read'>('list');
 
   const dilemmaCount = useMemo(
     () => messages.filter((m) => m.category === 'dilemma').length,
@@ -438,7 +439,7 @@ export const ClubMailboxModal: React.FC<ClubMailboxModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-[#DFE6DF]/80 dark:bg-[#0B140F]/82 backdrop-blur-[2px] flex items-center justify-center p-2.5 sm:p-4"
+      className="fixed inset-0 z-[75] bg-[#DFE6DF]/80 dark:bg-[#0B140F]/82 backdrop-blur-[2px] flex items-center justify-center p-2 sm:p-4 pt-[max(0.5rem,env(safe-area-inset-top))] pb-[max(0.5rem,env(safe-area-inset-bottom))]"
       role="dialog"
       aria-modal="true"
       aria-label="Correo del Club"
@@ -446,19 +447,19 @@ export const ClubMailboxModal: React.FC<ClubMailboxModalProps> = ({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <PixelModalFrame className="w-full max-w-[880px] max-h-[88vh] flex flex-col">
+      <PixelModalFrame className="w-full max-w-[880px] max-h-[92dvh] sm:max-h-[88dvh] flex flex-col">
         {/* Consistent Top Header Bar (Full & Empty states, Light & Dark) */}
-        <header className="shrink-0 px-4 sm:px-6 py-3.5 bg-[#F7F9F6] dark:bg-[#14231B] border-b border-[#E6EBE5] dark:border-[#1F382B] flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3.5 min-w-0">
-            <div className="w-11 h-11 rounded-lg bg-[#FFFFFF] dark:bg-[#17281F] border border-[#CBD6CD] dark:border-[#254634] flex items-center justify-center shrink-0 shadow-[inset_0_1px_0_rgba(255,255,255,0.6)] dark:shadow-[inset_0_1px_0_rgba(86,211,130,0.08)]">
-              <ClosedEnvelopeSprite size={28} />
+        <header className="shrink-0 px-3.5 sm:px-6 py-2.5 sm:py-3.5 bg-[#F7F9F6] dark:bg-[#14231B] border-b border-[#E6EBE5] dark:border-[#1F382B] flex items-center justify-between gap-2.5 sm:gap-3">
+          <div className="flex items-center gap-2.5 sm:gap-3.5 min-w-0">
+            <div className="w-9 h-9 sm:w-11 sm:h-11 rounded-lg bg-[#FFFFFF] dark:bg-[#17281F] border border-[#CBD6CD] dark:border-[#254634] flex items-center justify-center shrink-0 shadow-[inset_0_1px_0_rgba(255,255,255,0.6)] dark:shadow-[inset_0_1px_0_rgba(86,211,130,0.08)]">
+              <ClosedEnvelopeSprite size={24} />
             </div>
             <div className="min-w-0">
-              <h2 className="font-display text-[26px] sm:text-[28px] font-bold leading-none text-[#14201A] dark:text-[#EDF5F0] tracking-tight">
+              <h2 className="font-display text-[22px] sm:text-[28px] font-bold leading-none text-[#14201A] dark:text-[#EDF5F0] tracking-tight">
                 Correo del Club
               </h2>
-              <p className="text-xs text-[#54665D] dark:text-[#8EA89A] truncate mt-1">
-                {club.clubName} · Notificaciones oficiales de plantilla y cantera
+              <p className="text-[11px] sm:text-xs text-[#54665D] dark:text-[#8EA89A] truncate mt-0.5 sm:mt-1">
+                {club.clubName} · Notificaciones oficiales
               </p>
             </div>
           </div>
@@ -473,9 +474,13 @@ export const ClubMailboxModal: React.FC<ClubMailboxModalProps> = ({
           </button>
         </header>
 
-        {/* Toolbar & Filter Tabs */}
-        <div className="shrink-0 px-4 sm:px-6 py-2.5 bg-[#F7F9F6]/60 dark:bg-[#111E17] border-b border-[#E6EBE5] dark:border-[#1F382B] flex flex-wrap items-center justify-between gap-2.5">
-          <div className="inline-flex flex-wrap items-center gap-1 p-0.5 rounded-lg bg-[#FFFFFF] dark:bg-[#17281F] border border-[#E6EBE5] dark:border-[#1F382B]">
+        {/* Toolbar & Filter Tabs (hidden on mobile when reading a single email to maximize reading space) */}
+        <div
+          className={`shrink-0 px-3 sm:px-6 py-2 sm:py-2.5 bg-[#F7F9F6]/60 dark:bg-[#111E17] border-b border-[#E6EBE5] dark:border-[#1F382B] flex-wrap items-center justify-between gap-2 ${
+            mobileView === 'read' ? 'hidden md:flex' : 'flex'
+          }`}
+        >
+          <div className="flex overflow-x-auto no-scrollbar sm:inline-flex sm:flex-wrap items-center gap-1 p-0.5 rounded-lg bg-[#FFFFFF] dark:bg-[#17281F] border border-[#E6EBE5] dark:border-[#1F382B] max-w-full">
             {(
               [
                 ['all', `Todos (${messages.length})`],
@@ -499,8 +504,11 @@ export const ClubMailboxModal: React.FC<ClubMailboxModalProps> = ({
                 <button
                   key={key}
                   type="button"
-                  onClick={() => setFilter(key)}
-                  className={`px-3 py-1 rounded-md text-xs font-semibold cursor-pointer transition-colors ${
+                  onClick={() => {
+                    setFilter(key);
+                    setMobileView('list');
+                  }}
+                  className={`shrink-0 whitespace-nowrap px-2.5 sm:px-3 py-1.5 sm:py-1 rounded-md text-xs font-semibold cursor-pointer transition-colors ${
                     active
                       ? 'bg-[#EEF7F0] dark:bg-[#183024] text-[#15803D] dark:text-[#EDF5F0] border border-[#15803D]/35 dark:border-[#56D382]/35'
                       : 'text-[#54665D] dark:text-[#8EA89A] hover:text-[#14201A] dark:hover:text-[#EDF5F0] border border-transparent'
@@ -512,26 +520,26 @@ export const ClubMailboxModal: React.FC<ClubMailboxModalProps> = ({
             })}
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center justify-between sm:justify-end gap-2.5 w-full sm:w-auto">
             {unreadIds.length > 0 && (
               <button
                 type="button"
                 onClick={() => onMarkRead(unreadIds)}
-                className="px-3 py-1.5 rounded-md bg-[#F7F9F6] dark:bg-[#17281F] hover:bg-[#EEF7F0] dark:hover:bg-[#183024] border border-[#CBD6CD] dark:border-[#254634] text-xs font-semibold text-[#14201A] dark:text-[#EDF5F0] cursor-pointer transition-colors"
+                className="px-2.5 sm:px-3 py-1.5 rounded-md bg-[#F7F9F6] dark:bg-[#17281F] hover:bg-[#EEF7F0] dark:hover:bg-[#183024] border border-[#CBD6CD] dark:border-[#254634] text-xs font-semibold text-[#14201A] dark:text-[#EDF5F0] cursor-pointer transition-colors"
               >
                 Marcar todo leído
               </button>
             )}
-            <span className="text-xs text-[#54665D] dark:text-[#8EA89A] tabular-nums">
+            <span className="text-[11px] sm:text-xs text-[#54665D] dark:text-[#8EA89A] tabular-nums ml-auto sm:ml-0">
               Últimos {messages.length}/25 correos
             </span>
           </div>
         </div>
 
-        {/* Body: Contextual Empty State OR Split Inbox + Reading Pane */}
+        {/* Body: Contextual Empty State OR 1-Column Mobile Navigation / Split Desktop Inbox + Reading Pane */}
         {filteredMessages.length === 0 ? (
-          <div className="flex-1 min-h-[340px] flex flex-col items-center justify-center p-8 text-center bg-[#FFFFFF] dark:bg-[#111E17]">
-            <EmptyMailboxSprite size={92} />
+          <div className="flex-1 min-h-[260px] sm:min-h-[340px] flex flex-col items-center justify-center p-6 sm:p-8 text-center bg-[#FFFFFF] dark:bg-[#111E17]">
+            <EmptyMailboxSprite size={84} />
             <h3 className="font-display text-2xl sm:text-[26px] font-bold text-[#14201A] dark:text-[#EDF5F0] mt-3 leading-tight">
               {emptyCopy.title}
             </h3>
@@ -540,9 +548,13 @@ export const ClubMailboxModal: React.FC<ClubMailboxModalProps> = ({
             </p>
           </div>
         ) : (
-          <div className="flex-1 min-h-[360px] grid grid-cols-1 md:grid-cols-12 overflow-hidden bg-[#FFFFFF] dark:bg-[#111E17]">
-            {/* Left Message List */}
-            <aside className="md:col-span-5 border-b md:border-b-0 md:border-r border-[#E6EBE5] dark:border-[#1F382B] overflow-y-auto app-scrollbar max-h-[200px] md:max-h-none divide-y divide-[#E6EBE5] dark:divide-[#1F382B]">
+          <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-12 overflow-hidden bg-[#FFFFFF] dark:bg-[#111E17]">
+            {/* Left Message List (full height on mobile when mobileView === 'list', split col on md+) */}
+            <aside
+              className={`md:col-span-5 md:border-r border-[#E6EBE5] dark:border-[#1F382B] overflow-y-auto overscroll-contain app-scrollbar divide-y divide-[#E6EBE5] dark:divide-[#1F382B] pb-[max(0.5rem,env(safe-area-inset-bottom))] md:pb-0 ${
+                mobileView === 'read' ? 'hidden md:block' : 'block'
+              }`}
+            >
               {filteredMessages.map((msg) => {
                 const isSelected = activeMessage?.id === msg.id;
                 const isUnread = !readIds.has(msg.id);
@@ -553,6 +565,7 @@ export const ClubMailboxModal: React.FC<ClubMailboxModalProps> = ({
                     type="button"
                     onClick={() => {
                       setSelectedId(msg.id);
+                      setMobileView('read');
                       if (isUnread) onMarkRead([msg.id]);
                     }}
                     className={`w-full text-left px-3.5 py-3 flex items-start gap-3 transition-colors cursor-pointer border-l-[4px] ${
@@ -597,31 +610,62 @@ export const ClubMailboxModal: React.FC<ClubMailboxModalProps> = ({
               })}
             </aside>
 
-            {/* Right Reading Pane */}
+            {/* Right Reading Pane (1-column reading view with Back button on mobile, split pane on md+) */}
             {activeMessage && (() => {
               const paragraphs = formatLetterParagraphs(activeMessage);
               const signature = getSignatureParts(activeMessage);
 
               return (
-                <section className="md:col-span-7 overflow-y-auto app-scrollbar p-4 sm:p-6 bg-[#FFFFFF] dark:bg-[#111E17] space-y-4">
+                <section
+                  className={`md:col-span-7 overflow-y-auto overscroll-contain app-scrollbar bg-[#FFFFFF] dark:bg-[#111E17] ${
+                    mobileView === 'list' ? 'hidden md:block' : 'flex flex-col min-h-0'
+                  }`}
+                >
+                  {/* Mobile Back to Inbox Bar */}
+                  <div className="md:hidden sticky top-0 z-10 px-3.5 py-2 bg-[#F7F9F6] dark:bg-[#14231B] border-b border-[#E6EBE5] dark:border-[#1F382B] flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setMobileView('list')}
+                      data-testid="mailbox-mobile-back-btn"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[36px] rounded-lg bg-[#FFFFFF] dark:bg-[#17281F] border border-[#CBD6CD] dark:border-[#254634] text-xs font-semibold text-[#14201A] dark:text-[#EDF5F0] cursor-pointer"
+                    >
+                      <ArrowLeft className="w-3.5 h-3.5" />
+                      Volver a correos ({filteredMessages.length})
+                    </button>
+                    <span className="text-[11px] font-mono text-[#54665D] dark:text-[#8EA89A]">
+                      T{activeMessage.season} · J{activeMessage.round}
+                    </span>
+                  </div>
+
+                  <div className="p-3.5 sm:p-6 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-6 space-y-3.5 sm:space-y-4">
                   {/* Sender Header + Postage Stamp */}
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-3.5 min-w-0">
-                      {renderSenderAvatar(activeMessage, 54)}
+                  <div className="flex items-center justify-between gap-2.5 sm:gap-3">
+                    <div className="flex items-center gap-2.5 sm:gap-3.5 min-w-0">
+                      <span className="sm:hidden shrink-0">{renderSenderAvatar(activeMessage, 44)}</span>
+                      <span className="hidden sm:inline-flex shrink-0">{renderSenderAvatar(activeMessage, 54)}</span>
                       <div className="min-w-0">
-                        <div className="font-bold text-base text-[#14201A] dark:text-[#EDF5F0] truncate">
+                        <div className="font-bold text-sm sm:text-base text-[#14201A] dark:text-[#EDF5F0] truncate">
                           {activeMessage.senderName}
                         </div>
-                        <div className="text-xs text-[#54665D] dark:text-[#8EA89A] truncate mt-0.5">
+                        <div className="text-[11px] sm:text-xs text-[#54665D] dark:text-[#8EA89A] truncate mt-0.5">
                           {getSenderMetaLine(activeMessage)}
                         </div>
                       </div>
                     </div>
-                    <PostageStampSprite
-                      season={activeMessage.season}
-                      round={activeMessage.round}
-                      size={74}
-                    />
+                    <span className="sm:hidden shrink-0">
+                      <PostageStampSprite
+                        season={activeMessage.season}
+                        round={activeMessage.round}
+                        size={52}
+                      />
+                    </span>
+                    <span className="hidden sm:inline-flex shrink-0">
+                      <PostageStampSprite
+                        season={activeMessage.season}
+                        round={activeMessage.round}
+                        size={74}
+                      />
+                    </span>
                   </div>
 
                   {/* Stepped Pixel-Art Letter Card */}
@@ -763,7 +807,7 @@ export const ClubMailboxModal: React.FC<ClubMailboxModalProps> = ({
                               type="button"
                               disabled={Boolean(busyAction)}
                               onClick={() => onOpenPack(linkedPending.id)}
-                              className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-bold whitespace-nowrap transition-colors shrink-0 ${
+                              className={`w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2.5 sm:py-2 min-h-[42px] sm:min-h-0 rounded-lg text-xs font-bold whitespace-nowrap transition-colors shrink-0 ${
                                 busyAction
                                   ? 'bg-[#15803D]/55 text-white/80 cursor-not-allowed'
                                   : 'bg-[#15803D] hover:bg-[#166534] dark:bg-[#3E8E52] dark:hover:bg-[#4DA864] text-white cursor-pointer shadow-sm'
@@ -828,7 +872,7 @@ export const ClubMailboxModal: React.FC<ClubMailboxModalProps> = ({
                             disabled={Boolean(busyAction)}
                             onClick={() => onOpenConsumablePack(linkedConsumablePack.id)}
                             data-testid={`open-consumable-pack-${linkedConsumablePack.id}`}
-                            className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-bold whitespace-nowrap transition-colors shrink-0 ${
+                            className={`w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2.5 sm:py-2 min-h-[42px] sm:min-h-0 rounded-lg text-xs font-bold whitespace-nowrap transition-colors shrink-0 ${
                               busyAction
                                 ? 'bg-[#15803D]/55 text-white/80 cursor-not-allowed'
                                 : 'bg-[#15803D] hover:bg-[#166534] dark:bg-[#3E8E52] dark:hover:bg-[#4DA864] text-white cursor-pointer shadow-sm'
@@ -855,6 +899,7 @@ export const ClubMailboxModal: React.FC<ClubMailboxModalProps> = ({
                       </span>
                     </footer>
                   </PixelLetterCard>
+                  </div>
                 </section>
               );
             })()}

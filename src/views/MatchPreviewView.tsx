@@ -403,10 +403,10 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
       return (
               <div className="flex-1 min-h-0 flex flex-col bg-[#0E1914]">
                 {/* Single Internal Scroll Container for Previa Content (both full 11-player XIs, zero nested scroll) */}
-                <div className="flex-1 min-h-0 overflow-y-auto match-scrollbar p-4 sm:p-5 space-y-4">
+                <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain match-scrollbar p-3 sm:p-5 space-y-3 sm:space-y-4">
                   {/* Matchup Context & Comparative XI OVR Bar */}
-                  <div className="p-4 bg-[#14231B] border border-[#24392E] rounded-xl space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="p-3 sm:p-4 bg-[#14231B] border border-[#24392E] rounded-xl space-y-2.5 sm:space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3">
                       <div className="flex flex-wrap items-center gap-2 text-xs text-[#A3B8AC]">
                         <Shield className="w-4 h-4 text-[#86EFAC] shrink-0" />
                         <span>
@@ -425,7 +425,7 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
                           )}
                         </span>
                         {isFeaturedMatch && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#FEF3C7]/15 border border-[#F5C84B]/55 text-[#FDE047] font-mono text-[10px] font-bold">
+                          <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#FEF3C7]/15 border border-[#F5C84B]/55 text-[#FDE047] font-mono text-[10px] font-bold">
                             <Tv className="w-3 h-3" />
                             PARTIDAZO TV
                           </span>
@@ -455,13 +455,15 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
 
                       {/* Comparative XI OVR meter */}
                       <div className="space-y-1.5">
-                        <div className="flex items-center justify-between text-xs font-mono tabular-nums">
-                          <span className="text-white font-bold">
-                            {homeClub.shortName} · Media XI {homeAvgOvr} ({homeRank}º · {homeClub.standing.points} pts)
+                        <div className="flex items-center justify-between gap-2 text-[11px] sm:text-xs font-mono tabular-nums">
+                          <span className="text-white font-bold truncate">
+                            {homeClub.shortName} · XI {homeAvgOvr}
+                            <span className="hidden sm:inline"> ({homeRank}º · {homeClub.standing.points} pts)</span>
                           </span>
-                          <span className="text-[#8DA497] text-[11px] font-sans">Fuerza del Once</span>
-                          <span className="text-white font-bold">
-                            ({awayRank}º · {awayClub.standing.points} pts) Media XI {awayAvgOvr} · {awayClub.shortName}
+                          <span className="text-[#8DA497] text-[10px] sm:text-[11px] font-sans shrink-0">Fuerza del Once</span>
+                          <span className="text-white font-bold truncate text-right">
+                            <span className="hidden sm:inline">({awayRank}º · {awayClub.standing.points} pts) </span>
+                            XI {awayAvgOvr} · {awayClub.shortName}
                           </span>
                         </div>
                         <div className="h-2 rounded-full bg-[#24392E] overflow-hidden flex">
@@ -511,28 +513,29 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
                     </div>
 
                       {/* Pinned Action Footer */}
-                      <div className="shrink-0 px-4 sm:px-5 py-3.5 bg-[#0B1410] border-t border-[#24392E] flex flex-wrap items-center justify-between gap-3">
+                      <div className="shrink-0 px-3 sm:px-5 py-2.5 sm:py-3.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-3.5 bg-[#0B1410] border-t border-[#24392E] flex flex-wrap items-center justify-between gap-2 sm:gap-3">
                         {involvesMyClub ? (
                           <button
                             type="button"
                             onClick={onAdjustLineup}
-                            className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#1B2E24] hover:bg-[#243D30] border border-[#2F4A3C] text-white text-xs sm:text-sm font-semibold rounded-lg transition-colors cursor-pointer"
+                            className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2.5 min-h-[42px] sm:min-h-0 bg-[#1B2E24] hover:bg-[#243D30] border border-[#2F4A3C] text-white text-xs sm:text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
                           >
-                            <Users className="w-4 h-4 text-[#86EFAC]" />
-                            Ajustar alineación
+                            <Users className="w-4 h-4 text-[#86EFAC] shrink-0" />
+                            <span className="hidden sm:inline">Ajustar alineación</span>
+                            <span className="sm:hidden">Alineación</span>
                           </button>
                         ) : (
                           <div />
                         )}
 
-                        <div className="flex flex-wrap items-center gap-2.5">
+                        <div className="flex flex-1 sm:flex-none flex-wrap items-center justify-end gap-2 sm:gap-2.5">
                           {arcadePrepActive && arcadeReady ? (
                             <>
                               <button
                                 type="button"
                                 disabled={Boolean(busyAction)}
                                 onClick={() => arcadeReady.onToggleReady('prep')}
-                                className={`inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold rounded-lg transition-colors cursor-pointer ${
+                                className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2.5 min-h-[42px] sm:min-h-0 text-xs sm:text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
                                   busyAction
                                     ? 'opacity-65 cursor-not-allowed bg-[#1F3429] text-[#9BB0A4]'
                                     : amIReady
@@ -540,9 +543,9 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
                                       : 'bg-[#15803D] hover:bg-[#16A34A] text-white'
                                 }`}
                               >
-                                <Check className="w-4 h-4" />
+                                <Check className="w-4 h-4 shrink-0" />
                                 {amIReady
-                                  ? `Listo (${readyCount}/${totalRequired}) · Cancelar`
+                                  ? `Listo (${readyCount}/${totalRequired})`
                                   : `Estoy Listo (${readyCount}/${totalRequired})`}
                               </button>
                               {isAdmin && totalRequired > 1 && (
@@ -550,7 +553,7 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
                                   type="button"
                                   disabled={Boolean(busyAction)}
                                   onClick={() => arcadeReady.onAdminForce('prep')}
-                                  className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 text-[#854D0E] text-xs font-semibold rounded-lg transition-colors ${
+                                  className={`inline-flex items-center justify-center gap-1.5 px-3 sm:px-3.5 py-2.5 min-h-[42px] sm:min-h-0 text-[#854D0E] text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
                                     busyAction
                                       ? 'bg-[#FEF3C7]/60 opacity-65 cursor-not-allowed'
                                       : 'bg-[#FEF3C7] hover:bg-[#FDE68A] cursor-pointer'
@@ -558,7 +561,7 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
                                   title="Forzar rotación de mercado e inicio de partido sin esperar"
                                 >
                                   <FastForward className="w-3.5 h-3.5" />
-                                  Forzar (Admin)
+                                  Forzar
                                 </button>
                               )}
                             </>
@@ -566,14 +569,15 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
                             <button
                               type="button"
                               onClick={() => onStartMatch(false)}
-                              className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#15803D] hover:bg-[#16A34A] text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer"
+                              className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 sm:gap-2 px-4 sm:px-5 py-2.5 min-h-[42px] sm:min-h-0 bg-[#15803D] hover:bg-[#16A34A] text-white text-xs sm:text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
                             >
-                              <Play className="w-4 h-4" />
-                              {isDemo ? 'Iniciar Partido (Modo Demo)' : 'Ver Partido en Vivo'}
+                              <Play className="w-4 h-4 shrink-0" />
+                              <span className="hidden sm:inline">{isDemo ? 'Iniciar Partido (Modo Demo)' : 'Ver Partido en Vivo'}</span>
+                              <span className="sm:hidden">{isDemo ? 'Iniciar Partido' : 'Ver en Vivo'}</span>
                             </button>
                           ) : (
-                            <span className="inline-flex items-center gap-1.5 px-3.5 py-2.5 bg-[#14231B] border border-[#24392E] text-[#9BB0A4] text-xs font-mono rounded-lg">
-                              <Clock className="w-3.5 h-3.5 text-[#86EFAC]" />
+                            <span className="inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-2 bg-[#14231B] border border-[#24392E] text-[#9BB0A4] text-[11px] sm:text-xs font-mono rounded-lg">
+                              <Clock className="w-3.5 h-3.5 text-[#86EFAC] shrink-0" />
                               {isCurrentRound
                                 ? isArcade
                                   ? 'Esperando Ready-Check'
@@ -587,7 +591,7 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
                               type="button"
                               disabled={Boolean(busyAction)}
                               onClick={() => onStartMatch(true)}
-                              className={`inline-flex items-center gap-1.5 px-4 py-2.5 text-[#854D0E] text-xs sm:text-sm font-semibold rounded-lg transition-colors ${
+                              className={`inline-flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2.5 min-h-[42px] sm:min-h-0 text-[#854D0E] text-xs sm:text-sm font-semibold rounded-lg transition-colors whitespace-nowrap ${
                                 busyAction
                                   ? 'bg-[#FEF3C7]/60 opacity-65 cursor-not-allowed'
                                   : 'bg-[#FEF3C7] hover:bg-[#FDE68A] cursor-pointer'
@@ -595,7 +599,12 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
                               title="Botón temporal solo para el Admin durante pruebas"
                             >
                               <FastForward className="w-4 h-4" />
-                              {busyAction === 'advance_round' ? 'Adelantando...' : 'Adelantar jornada (Test)'}
+                              <span className="hidden sm:inline">
+                                {busyAction === 'advance_round' ? 'Adelantando...' : 'Adelantar jornada (Test)'}
+                              </span>
+                              <span className="sm:hidden">
+                                {busyAction === 'advance_round' ? '...' : 'Adelantar'}
+                              </span>
                             </button>
                           )}
                         </div>

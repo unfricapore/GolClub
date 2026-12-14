@@ -1892,13 +1892,13 @@ export default function App() {
     : undefined;
 
   return (
-    <div className="relative min-h-screen bg-[var(--bg-app)] text-[var(--text-primary)] flex flex-col pb-16 md:pb-0 overflow-x-hidden transition-colors duration-200">
+    <div className="relative min-h-[100dvh] bg-[var(--bg-app)] text-[var(--text-primary)] flex flex-col pb-[calc(4.5rem+env(safe-area-inset-bottom))] md:pb-0 overflow-x-hidden transition-colors duration-200">
       {/* Persistent Stadium Background (never unmounts or resets when switching tabs) */}
       <StadiumBackground variant="app" />
 
       {/* Top Bar (Strict 3-Zone Contract) */}
-      <header className="sticky top-0 z-30 bg-[var(--bg-card)]/95 backdrop-blur-md border-b border-[var(--border-subtle)] transition-colors duration-200">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4 sm:gap-8">
+      <header className="sticky top-0 z-30 bg-[var(--bg-card)]/95 backdrop-blur-md border-b border-[var(--border-subtle)] pt-[env(safe-area-inset-top)] transition-colors duration-200">
+        <div className="max-w-6xl mx-auto px-3 sm:px-6 h-12 sm:h-14 flex items-center justify-between gap-2 sm:gap-8">
           {/* Zone 1: Brand Lockup (Pixel-Art Shield Mark + GOLCLUB Wordmark) */}
           <button
             type="button"
@@ -1973,29 +1973,45 @@ export default function App() {
       </header>
 
       {/* Main Content Container */}
-      <main className="relative z-10 flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-5 space-y-6">
+      <main className="relative z-10 flex-1 max-w-6xl w-full mx-auto px-3 sm:px-6 py-3 sm:py-5 space-y-3.5 sm:space-y-6">
         {/* Persistent Club Status & Economy Strip */}
         <section
           aria-label="Resumen persistente del club"
-          className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-4 transition-colors duration-200"
+          className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl px-3 py-2 sm:px-4 sm:py-3 flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2 sm:gap-4 transition-colors duration-200"
         >
-          <div className="flex items-center gap-3 min-w-0">
-            <ClubCrest
-              primaryColor={myClub.primaryColor}
-              secondaryColor={myClub.secondaryColor}
-              shortName={myClub.shortName}
-              crest={myClub.crest}
-              crestShape={myClub.crestShape}
-              crestPattern={myClub.crestPattern}
-              size={38}
-            />
-            <div className="min-w-0">
-              <div className="font-display text-xl font-bold leading-none text-[var(--text-primary)] truncate">
-                {myClub.clubName}
-              </div>
-              <div className="text-xs text-[var(--text-secondary)] mt-0.5 truncate">
-                {activeLeague.name} · Posición{' '}
-                <strong className="font-mono text-[var(--text-primary)]">{myRank || '-'}º</strong>
+          <div className="flex items-center justify-between sm:justify-start gap-2.5 sm:gap-3 min-w-0">
+            <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+              <span className="sm:hidden shrink-0">
+                <ClubCrest
+                  primaryColor={myClub.primaryColor}
+                  secondaryColor={myClub.secondaryColor}
+                  shortName={myClub.shortName}
+                  crest={myClub.crest}
+                  crestShape={myClub.crestShape}
+                  crestPattern={myClub.crestPattern}
+                  size={30}
+                />
+              </span>
+              <span className="hidden sm:inline-flex shrink-0">
+                <ClubCrest
+                  primaryColor={myClub.primaryColor}
+                  secondaryColor={myClub.secondaryColor}
+                  shortName={myClub.shortName}
+                  crest={myClub.crest}
+                  crestShape={myClub.crestShape}
+                  crestPattern={myClub.crestPattern}
+                  size={38}
+                />
+              </span>
+              <div className="min-w-0">
+                <div className="font-display text-lg sm:text-xl font-bold leading-none text-[var(--text-primary)] truncate">
+                  {myClub.clubName}
+                </div>
+                <div className="text-[11px] sm:text-xs text-[var(--text-secondary)] mt-0.5 truncate">
+                  {activeLeague.name} ·{' '}
+                  <span className="hidden sm:inline">Posición </span>
+                  <strong className="font-mono text-[var(--text-primary)]">{myRank || '-'}º</strong>
+                </div>
               </div>
             </div>
 
@@ -2014,21 +2030,30 @@ export default function App() {
                   ? `Abrir Correo del Club (${unreadMailCount} sin leer)`
                   : 'Abrir Correo del Club'
               }
-              className={`relative ml-1.5 inline-flex items-center justify-center w-10 h-10 rounded-lg border transition-all cursor-pointer shrink-0 ${
+              className={`relative sm:ml-1.5 inline-flex items-center justify-center w-9 h-9 sm:w-10 sm:h-10 rounded-lg border transition-all cursor-pointer shrink-0 ${
                 unreadMailCount > 0
                   ? 'bg-[#EEF7F0] dark:bg-[#183024] border-[#15803D] dark:border-[#56D382] hover:brightness-95 dark:hover:brightness-110 shadow-[0_1px_4px_rgba(21,128,61,0.16)] dark:shadow-[0_1px_6px_rgba(86,211,130,0.18)]'
                   : 'bg-[#F7F9F6] dark:bg-[#17281F] border-[#CBD6CD] dark:border-[#1F382B] hover:bg-[#EEF7F0] dark:hover:bg-[#183024] hover:border-[#15803D]/60 dark:hover:border-[#56D382]/60'
               }`}
             >
-              {unreadMailCount > 0 ? (
-                <UnreadEnvelopeSprite size={28} />
-              ) : (
-                <ClosedEnvelopeSprite size={28} />
-              )}
+              <span className="sm:hidden flex items-center justify-center">
+                {unreadMailCount > 0 ? (
+                  <UnreadEnvelopeSprite size={24} />
+                ) : (
+                  <ClosedEnvelopeSprite size={24} />
+                )}
+              </span>
+              <span className="hidden sm:flex items-center justify-center">
+                {unreadMailCount > 0 ? (
+                  <UnreadEnvelopeSprite size={28} />
+                ) : (
+                  <ClosedEnvelopeSprite size={28} />
+                )}
+              </span>
               {unreadMailCount > 0 && (
                 <span
                   data-testid="club-mailbox-badge"
-                  className="absolute -top-1.5 -right-1.5 min-w-[20px] h-[20px] px-1 inline-flex items-center justify-center rounded-[4px] border-2 border-[#14201A] bg-[#15803D] dark:bg-[#56D382] text-[#FFFFFF] dark:text-[#0B140F] font-mono text-[11px] font-extrabold leading-none tabular-nums shadow-[1px_1px_0px_#14201A]"
+                  className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] sm:min-w-[20px] sm:h-[20px] px-1 inline-flex items-center justify-center rounded-[4px] border-2 border-[#14201A] bg-[#15803D] dark:bg-[#56D382] text-[#FFFFFF] dark:text-[#0B140F] font-mono text-[10px] sm:text-[11px] font-extrabold leading-none tabular-nums shadow-[1px_1px_0px_#14201A]"
                 >
                   {unreadMailCount > 9 ? '9+' : unreadMailCount}
                 </span>
@@ -2036,11 +2061,13 @@ export default function App() {
             </button>
           </div>
 
-          <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs font-mono tabular-nums">
-            <div>
-              <span className="text-[var(--text-muted)] font-sans mr-1.5">Presupuesto</span>
+          <div className="grid grid-cols-3 sm:flex sm:flex-wrap items-center gap-x-2 sm:gap-x-6 gap-y-1 sm:gap-y-2 pt-1.5 sm:pt-0 border-t sm:border-t-0 border-[var(--border-inner)] text-[11px] sm:text-xs font-mono tabular-nums">
+            <div className="min-w-0">
+              <span className="block sm:inline text-[10px] sm:text-xs text-[var(--text-muted)] font-sans sm:mr-1.5 leading-tight">
+                Presupuesto
+              </span>
               <strong
-                className={`text-sm ${
+                className={`block sm:inline text-xs sm:text-sm truncate ${
                   myClub.budget < 0 ? 'text-[var(--danger-text)]' : 'text-[var(--text-primary)]'
                 }`}
                 data-testid="club-budget"
@@ -2048,20 +2075,26 @@ export default function App() {
                 {formatExactMoney(myClub.budget)}
               </strong>
             </div>
-            <div>
-              <span className="text-[var(--text-muted)] font-sans mr-1.5">Balance/Jor</span>
+            <div className="min-w-0 text-center sm:text-left">
+              <span className="block sm:inline text-[10px] sm:text-xs text-[var(--text-muted)] font-sans sm:mr-1.5 leading-tight">
+                Balance/Jor
+              </span>
               <strong
-                className={
+                className={`block sm:inline text-xs sm:text-xs truncate ${
                   perRoundNet >= 0 ? 'text-[var(--accent-bright)]' : 'text-[var(--danger-text)]'
-                }
+                }`}
               >
                 {perRoundNet >= 0 ? '+' : ''}
                 {formatExactMoney(perRoundNet)}
               </strong>
             </div>
-            <div>
-              <span className="text-[var(--text-muted)] font-sans mr-1.5">Próx. Partido</span>
-              <strong className="text-[var(--accent-bright)]">{countdownLabel}</strong>
+            <div className="min-w-0 text-right sm:text-left">
+              <span className="block sm:inline text-[10px] sm:text-xs text-[var(--text-muted)] font-sans sm:mr-1.5 leading-tight">
+                Próx. Partido
+              </span>
+              <strong className="block sm:inline text-xs text-[var(--accent-bright)] truncate">
+                {countdownLabel}
+              </strong>
             </div>
           </div>
         </section>
@@ -2080,14 +2113,14 @@ export default function App() {
               <section
                 aria-label="Ready-Check Modo Arcade"
                 data-testid="arcade-ready-bar"
-                className="bg-[var(--bg-card)] border border-[var(--accent-primary)]/45 rounded-xl px-4 py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3 shadow-sm"
+                className="bg-[var(--bg-card)] border border-[var(--accent-primary)]/45 rounded-xl px-3 py-2 sm:px-4 sm:py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-2 sm:gap-3 shadow-sm"
               >
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-2 min-w-0">
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[var(--bg-highlight)] border border-[var(--accent-primary)]/40 text-[11px] font-mono font-bold text-[var(--accent-bright)] shrink-0">
+                <div className="flex flex-wrap items-center gap-x-2 sm:gap-x-3 gap-y-1.5 sm:gap-y-2 min-w-0">
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[var(--bg-highlight)] border border-[var(--accent-primary)]/40 text-[10px] sm:text-[11px] font-mono font-bold text-[var(--accent-bright)] shrink-0">
                     <Zap className="w-3 h-3 text-[#CA8A04] dark:text-[#FDE047]" />
                     ARCADE · J{activeLeague.currentRound}
                   </span>
-                  <span className="text-xs text-[var(--text-secondary)]">
+                  <span className="text-[11px] sm:text-xs text-[var(--text-secondary)]">
                     {arcadePhase === 'prep'
                       ? 'Listos para rotar mercado e iniciar partido (1 min):'
                       : allReadyForSeasonClose
@@ -2098,20 +2131,20 @@ export default function App() {
                           ? `Última jornada · Confirmad para cerrar la Temporada ${activeLeague.currentSeason}:`
                           : 'Listos para liquidar jornada y aplicar stats:'}
                   </span>
-                  <div className="flex flex-wrap items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1 sm:gap-1.5">
                     {arcadeRequiredClubs.map((club) => {
                       const ready = arcadeReadySet.has(club.id);
                       return (
                         <span
                           key={club.id}
-                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] font-medium ${
+                          className={`inline-flex items-center gap-1 px-1.5 sm:px-2 py-0.5 rounded-full border text-[10px] sm:text-[11px] font-medium ${
                             ready
                               ? 'bg-[var(--bg-highlight)] border-[var(--accent-primary)]/50 text-[var(--accent-bright)]'
                               : 'bg-[var(--bg-elevated)] border-[var(--border-inner)] text-[var(--text-secondary)]'
                           }`}
                         >
                           <span>{ready ? '✓' : '⏳'}</span>
-                          <span className="truncate max-w-[90px]">{club.managerName}</span>
+                          <span className="truncate max-w-[78px] sm:max-w-[90px]">{club.managerName}</span>
                         </span>
                       );
                     })}
@@ -2124,7 +2157,7 @@ export default function App() {
                     disabled={Boolean(busyAction)}
                     onClick={() => handleToggleArcadeReady(arcadePhase)}
                     data-testid="arcade-ready-btn"
-                    className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                    className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3 sm:px-3.5 py-2 sm:py-1.5 min-h-[38px] sm:min-h-0 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
                       busyAction
                         ? 'opacity-65 cursor-not-allowed bg-[var(--bg-elevated)] text-[var(--text-muted)]'
                         : amIReady
@@ -2147,7 +2180,7 @@ export default function App() {
                       disabled={Boolean(busyAction)}
                       onClick={() => handleAdminForceArcadePhase('live')}
                       data-testid="arcade-close-season-btn"
-                      className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap ${
+                      className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-2 sm:py-1.5 min-h-[38px] sm:min-h-0 rounded-lg text-xs font-semibold whitespace-nowrap ${
                         busyAction
                           ? 'opacity-65 cursor-not-allowed bg-[var(--bg-elevated)] text-[var(--text-muted)]'
                           : 'bg-[#CA8A04] hover:bg-[#A16207] dark:bg-[#EAB308] dark:hover:bg-[#FACC15] text-white dark:text-[#14201A] cursor-pointer'
@@ -2162,7 +2195,7 @@ export default function App() {
                       type="button"
                       disabled={Boolean(busyAction)}
                       onClick={() => handleAdminForceArcadePhase(arcadePhase)}
-                      className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border border-[#F5C84B] dark:border-[#F5C542]/55 text-[#854D0E] dark:text-[#FDE047] whitespace-nowrap ${
+                      className={`inline-flex items-center justify-center gap-1 px-2.5 py-2 sm:py-1.5 min-h-[38px] sm:min-h-0 rounded-lg text-[11px] font-semibold border border-[#F5C84B] dark:border-[#F5C542]/55 text-[#854D0E] dark:text-[#FDE047] whitespace-nowrap ${
                         busyAction
                           ? 'opacity-60 cursor-not-allowed bg-[#FEF3C7]/50'
                           : 'bg-[#FEF3C7] hover:bg-[#FDE68A] dark:bg-[#EAB308]/20 dark:hover:bg-[#EAB308]/30 cursor-pointer'
@@ -2392,7 +2425,7 @@ export default function App() {
         <div
           role="alert"
           aria-live="assertive"
-          className={`fixed right-4 bottom-16 md:bottom-5 z-50 max-w-md w-[calc(100%-2rem)] px-4 py-3 rounded-xl border shadow-2xl flex items-start gap-3 text-xs sm:text-sm backdrop-blur-sm ${
+          className={`fixed right-4 bottom-[calc(4.25rem+env(safe-area-inset-bottom))] md:bottom-5 z-[85] max-w-md w-[calc(100%-2rem)] px-4 py-3 rounded-xl border shadow-2xl flex items-start gap-3 text-xs sm:text-sm backdrop-blur-sm ${
             syncToast.kind === 'error'
               ? 'bg-[#7F1D1D]/95 border-[#EF4444] text-[#FEE2E2]'
               : 'bg-[#10261B]/95 border-[#3E8E52] text-[#E6F4EC]'
@@ -2415,10 +2448,10 @@ export default function App() {
         </div>
       )}
 
-      {/* Mobile Bottom Navigation Bar (height 56px, adapts cleanly to 5, 6 or 7 tabs) */}
+      {/* Mobile Bottom Navigation Bar (56px + safe-area-inset-bottom, adapts cleanly to 5, 6 or 7 tabs) */}
       <nav
         aria-label="Navegación móvil"
-        className={`md:hidden fixed bottom-0 inset-x-0 z-30 bg-[var(--bg-card)] border-t border-[var(--border-subtle)] h-14 grid ${
+        className={`md:hidden fixed bottom-0 inset-x-0 z-30 bg-[var(--bg-card)]/98 backdrop-blur-md border-t border-[var(--border-subtle)] pb-[env(safe-area-inset-bottom)] grid ${
           visibleTabs.length >= 7
             ? 'grid-cols-7'
             : visibleTabs.length === 6
@@ -2436,7 +2469,7 @@ export default function App() {
               key={tab.id}
               type="button"
               onClick={() => handleTabChange(tab.id)}
-              className={`flex flex-col items-center justify-center gap-0.5 text-[10px] leading-none font-semibold cursor-pointer min-w-0 px-0.5 ${
+              className={`h-14 flex flex-col items-center justify-center gap-0.5 text-[10px] leading-none font-semibold cursor-pointer min-w-0 px-0.5 ${
                 active ? 'text-[var(--accent-bright)]' : 'text-[var(--text-muted)]'
               }`}
             >
