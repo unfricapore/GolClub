@@ -124,6 +124,7 @@ import {
   getClubCommittedDirectOffers,
   getClubCommittedFunds,
   getClubMinBidAmount,
+  getDynamicSponsorMissionDisplay,
   getEffectiveOvr,
   getEffectiveOvrBreakdown,
   getEffectiveTeamOvr,
@@ -4759,6 +4760,300 @@ test('Dynamic Sponsors: all 18 brands, free T1 slot, duration scaling, mini-miss
     (clubPost.mailbox ?? []).some((m) => m.category === 'sponsor'),
     'Sponsor expiration must deliver a sponsor mailbox message'
   );
+});
+
+test('Dynamic Sponsors UI display: accurate progress bars and labels for all 18 mission kinds', () => {
+  const makeContract = (
+    overrides: Partial<import('../types/game').DynamicSponsorContract> &
+      Pick<
+        import('../types/game').DynamicSponsorContract,
+        'id' | 'name' | 'missionKind' | 'missionTarget'
+      >
+  ): import('../types/game').DynamicSponsorContract => ({
+    sector: 'Test',
+    minStadiumLevel: 1,
+    durationTier: 'medium',
+    seasonPayout: 2_300_000,
+    perRoundPayout: 127_778,
+    bonusPayout: 450_000,
+    signedSeason: 1,
+    signedRound: 1,
+    durationRounds: 9,
+    roundsRemaining: 3,
+    missionDescription: 'Test mission',
+    missionProgress: 0,
+    missionRoundsTracked: 6,
+    ...overrides,
+  });
+
+  // 1. Cacaolux (u23_starters_ratio): 60% of 9 rounds = 6 required matches (NOT 60!)
+  const cacaoluxGuaranteed = getDynamicSponsorMissionDisplay(
+    makeContract({
+      id: 'sponsor_cacaolux',
+      name: 'Cacaolux',
+      missionKind: 'u23_starters_ratio',
+      missionTarget: 60,
+      missionSecondaryTarget: 2,
+      durationRounds: 9,
+      roundsRemaining: 3,
+      missionRoundsTracked: 6,
+      missionProgress: 6,
+    })
+  );
+  assert.equal(cacaoluxGuaranteed.pct, 100);
+  assert.equal(cacaoluxGuaranteed.label, '6/6 jor.');
+  assert.equal(cacaoluxGuaranteed.status, 'on_track');
+
+  // Cacaolux in progress (3/6 with 3 remaining -> 50%, still possible)
+  const cacaoluxMid = getDynamicSponsorMissionDisplay(
+    makeContract({
+      id: 'sponsor_cacaolux',
+      name: 'Cacaolux',
+      missionKind: 'u23_starters_ratio',
+      missionTarget: 60,
+      durationRounds: 9,
+      roundsRemaining: 3,
+      missionRoundsTracked: 6,
+      missionProgress: 3,
+    })
+  );
+  assert.equal(cacaoluxMid.pct, 50);
+  assert.equal(cacaoluxMid.label, '3/6 jor.');
+  assert.equal(cacaoluxMid.status, 'in_progress');
+
+  // Cacaolux mathematically impossible (2 + 3 = 5 < 6 -> failed)
+  const cacaoluxFailed = getDynamicSponsorMissionDisplay(
+    makeContract({
+      id: 'sponsor_cacaolux',
+      name: 'Cacaolux',
+      missionKind: 'u23_starters_ratio',
+      missionTarget: 60,
+      durationRounds: 9,
+      roundsRemaining: 3,
+      missionRoundsTracked: 6,
+      missionProgress: 2,
+    })
+  );
+  assert.equal(cacaoluxFailed.status, 'failed');
+
+  // Cacaolux in long league (18 rounds -> ceil(18 * 0.6) = 11)
+  const cacaoluxLong = getDynamicSponsorMissionDisplay(
+    makeContract({
+      id: 'sponsor_cacaolux',
+      name: 'Cacaolux',
+      missionKind: 'u23_starters_ratio',
+      missionTarget: 60,
+      durationRounds: 18,
+      roundsRemaining: 10,
+      missionRoundsTracked: 8,
+      missionProgress: 6,
+    })
+  );
+  assert.equal(cacaoluxLong.label, '6/11 jor.');
+  assert.equal(cacaoluxLong.pct, 55);
+
+  // 2. Toro Rojo (avg_goals_per_match): 8 goals in 3 matches = 2.67 g/p >= 2.0 -> 100% on_track
+  const toroOnTrack = getDynamicSponsorMissionDisplay(
+    makeContract({
+      id: 'sponsor_toro_rojo',
+      name: 'Toro Rojo Energy',
+      missionKind: 'avg_goals_per_match',
+      missionTarget: 20,
+      durationRounds: 6,
+      roundsRemaining: 3,
+      missionRoundsTracked: 3,
+      missionProgress: 8,
+    })
+  );
+  assert.equal(toroOnTrack.pct, 100);
+  assert.equal(toroOnTrack.label, '2,7/2,0 g/p');
+  assert.equal(toroOnTrack.status, 'on_track');
+
+  // 3. Fly Ibérica (finish_podium): 1st place -> 100% on_track, 8th place -> 38% in_progress (not inverted!)
+  const flyFirst = getDynamicSponsorMissionDisplay(
+    makeContract({
+      id: 'sponsor_fly_iberica',
+      name: 'Fly Ibérica',
+      missionKind: 'finish_podium',
+      missionTarget: 3,
+      missionProgress: 1,
+    }),
+    { currentRank: 1, totalTeams: 10 }
+  );
+  assert.equal(flyFirst.pct, 100);
+  assert.equal(flyFirst.label, '1º (Top 3)');
+  assert.equal(flyFirst.status, 'on_track');
+
+  const flyEighth = getDynamicSponsorMissionDisplay(
+    makeContract({
+      id: 'sponsor_fly_iberica',
+      name: 'Fly Ibérica',
+      missionKind: 'finish_podium',
+      missionTarget: 3,
+      missionProgress: 8,
+    }),
+    { currentRank: 8, totalTeams: 10 }
+  );
+  assert.equal(flyEighth.pct, 38);
+  assert.equal(flyEighth.label, '8º (Top 3)');
+  assert.equal(flyEighth.status, 'in_progress');
+
+  // 4. Decatlonis (zero_red_cards): clean 4/6 -> 67% on_track; red card -> failed
+  const decatClean = getDynamicSponsorMissionDisplay(
+    makeContract({
+      id: 'sponsor_decatlonis',
+      name: 'Decatlonis',
+      missionKind: 'zero_red_cards',
+      missionTarget: 0,
+      durationRounds: 6,
+      roundsRemaining: 2,
+      missionRoundsTracked: 4,
+      missionProgress: 0,
+    })
+  );
+  assert.equal(decatClean.pct, 67);
+  assert.equal(decatClean.label, '0 rojas (4/6 jor.)');
+  assert.equal(decatClean.status, 'on_track');
+
+  const decatRed = getDynamicSponsorMissionDisplay(
+    makeContract({
+      id: 'sponsor_decatlonis',
+      name: 'Decatlonis',
+      missionKind: 'zero_red_cards',
+      missionTarget: 0,
+      durationRounds: 6,
+      roundsRemaining: 2,
+      missionRoundsTracked: 4,
+      missionProgress: 1,
+      missionFailed: true,
+    })
+  );
+  assert.equal(decatRed.status, 'failed');
+  assert.equal(decatRed.pct, 100);
+
+  // 5. Adidax Prime (podium_happiness_and_star): evaluates all 3 parts instead of 78/3
+  const adidaxAll = getDynamicSponsorMissionDisplay(
+    makeContract({
+      id: 'sponsor_adidax',
+      name: 'Adidax Prime',
+      missionKind: 'podium_happiness_and_star',
+      missionTarget: 3,
+      missionSecondaryTarget: 75,
+      missionProgress: 78,
+      missionSecondaryProgress: 1,
+    }),
+    { currentRank: 2, totalTeams: 10, currentFanHappiness: 80, hasGoldOrDiamondStarter: true }
+  );
+  assert.equal(adidaxAll.pct, 100);
+  assert.equal(adidaxAll.status, 'on_track');
+  assert.ok(adidaxAll.label.includes('2º'));
+  assert.ok(adidaxAll.label.includes('78%'));
+
+  // 6. Rakutek Global (wins_and_clean_sheets): tracks both wins and clean sheets
+  const rakutek = getDynamicSponsorMissionDisplay(
+    makeContract({
+      id: 'sponsor_rakutek',
+      name: 'Rakutek Global',
+      missionKind: 'wins_and_clean_sheets',
+      missionTarget: 6,
+      missionSecondaryTarget: 3,
+      missionProgress: 6,
+      missionSecondaryProgress: 1,
+    })
+  );
+  assert.equal(rakutek.label, '6/6 V · 1/3 P0');
+  assert.equal(rakutek.pct, 67);
+  assert.equal(rakutek.status, 'in_progress');
+
+  // 7. Qatir Airways (lead_rounds_and_top2): tracks rounds led + current rank
+  const qatir = getDynamicSponsorMissionDisplay(
+    makeContract({
+      id: 'sponsor_qatir',
+      name: 'Qatir Airways',
+      missionKind: 'lead_rounds_and_top2',
+      missionTarget: 5,
+      missionSecondaryTarget: 2,
+      durationRounds: 18,
+      roundsRemaining: 6,
+      missionRoundsTracked: 12,
+      missionProgress: 5,
+    }),
+    { currentRank: 2, totalTeams: 10 }
+  );
+  assert.equal(qatir.pct, 100);
+  assert.equal(qatir.status, 'on_track');
+  assert.equal(qatir.label, '5/5 líd. · 2º');
+
+  // 8. Bambo Panadería (end_happiness_min) & Banco Cantabria (finish_top_half)
+  const bambo = getDynamicSponsorMissionDisplay(
+    makeContract({
+      id: 'sponsor_bambo',
+      name: 'Bambo Panadería',
+      missionKind: 'end_happiness_min',
+      missionTarget: 65,
+      missionProgress: 60,
+    }),
+    { currentFanHappiness: 72 }
+  );
+  assert.equal(bambo.pct, 100);
+  assert.equal(bambo.label, '72%/65%');
+  assert.equal(bambo.status, 'on_track');
+
+  const banco = getDynamicSponsorMissionDisplay(
+    makeContract({
+      id: 'sponsor_banco_cantabria',
+      name: 'Banco Cantabria',
+      missionKind: 'finish_top_half',
+      missionTarget: 1,
+      missionProgress: 1,
+    }),
+    { currentRank: 4, totalTeams: 10 }
+  );
+  assert.equal(banco.pct, 100);
+  assert.equal(banco.label, '4º (Top 5)');
+  assert.equal(banco.status, 'on_track');
+
+  // 9. Verify StadiumTab renders Cacaolux as 6/6 jor. instead of 6/60
+  const demo = createDemoLeagueState('u_sp_ui', 'Rubén', 'sp_ui_seed');
+  const demoClub = demo.clubs.find((c) => !c.isBot)!;
+  const withCacaolux: typeof demo = {
+    ...demo,
+    dynamicSponsorsEnabled: true,
+    clubs: demo.clubs.map((c) =>
+      c.id === demoClub.id
+        ? {
+            ...c,
+            dynamicSponsors: [
+              makeContract({
+                id: 'sponsor_cacaolux',
+                name: 'Cacaolux',
+                sector: 'Batidos',
+                missionKind: 'u23_starters_ratio',
+                missionDescription:
+                  'Alinear al menos 2 titulares <23 años en el 60% de las jornadas del tramo',
+                missionTarget: 60,
+                missionSecondaryTarget: 2,
+                durationRounds: 9,
+                roundsRemaining: 3,
+                missionRoundsTracked: 6,
+                missionProgress: 6,
+              }),
+            ],
+          }
+        : c
+    ),
+  };
+  const renderedHtml = renderToStaticMarkup(
+    React.createElement(StadiumTab, {
+      league: withCacaolux,
+      myClub: withCacaolux.clubs.find((c) => c.id === demoClub.id)!,
+      onUpgradeStadium: () => {},
+      onChangeTicketPrice: () => {},
+      onSignSponsor: () => {},
+    })
+  );
+  assert.ok(renderedHtml.includes('6/6 jor.'), 'StadiumTab must show 6/6 jor. for Cacaolux');
+  assert.ok(!renderedHtml.includes('6/60'), 'StadiumTab must not show 6/60 for Cacaolux');
 });
 
 test('Extra Revenue: Merchandising formula & Partidazo TV selection/payout', () => {

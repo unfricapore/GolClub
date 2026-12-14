@@ -3193,6 +3193,274 @@ export function calculateSponsorTerminationPenalty(
   return Math.round(contract.perRoundPayout * DYNAMIC_SPONSOR_RULES.terminationPenaltyRounds);
 }
 
+export interface DynamicSponsorMissionDisplayContext {
+  currentRank?: number;
+  totalTeams?: number;
+  currentFanHappiness?: number;
+  hasGoldOrDiamondStarter?: boolean;
+}
+
+export interface DynamicSponsorMissionDisplay {
+  /** Progress bar fill percentage (0..100). */
+  pct: number;
+  /** Compact right-aligned progress label. */
+  label: string;
+  /** Optional secondary breakdown line for multi-part, ratio, or streak missions. */
+  detail?: string;
+  /** Visual state for badge & bar color. */
+  status: 'completed' | 'on_track' | 'in_progress' | 'failed';
+}
+
+function formatDecimalEs(val: number): string {
+  return val.toFixed(1).replace('.', ',');
+}
+
+/**
+ * Computes an accurate progress bar percentage, label, detail, and visual status
+ * for every one of the 18 Dynamic Sponsor mini-mission kinds.
+ */
+export function getDynamicSponsorMissionDisplay(
+  contract: DynamicSponsorContract,
+  ctx?: DynamicSponsorMissionDisplayContext
+): DynamicSponsorMissionDisplay {
+  const totalContractRounds = Math.max(
+    1,
+    contract.durationRounds || contract.missionRoundsTracked + contract.roundsRemaining
+  );
+  const tracked = Math.max(0, contract.missionRoundsTracked ?? 0);
+  const remaining = Math.max(0, contract.roundsRemaining ?? 0);
+  const target = contract.missionTarget;
+  const progress = contract.missionProgress ?? 0;
+
+  switch (contract.missionKind) {
+    case 'u23_starters_ratio': {
+      const requiredMatches = Math.max(1, Math.floor((totalContractRounds * target + 99) / 100));
+      const pct = Math.min(100, Math.round((progress / requiredMatches) * 100));
+      const label = `${progress}/${requiredMatches} jor.`;
+      const guaranteed = progress >= requiredMatches;
+      const impossible = !contract.missionCompleted && progress + remaining < requiredMatches;
+      const status: DynamicSponsorMissionDisplay['status'] = contract.missionCompleted
+        ? 'completed'
+        : impossible
+          ? 'failed'
+          : guaranteed
+            ? 'on_track'
+            : 'in_progress';
+      let detail: string;
+      if (guaranteed || contract.missionCompleted) {
+        detail = `Objetivo asegurado (${progress}/${totalContractRounds} jor. · mín. ${target}%)`;
+      } else if (impossible) {
+        detail = `Imposible alcanzar ${requiredMatches} de ${totalContractRounds} jor. (${target}%)`;
+      } else if (tracked > 0) {
+        const currentPct = Math.round((progress / tracked) * 100);
+        detail = `${progress}/${tracked} jugadas (${currentPct}%) · mín. ${requiredMatches} de ${totalContractRounds} jor. (${target}%)`;
+      } else {
+        detail = `Mín. ${requiredMatches} de ${totalContractRounds} jor. (${target}%)`;
+      }
+      return { pct, label, detail, status };
+    }
+
+    case 'end_happiness_min': {
+      const happiness = ctx?.currentFanHappiness ?? (tracked > 0 ? progress : 0);
+      const safeTarget = Math.max(1, target);
+      const pct = Math.min(100, Math.round((happiness / safeTarget) * 100));
+      const status: DynamicSponsorMissionDisplay['status'] = contract.missionCompleted
+        ? 'completed'
+        : happiness >= target
+          ? 'on_track'
+          : 'in_progress';
+      return { pct, label: `${happiness}%/${target}%`, status };
+    }
+
+    case 'zero_red_cards': {
+      const failed = Boolean(contract.missionFailed) || progress > 0;
+      if (failed) {
+        return {
+          pct: 100,
+          label: `${progress} ${progress === 1 ? 'roja' : 'rojas'}`,
+          status: 'failed',
+        };
+      }
+      const pct = contract.missionCompleted
+        ? 100
+        : Math.min(100, Math.round((tracked / totalContractRounds) * 100));
+      return {
+        pct,
+        label: `0 rojas (${tracked}/${totalContractRounds} jor.)`,
+        status: contract.missionCompleted ? 'completed' : 'on_track',
+      };
+    }
+
+    case 'finish_top_half': {
+      const totalTeams = Math.max(2, ctx?.totalTeams ?? 0);
+      const rank = ctx?.currentRank;
+      if (rank !== undefined && rank > 0 && ctx?.totalTeams) {
+        const cutoff = Math.ceil(totalTeams / 2);
+        const inTopHalf = rank <= cutoff;
+        const pct = inTopHalf ? 100 : Math.max(10, Math.round((cutoff / rank) * 100));
+        return {
+          pct,
+          label: `${rank}º (Top ${cutoff})`,
+          status: contract.missionCompleted ? 'completed' : inTopHalf ? 'on_track' : 'in_progress',
+        };
+      }
+      const inTopHalf = progress >= 1;
+      return {
+        pct: inTopHalf ? 100 : 0,
+        label: inTopHalf ? 'Mitad sup.' : 'Fuera',
+        status: contract.missionCompleted ? 'completed' : inTopHalf ? 'on_track' : 'in_progress',
+      };
+    }
+
+    case 'finish_podium': {
+      const rank = ctx?.currentRank ?? (tracked > 0 && progress > 0 ? progress : undefined);
+      const safeTarget = Math.max(1, target);
+      if (rank !== undefined && rank > 0) {
+        const inPodium = rank <= safeTarget;
+        const pct = inPodium ? 100 : Math.max(10, Math.round((safeTarget / rank) * 100));
+        return {
+          pct,
+          label: `${rank}º (Top ${safeTarget})`,
+          status: contract.missionCompleted ? 'completed' : inPodium ? 'on_track' : 'in_progress',
+        };
+      }
+      return {
+        pct: 0,
+        label: `— (Top ${safeTarget})`,
+        status: contract.missionCompleted ? 'completed' : 'in_progress',
+      };
+    }
+
+    case 'avg_goals_per_match': {
+      const targetAvg = target / 10;
+      const requiredTotalGoals = Math.max(1, Math.floor((totalContractRounds * target + 9) / 10));
+      if (tracked > 0) {
+        const currentAvg = progress / tracked;
+        const pct =
+          targetAvg > 0 ? Math.min(100, Math.round((currentAvg / targetAvg) * 100)) : 100;
+        const meeting = progress * 10 >= target * tracked;
+        return {
+          pct,
+          label: `${formatDecimalEs(currentAvg)}/${formatDecimalEs(targetAvg)} g/p`,
+          detail: `${progress} goles en ${tracked} jor. · obj. ${requiredTotalGoals} en ${totalContractRounds} jor.`,
+          status: contract.missionCompleted ? 'completed' : meeting ? 'on_track' : 'in_progress',
+        };
+      }
+      return {
+        pct: 0,
+        label: `0,0/${formatDecimalEs(targetAvg)} g/p`,
+        detail: `0 goles en 0 jor. · obj. ${requiredTotalGoals} en ${totalContractRounds} jor.`,
+        status: contract.missionCompleted ? 'completed' : 'in_progress',
+      };
+    }
+
+    case 'wins_and_clean_sheets': {
+      const winsTarget = Math.max(1, target);
+      const csTarget = Math.max(1, contract.missionSecondaryTarget ?? 3);
+      const csProgress = contract.missionSecondaryProgress ?? 0;
+      const winsRatio = Math.min(1, progress / winsTarget);
+      const csRatio = Math.min(1, csProgress / csTarget);
+      const pct = Math.round(((winsRatio + csRatio) / 2) * 100);
+      const done =
+        Boolean(contract.missionCompleted) || (progress >= winsTarget && csProgress >= csTarget);
+      return {
+        pct: done ? 100 : pct,
+        label: `${progress}/${winsTarget} V · ${csProgress}/${csTarget} P0`,
+        status: done ? 'completed' : 'in_progress',
+      };
+    }
+
+    case 'lead_rounds_and_top2': {
+      const roundsTarget = Math.max(1, target);
+      const topTarget = Math.max(1, contract.missionSecondaryTarget ?? 2);
+      const rank = ctx?.currentRank;
+      const inTop2 = rank !== undefined && rank > 0 && rank <= topTarget;
+      const roundsMet = progress >= roundsTarget;
+      const impossible = !contract.missionCompleted && progress + remaining < roundsTarget;
+      const pct = contract.missionCompleted
+        ? 100
+        : roundsMet
+          ? inTop2
+            ? 100
+            : 80
+          : Math.min(90, Math.round((progress / roundsTarget) * 90));
+      const label =
+        rank !== undefined && rank > 0
+          ? `${progress}/${roundsTarget} líd. · ${rank}º`
+          : `${progress}/${roundsTarget} líd.`;
+      const detail = impossible
+        ? `Imposible alcanzar ${roundsTarget} jor. líder`
+        : rank !== undefined && rank > 0
+          ? `Posición actual: ${rank}º (obj. Top ${topTarget})`
+          : undefined;
+      const status: DynamicSponsorMissionDisplay['status'] = contract.missionCompleted
+        ? 'completed'
+        : impossible
+          ? 'failed'
+          : roundsMet && inTop2
+            ? 'on_track'
+            : 'in_progress';
+      return { pct, label, detail, status };
+    }
+
+    case 'podium_happiness_and_star': {
+      const podiumTarget = Math.max(1, target);
+      const hapTarget = contract.missionSecondaryTarget ?? 75;
+      const rank = ctx?.currentRank;
+      const rankOk = rank !== undefined && rank > 0 && rank <= podiumTarget;
+      const avgHap = tracked > 0 ? progress : (ctx?.currentFanHappiness ?? 0);
+      const hapOk = avgHap >= hapTarget;
+      const starOk = ctx?.hasGoldOrDiamondStarter ?? (contract.missionSecondaryProgress ?? 0) >= 1;
+      const metCount = (rankOk ? 1 : 0) + (hapOk ? 1 : 0) + (starOk ? 1 : 0);
+      const pct = contract.missionCompleted ? 100 : Math.round((metCount / 3) * 100);
+      const rankText = rank !== undefined && rank > 0 ? `${rank}º` : '—';
+      const label = `${rankText} · ${avgHap}% · ${starOk ? '★ OK' : 'Sin ★'}`;
+      const detail = `Top ${podiumTarget}: ${rankText}${rankOk ? ' ✓' : ''} · Afición media ${avgHap}%/${hapTarget}%${hapOk ? ' ✓' : ''} · Titular Oro/Diamante${starOk ? ' ✓' : ' ✗'}`;
+      const status: DynamicSponsorMissionDisplay['status'] = contract.missionCompleted
+        ? 'completed'
+        : metCount === 3
+          ? 'on_track'
+          : 'in_progress';
+      return { pct, label, detail, status };
+    }
+
+    case 'unbeaten_streak':
+    case 'win_streak': {
+      const safeTarget = Math.max(1, target);
+      const done = Boolean(contract.missionCompleted) || progress >= safeTarget;
+      const pct = done ? 100 : Math.min(100, Math.round((progress / safeTarget) * 100));
+      const curStreak = contract.missionCurrentStreak ?? 0;
+      const detail =
+        !done && progress > 0 && curStreak !== progress
+          ? `Racha actual: ${curStreak} · Mejor: ${progress}`
+          : undefined;
+      return {
+        pct,
+        label: `${progress}/${safeTarget}`,
+        detail,
+        status: done ? 'completed' : 'in_progress',
+      };
+    }
+
+    case 'home_wins':
+    case 'goals_scored_stretch':
+    case 'clean_sheets':
+    case 'points_vs_top3_or_human':
+    case 'wins_by_2plus':
+    case 'away_wins':
+    case 'wins_vs_human_or_tv': {
+      const safeTarget = Math.max(1, target);
+      const done = Boolean(contract.missionCompleted) || progress >= safeTarget;
+      const pct = done ? 100 : Math.min(100, Math.round((progress / safeTarget) * 100));
+      return {
+        pct,
+        label: `${progress}/${safeTarget}`,
+        status: done ? 'completed' : 'in_progress',
+      };
+    }
+  }
+}
+
 export function getClubActiveSponsorPerRound(
   club: Pick<Club, 'isBot' | 'sponsors' | 'dynamicSponsors'>,
   totalRounds: number,

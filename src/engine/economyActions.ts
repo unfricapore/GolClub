@@ -396,7 +396,7 @@ export function processRoundDynamicSponsors(
           if (
             expiringNow &&
             sp.missionRoundsTracked > 0 &&
-            (sp.missionProgress / sp.missionRoundsTracked) * 100 >= sp.missionTarget
+            sp.missionProgress * 100 >= sp.missionTarget * sp.missionRoundsTracked
           ) {
             sp.missionCompleted = true;
           }
@@ -471,7 +471,7 @@ export function processRoundDynamicSponsors(
           if (
             expiringNow &&
             sp.missionRoundsTracked > 0 &&
-            (sp.missionProgress / sp.missionRoundsTracked) * 10 >= sp.missionTarget
+            sp.missionProgress * 10 >= sp.missionTarget * sp.missionRoundsTracked
           ) {
             sp.missionCompleted = true;
           }
@@ -495,11 +495,11 @@ export function processRoundDynamicSponsors(
         case 'podium_happiness_and_star':
           sp.missionHappinessSum = (sp.missionHappinessSum ?? 0) + club.fanHappiness;
           sp.missionProgress = Math.round(sp.missionHappinessSum / sp.missionRoundsTracked);
-          if (hasGoldOrDiamondStarter) sp.missionSecondaryProgress = 1;
+          sp.missionSecondaryProgress = hasGoldOrDiamondStarter ? 1 : 0;
           if (
             expiringNow &&
             myPostRank <= 3 &&
-            sp.missionHappinessSum / sp.missionRoundsTracked >= (sp.missionSecondaryTarget ?? 75) &&
+            sp.missionHappinessSum >= (sp.missionSecondaryTarget ?? 75) * sp.missionRoundsTracked &&
             hasGoldOrDiamondStarter
           ) {
             sp.missionCompleted = true;
