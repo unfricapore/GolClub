@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   ArrowLeftRight,
@@ -855,13 +856,13 @@ export const SquadTab: React.FC<SquadTabProps> = ({
   };
 
   return (
-    <div className="space-y-6">
-      {/* Unified 3-sibling sub-navigation bar: Alineación | Vista Detallada | Consumibles */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="space-y-3.5 sm:space-y-6">
+      {/* Unified 3-sibling sub-navigation bar: Alineación | Vista Detallada | Consumibles (zero truncation at 375px) */}
+      <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3">
         <div
           role="tablist"
           aria-label="Secciones de Plantilla"
-          className="grid grid-cols-3 sm:inline-flex items-center gap-1 p-1 rounded-xl bg-[var(--bg-pill)] border border-[var(--border-inner)] w-full sm:w-auto"
+          className="flex sm:inline-flex items-stretch gap-1 p-1 rounded-xl bg-[var(--bg-pill)] border border-[var(--border-inner)] w-full sm:w-auto"
         >
           <button
             type="button"
@@ -869,13 +870,13 @@ export const SquadTab: React.FC<SquadTabProps> = ({
             aria-selected={subTab === 'lineup'}
             onClick={() => setSubTab('lineup')}
             data-testid="squad-subtab-lineup"
-            className={`inline-flex items-center justify-center gap-1 sm:gap-1.5 px-2 sm:px-3.5 py-2 rounded-lg text-[11px] sm:text-xs font-semibold transition-colors cursor-pointer text-center leading-tight min-w-0 ${subTab === 'lineup'
+            className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-1 sm:gap-1.5 px-2 sm:px-3.5 py-2 rounded-lg text-[11px] sm:text-xs font-semibold transition-colors cursor-pointer text-center leading-tight whitespace-nowrap ${subTab === 'lineup'
               ? 'bg-[var(--bg-card)] dark:bg-[#1E3529] text-[var(--text-primary)] shadow-xs'
               : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
               }`}
           >
             <Users className="w-3.5 h-3.5 shrink-0 hidden sm:inline" />
-            <span className="truncate">Alineación</span>
+            <span>Alineación</span>
             {hasUnsavedChanges && subTab !== 'lineup' && (
               <span
                 title="Tienes cambios sin guardar en el borrador de alineación"
@@ -889,13 +890,13 @@ export const SquadTab: React.FC<SquadTabProps> = ({
             aria-selected={subTab === 'detailed'}
             onClick={() => setSubTab('detailed')}
             data-testid="squad-subtab-detailed"
-            className={`inline-flex items-center justify-center gap-1 sm:gap-1.5 px-2 sm:px-3.5 py-2 rounded-lg text-[11px] sm:text-xs font-semibold transition-colors cursor-pointer text-center leading-tight min-w-0 ${subTab === 'detailed'
+            className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-1 sm:gap-1.5 px-2 sm:px-3.5 py-2 rounded-lg text-[11px] sm:text-xs font-semibold transition-colors cursor-pointer text-center leading-tight whitespace-nowrap ${subTab === 'detailed'
               ? 'bg-[var(--bg-card)] dark:bg-[#1E3529] text-[var(--text-primary)] shadow-xs'
               : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
               }`}
           >
             <BarChart3 className="w-3.5 h-3.5 shrink-0 hidden sm:inline" />
-            <span className="truncate">Vista Detallada</span>
+            <span>Vista Detallada</span>
           </button>
           <button
             type="button"
@@ -903,13 +904,13 @@ export const SquadTab: React.FC<SquadTabProps> = ({
             aria-selected={subTab === 'consumables'}
             onClick={() => setSubTab('consumables')}
             data-testid="squad-subtab-consumables"
-            className={`inline-flex items-center justify-center gap-1 sm:gap-1.5 px-2 sm:px-3.5 py-2 rounded-lg text-[11px] sm:text-xs font-semibold transition-colors cursor-pointer text-center leading-tight min-w-0 ${subTab === 'consumables'
+            className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-1 sm:gap-1.5 px-2 sm:px-3.5 py-2 rounded-lg text-[11px] sm:text-xs font-semibold transition-colors cursor-pointer text-center leading-tight whitespace-nowrap ${subTab === 'consumables'
               ? 'bg-[var(--bg-card)] dark:bg-[#1E3529] text-[var(--text-primary)] shadow-xs'
               : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
               }`}
           >
             <ConsumableCardsIcon className="w-3.5 h-3.5 shrink-0 hidden sm:inline" />
-            <span className="truncate">Consumibles</span>
+            <span>Consumibles</span>
             {(lockerConsumables.length > 0 || activeConsumableEffects.length > 0) && (
               <span className="inline-flex items-center gap-0.5 px-1 sm:px-1.5 py-0.5 rounded-full bg-[var(--bg-highlight)] border border-[var(--accent-bright)]/40 font-mono text-[9px] sm:text-[10px] font-bold text-[var(--accent-bright)] tabular-nums shrink-0">
                 {lockerConsumables.length}/{CONSUMABLE_LOCKER_LIMIT}
@@ -922,7 +923,7 @@ export const SquadTab: React.FC<SquadTabProps> = ({
         </div>
 
         {activeConsumableEffects.length > 0 && subTab === 'lineup' && (
-          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-strong)] text-xs">
+          <div className="inline-flex items-center gap-2 px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-strong)] text-[11px] sm:text-xs">
             <span className="font-mono font-bold text-[var(--accent-bright)] tabular-nums">
               Activos {activeConsumableEffects.length}/{MAX_TEMP_CONSUMABLES_PER_MATCH}
             </span>
@@ -968,16 +969,21 @@ export const SquadTab: React.FC<SquadTabProps> = ({
       {subTab === 'lineup' && (
         <>
           {/* Top Row: Interactive Tactical Pitch + Bench & Mentality Controls */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6 items-start">
             {/* Tactical Pitch (7 cols) */}
-            <section className="lg:col-span-7 bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-5">
-              <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+            <section className="lg:col-span-7 bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-3 sm:p-5">
+              <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2 sm:gap-3 mb-3 sm:mb-4">
                 <div>
-                  <h2 className="font-display text-2xl font-bold text-[var(--text-primary)]">
-                    Pizarra Táctica · Once Titular
-                  </h2>
-                  <p className="text-xs text-[var(--text-secondary)] flex flex-wrap items-center gap-x-1.5 gap-y-1">
-                    <span>
+                  <div className="flex items-center justify-between sm:block gap-2">
+                    <h2 className="font-display text-xl sm:text-2xl font-bold text-[var(--text-primary)] leading-tight">
+                      Pizarra Táctica · Once Titular
+                    </h2>
+                    <span className="sm:hidden font-mono text-xs font-bold text-[var(--text-primary)] shrink-0">
+                      {teamOvr} OVR
+                    </span>
+                  </div>
+                  <p className="text-xs text-[var(--text-secondary)] flex flex-wrap items-center gap-x-1.5 gap-y-1 mt-0.5">
+                    <span className="hidden sm:inline">
                       Media del once:{' '}
                       <strong
                         data-testid="team-effective-ovr"
@@ -991,15 +997,16 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                         ⚠ {outOfPosCount} fuera de pos.
                       </span>
                     )}
-                    <span>· Haz clic en un titular para elegir suplente o arrastra para intercambiar posiciones</span>
+                    <span className="sm:hidden text-[11px]">Toca un titular para cambiarlo</span>
+                    <span className="hidden sm:inline">· Haz clic en un titular para elegir suplente o arrastra para intercambiar posiciones</span>
                   </p>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
                   <CustomSelect
                     ariaLabel="Formación táctica"
                     compact
-                    className="min-w-[125px]"
+                    className="flex-1 sm:flex-none min-w-[125px]"
                     value={draftTactics.formation}
                     onChange={(val) => handleFormationChange(val as FormationId)}
                     options={(Object.keys(FORMATIONS) as FormationId[]).map((f) => ({
@@ -1010,7 +1017,7 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                   <button
                     type="button"
                     onClick={handleAutoPick}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--text-primary)] rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                    className="inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 min-h-[36px] sm:min-h-0 text-xs font-semibold bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--text-primary)] rounded-lg transition-colors cursor-pointer whitespace-nowrap"
                   >
                     <Sparkles className="w-3.5 h-3.5 text-[var(--accent-bright)]" />
                     Auto-11
@@ -1021,7 +1028,7 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                       onClick={handleDiscardDraft}
                       disabled={isSavingLineup}
                       title="Descartar cambios sin guardar"
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                      className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 min-h-[36px] sm:min-h-0 text-xs font-semibold bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] rounded-lg transition-colors cursor-pointer whitespace-nowrap"
                     >
                       <RotateCcw className="w-3.5 h-3.5" />
                       Descartar
@@ -1032,7 +1039,7 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                     data-testid="save-lineup-btn"
                     disabled={!hasUnsavedChanges || isSavingLineup}
                     onClick={() => void handleSaveLineup()}
-                    className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${hasUnsavedChanges && !isSavingLineup
+                    className={`inline-flex items-center justify-center gap-1.5 px-3 sm:px-3.5 py-1.5 min-h-[36px] sm:min-h-0 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${hasUnsavedChanges && !isSavingLineup
                       ? 'bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white shadow-sm cursor-pointer'
                       : 'bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-muted)] opacity-65 cursor-not-allowed'
                       }`}
@@ -1045,7 +1052,8 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                     ) : (
                       <>
                         <Save className="w-3.5 h-3.5" />
-                        {isSavingLineup ? 'Guardando...' : 'Guardar alineación'}
+                        <span className="sm:hidden">{isSavingLineup ? 'Guardando...' : 'Guardar'}</span>
+                        <span className="hidden sm:inline">{isSavingLineup ? 'Guardando...' : 'Guardar alineación'}</span>
                       </>
                     )}
                   </button>
@@ -1272,7 +1280,7 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                               </span>
                             )}
                             {cornerEffects.slice(0, 2).map((eff) => (
-                              <ConsumableEffectMicroBadge key={eff.id} effect={eff} size={18} />
+                              <ConsumableEffectMicroBadge key={eff.id} effect={eff} size={18} interactive={false} />
                             ))}
                           </span>
                         )}
@@ -1310,7 +1318,7 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                           <span>{slot.position}</span>
                           {outOfPos && <span>-{breakdown.positionPenaltyPct}%</span>}
                           {!outOfPos && breakdown.roleFitActive && roleFitEffect && (
-                            <ConsumableEffectMicroBadge effect={roleFitEffect} size={13} />
+                            <ConsumableEffectMicroBadge effect={roleFitEffect} size={13} interactive={false} />
                           )}
                         </div>
 
@@ -1514,7 +1522,7 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                                   <span className="truncate">{p.name}</span>
                                   <PlayerStatusBadges player={p} compact />
                                   {benchEffects.map((eff) => (
-                                    <ConsumableEffectMicroBadge key={eff.id} effect={eff} size={16} />
+                                    <ConsumableEffectMicroBadge key={eff.id} effect={eff} size={16} interactive={false} />
                                   ))}
                                 </div>
                                 <div className="mt-0.5 flex items-center gap-1.5 text-xs text-[var(--text-secondary)] font-mono tabular-nums whitespace-nowrap">
@@ -1617,17 +1625,17 @@ export const SquadTab: React.FC<SquadTabProps> = ({
             </div>
           )}
 
-          {/* Full Squad Roster Table with Clean Header, Rangos Chip, Separated Posición & Rango, and Full Sorting */}
+          {/* Full Squad Roster (Desktop 14-col Table + Mobile 2-Level Compact Cards, zero horizontal scroll) */}
           <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl overflow-hidden">
-            <div className="px-5 py-4 border-b border-[var(--border-inner)] flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-2.5">
+            <div className="px-3.5 sm:px-5 py-3 sm:py-4 border-b border-[var(--border-inner)] flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
+              <div className="flex flex-wrap items-center gap-2 sm:gap-2.5">
                 <div className="flex items-baseline gap-2">
-                  <h2 className="font-display text-2xl font-bold text-[var(--text-primary)] leading-none">
+                  <h2 className="font-display text-xl sm:text-2xl font-bold text-[var(--text-primary)] leading-none">
                     Plantilla
                   </h2>
-                  <span className="text-sm font-normal text-[var(--text-secondary)] tabular-nums">
-                    {myPlayers.length} jugadores
-                    {averageSquadAge ? ` · Edad media ${averageSquadAge}` : ''}
+                  <span className="text-xs sm:text-sm font-normal text-[var(--text-secondary)] tabular-nums">
+                    {myPlayers.length} jug.
+                    {averageSquadAge ? ` · Edad ${averageSquadAge}` : ''}
                   </span>
                 </div>
 
@@ -1643,13 +1651,13 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                 </button>
               </div>
 
-              <div className="flex flex-wrap items-center gap-1 p-1 bg-[var(--bg-pill)] border border-[var(--border-inner)] rounded-lg max-w-full">
+              <div className="flex items-center gap-1 p-1 bg-[var(--bg-pill)] border border-[var(--border-inner)] rounded-lg w-full sm:w-auto">
                 {(['ALL', 'POR', 'DEF', 'MED', 'DEL'] as const).map((pos) => (
                   <button
                     key={pos}
                     type="button"
                     onClick={() => setPosFilter(pos)}
-                    className={`px-2.5 sm:px-3 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${posFilter === pos
+                    className={`flex-1 sm:flex-initial px-2 sm:px-3 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${posFilter === pos
                       ? 'bg-[var(--bg-card)] dark:bg-[#1E3529] text-[var(--text-primary)] shadow-xs'
                       : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                       }`}
@@ -1660,7 +1668,162 @@ export const SquadTab: React.FC<SquadTabProps> = ({
               </div>
             </div>
 
-            <div className="overflow-x-auto app-scrollbar">
+            {/* Mobile 2-Level Compact Roster Cards (< md, zero horizontal scroll) */}
+            <div className="md:hidden divide-y divide-[var(--border-inner)]">
+              {filteredRoster.map((p) => {
+                const starterSlotIdx = draftTactics.starterIds.indexOf(p.id);
+                const isStarter = starterSlotIdx >= 0;
+                const slotPos =
+                  isStarter && slots[starterSlotIdx] ? slots[starterSlotIdx].position : p.position;
+                const breakdown = getEffectiveOvrBreakdown(
+                  p,
+                  slotPos,
+                  activeConsumableEffects,
+                  assistantCoachLevel
+                );
+                const tier = getTierFromOvr(p.ovr);
+                const tierTheme = TIER_STYLES[tier];
+                const rowEffects = getPlayerActiveConsumableEffects(p.id, activeConsumableEffects);
+                const outOfPos = isStarter && breakdown.isOutOfPosition;
+                const isSevereOop =
+                  breakdown.positionSeverity === 'severe' ||
+                  breakdown.positionSeverity === 'critical';
+                const eligibleConsCount = eligibleConsumableCountByPlayerId.get(p.id) ?? 0;
+
+                return (
+                  <div key={p.id} className={`p-3 space-y-2 ${tierTheme.rowBg}`}>
+                    {/* Level 1: Identity + Position/OVR + EnergyBar */}
+                    <div className="flex items-start justify-between gap-2 min-w-0">
+                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                        <PlayerAvatar
+                          seed={p.avatarSeed}
+                          tier={tier}
+                          primaryColor={myClub.primaryColor}
+                          secondaryColor={myClub.secondaryColor}
+                          size={36}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1 flex-wrap">
+                            <CountryFlag code={p.nationality} size={13} showTooltip={false} />
+                            <span className="text-xs font-bold text-[var(--text-primary)] truncate">
+                              {p.name}
+                            </span>
+                            <PlayerStatusBadges player={p} compact />
+                            {rowEffects.map((eff) => (
+                              <ConsumableEffectMicroBadge key={eff.id} effect={eff} size={16} />
+                            ))}
+                          </div>
+                          <div className="mt-0.5 flex items-center gap-1.5 flex-wrap text-[10px] font-mono text-[var(--text-secondary)]">
+                            <span className="px-1.5 py-[1px] rounded bg-[var(--bg-elevated)] border border-[var(--border-strong)] font-bold text-[var(--text-primary)]">
+                              {p.position}
+                            </span>
+                            {outOfPos && (
+                              <span
+                                className={`px-1 py-[1px] rounded font-bold ${
+                                  isSevereOop
+                                    ? 'bg-[#FEE2E2] text-[#B91C1C] border border-[#EF4444]/60 dark:bg-[#991B1B]/40 dark:text-[#FCA5A5]'
+                                    : 'bg-[#FEF3C7] text-[#B45309] border border-[#F59E0B]/60 dark:bg-[#B45309]/30 dark:text-[#FDE68A]'
+                                }`}
+                              >
+                                {slotPos} -{breakdown.positionPenaltyPct}%
+                              </span>
+                            )}
+                            <span>{p.age}a</span>
+                            <span className={`font-sans font-semibold ${tierTheme.badgeText}`}>
+                              {getTierLabel(tier)}
+                            </span>
+                            <span className={`font-sans font-semibold ${isStarter ? 'text-[var(--accent-bright)]' : ''}`}>
+                              · {isStarter ? 'Titular' : 'Sup.'}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-col items-end gap-1 shrink-0">
+                        <div className="inline-flex items-center gap-1">
+                          <PlayerProgressionBadge player={p} compact />
+                          <EffectiveOvrBadge
+                            breakdown={breakdown}
+                            playerName={p.name}
+                            badgeClassName={`font-mono text-xs font-bold px-2 py-0.5 rounded-md tabular-nums ${getOvrBadgeClass(
+                              breakdown.effectiveOvr
+                            )}`}
+                          >
+                            {breakdown.effectiveOvr}
+                          </EffectiveOvrBadge>
+                        </div>
+                        <EnergyBar stamina={p.stamina} variant="table" className="w-16" />
+                      </div>
+                    </div>
+
+                    {/* Level 2: 5 Stats strip + Value/Salary + Tactile Actions */}
+                    <div className="grid grid-cols-5 gap-1 text-center font-mono text-[10px] tabular-nums">
+                      {(
+                        [
+                          ['ATQ', p.stats.atk],
+                          ['DEF', p.stats.def],
+                          ['POR', p.stats.gk],
+                          ['PAS', p.stats.pas],
+                          ['REG', p.stats.dri],
+                        ] as const
+                      ).map(([lbl, val]) => (
+                        <div
+                          key={lbl}
+                          className="py-1 px-0.5 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-inner)] flex flex-col items-center"
+                        >
+                          <span className="text-[9px] text-[var(--text-muted)] leading-none">{lbl}</span>
+                          <span className="font-bold text-[var(--text-primary)] leading-tight mt-0.5">{val}</span>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-[var(--border-inner)]">
+                      <div className="text-[11px] font-mono tabular-nums min-w-0">
+                        <span className="font-semibold text-[var(--text-primary)]">
+                          {formatExactMoney(p.marketValue)}
+                        </span>
+                        <span className="text-[var(--text-muted)] ml-1.5">
+                          {formatExactMoney(p.seasonSalary)}/t
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {onApplyConsumable && (
+                          <button
+                            type="button"
+                            onClick={() => setConsumableTargetPlayerId(p.id)}
+                            aria-label={`Aplicar consumible a ${p.name}`}
+                            className={`min-h-[38px] px-2.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                              eligibleConsCount > 0
+                                ? 'bg-[#EEF7F0] dark:bg-[#17281F] border border-[#15803D]/50 dark:border-[#56D382]/50 text-[#15803D] dark:text-[#56D382]'
+                                : 'bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-secondary)]'
+                            }`}
+                          >
+                            <ConsumableCardsIcon className="w-3.5 h-3.5 shrink-0" />
+                            {eligibleConsCount > 0 && (
+                              <span className="font-mono text-[11px] font-bold">{eligibleConsCount}</span>
+                            )}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => onToggleForSale(p.id)}
+                          className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                            p.isForSale
+                              ? 'tier-ovr-bronze'
+                              : 'bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)]'
+                          }`}
+                        >
+                          {p.isForSale ? 'En Venta' : 'Vender'}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Desktop Full 14-Column Table (md+ intact) */}
+            <div className="hidden md:block overflow-x-auto app-scrollbar">
               <table className="w-full text-left border-collapse text-sm">
                 <thead>
                   <tr className="border-b border-[var(--border-inner)] bg-[var(--bg-elevated)] text-[11px] font-semibold text-[var(--text-muted)]">
@@ -1987,71 +2150,75 @@ export const SquadTab: React.FC<SquadTabProps> = ({
         )
       }
 
-      {/* Compact "Rangos" Guide Modal / Popover */}
-      {
-        showTierGuide && (
-          <div
-            className="fixed inset-0 z-50 bg-black/55 backdrop-blur-[2px] flex items-center justify-center p-4"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="tier-guide-title"
-            onClick={() => setShowTierGuide(false)}
-          >
+      {/* Compact "Rangos" Guide Modal (portaled above mobile bars) */}
+      {showTierGuide &&
+        (() => {
+          const tierGuideModal = (
             <div
-              className="w-full max-w-md bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-2xl shadow-2xl overflow-hidden"
-              onClick={(e) => e.stopPropagation()}
+              className="fixed inset-0 z-[75] bg-black/60 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4 pt-[max(0.75rem,env(safe-area-inset-top))]"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="tier-guide-title"
+              onClick={() => setShowTierGuide(false)}
             >
-              <div className="px-5 py-3.5 border-b border-[var(--border-inner)] flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2">
-                  <Info className="w-4 h-4 text-[var(--accent-bright)]" />
-                  <h3
-                    id="tier-guide-title"
-                    className="font-display text-xl font-bold text-[var(--text-primary)]"
-                  >
-                    Rangos de Calidad (OVR)
-                  </h3>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setShowTierGuide(false)}
-                  aria-label="Cerrar guía de rangos"
-                  className="p-1.5 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-
-              <div className="p-4 space-y-2.5">
-                {TIER_GUIDE_ITEMS.map((item) => {
-                  const style = TIER_STYLES[item.tier];
-                  return (
-                    <div
-                      key={item.tier}
-                      className={`p-3 rounded-xl border ${style.cardBg} flex items-start justify-between gap-3`}
+              <div
+                className="w-full sm:max-w-md max-h-[90dvh] flex flex-col bg-[var(--bg-card)] border-t sm:border border-[var(--border-subtle)] rounded-t-2xl sm:rounded-2xl shadow-2xl overflow-hidden"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="shrink-0 px-4 sm:px-5 py-3.5 border-b border-[var(--border-inner)] flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <Info className="w-4 h-4 text-[var(--accent-bright)]" />
+                    <h3
+                      id="tier-guide-title"
+                      className="font-display text-xl font-bold text-[var(--text-primary)]"
                     >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <span
-                            className={`inline-block px-2 py-0.5 rounded-md text-xs font-bold ${style.ovrBadge}`}
-                          >
-                            {item.label}
-                          </span>
-                          <span className="font-mono text-xs font-bold text-[var(--text-primary)] tabular-nums">
-                            {item.range} OVR
-                          </span>
+                      Rangos de Calidad (OVR)
+                    </h3>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowTierGuide(false)}
+                    aria-label="Cerrar guía de rangos"
+                    className="p-2 sm:p-1.5 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 pb-[max(1rem,env(safe-area-inset-bottom))] space-y-2.5">
+                  {TIER_GUIDE_ITEMS.map((item) => {
+                    const style = TIER_STYLES[item.tier];
+                    return (
+                      <div
+                        key={item.tier}
+                        className={`p-3 rounded-xl border ${style.cardBg} flex items-start justify-between gap-3`}
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span
+                              className={`inline-block px-2 py-0.5 rounded-md text-xs font-bold ${style.ovrBadge}`}
+                            >
+                              {item.label}
+                            </span>
+                            <span className="font-mono text-xs font-bold text-[var(--text-primary)] tabular-nums">
+                              {item.range} OVR
+                            </span>
+                          </div>
+                          <p className="mt-1 text-xs text-[var(--text-secondary)] leading-snug">
+                            {item.desc}
+                          </p>
                         </div>
-                        <p className="mt-1 text-xs text-[var(--text-secondary)] leading-snug">
-                          {item.desc}
-                        </p>
                       </div>
-                    </div>
-                  );
-                })}
+                    );
+                  })}
+                </div>
               </div>
             </div>
-          </div>
-        )
-      }
+          );
+          return typeof document !== 'undefined'
+            ? createPortal(tierGuideModal, document.body)
+            : tierGuideModal;
+        })()}
     </div >
   );
 };

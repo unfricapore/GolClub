@@ -50,7 +50,7 @@ export const FranchiseStayModal: React.FC<FranchiseStayModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-[#DFE6DF]/80 dark:bg-[#0B140F]/82 backdrop-blur-[2px] flex items-center justify-center p-3 sm:p-4"
+      className="fixed inset-0 z-[75] bg-[#DFE6DF]/80 dark:bg-[#0B140F]/82 backdrop-blur-[2px] flex items-center justify-center p-2.5 sm:p-4 pt-[max(0.5rem,env(safe-area-inset-top))] pb-[max(0.5rem,env(safe-area-inset-bottom))]"
       role="dialog"
       aria-modal="true"
       aria-label={`Veto presidencial sobre ${player.name}`}
@@ -58,7 +58,7 @@ export const FranchiseStayModal: React.FC<FranchiseStayModalProps> = ({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <PixelModalFrame className="w-full max-w-[540px] max-h-[90vh] flex flex-col">
+      <PixelModalFrame className="w-full max-w-[540px] max-h-[92dvh] sm:max-h-[90dvh] flex flex-col">
         {/* Consistent Mailbox Header */}
         <header className="shrink-0 px-4 sm:px-5 py-3.5 bg-[#F7F9F6] dark:bg-[#14231B] border-b border-[#E6EBE5] dark:border-[#1F382B] flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
@@ -86,7 +86,7 @@ export const FranchiseStayModal: React.FC<FranchiseStayModalProps> = ({
         </header>
 
         {/* Body */}
-        <div className="overflow-y-auto app-scrollbar p-4 sm:p-6 bg-[#FFFFFF] dark:bg-[#111E17] space-y-4">
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain app-scrollbar p-4 sm:p-6 bg-[#FFFFFF] dark:bg-[#111E17] space-y-4">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-3.5 min-w-0">
               <PlayerAvatar
@@ -94,7 +94,7 @@ export const FranchiseStayModal: React.FC<FranchiseStayModalProps> = ({
                 tier={getTierFromOvr(player.ovr)}
                 primaryColor={club.primaryColor}
                 secondaryColor={club.secondaryColor}
-                size={54}
+                size={50}
               />
               <div className="min-w-0">
                 <div className="font-bold text-base text-[#14201A] dark:text-[#EDF5F0] truncate">
@@ -105,7 +105,12 @@ export const FranchiseStayModal: React.FC<FranchiseStayModalProps> = ({
                 </div>
               </div>
             </div>
-            <PostageStampSprite season={season} round={round} size={74} />
+            <span className="sm:hidden shrink-0">
+              <PostageStampSprite season={season} round={round} size={54} />
+            </span>
+            <span className="hidden sm:inline-flex shrink-0">
+              <PostageStampSprite season={season} round={round} size={74} />
+            </span>
           </div>
 
           <PixelLetterCard>
@@ -135,19 +140,20 @@ export const FranchiseStayModal: React.FC<FranchiseStayModalProps> = ({
               <span className="text-[#54665D] dark:text-[#8EA89A]">{club.clubName}</span>
             </footer>
           </PixelLetterCard>
+        </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-            <span className="text-xs text-[#54665D] dark:text-[#8EA89A]">
-              Tu Jugador Insignia no puede ponerse en venta.
-            </span>
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-4 py-2 rounded-lg bg-[#15803D] hover:bg-[#166534] dark:bg-[#56D382] dark:hover:bg-[#6EE798] text-[#FFFFFF] dark:text-[#0B140F] text-xs font-bold cursor-pointer transition-colors shrink-0"
-            >
-              Entendido
-            </button>
-          </div>
+        {/* Pinned Footer */}
+        <div className="shrink-0 px-4 sm:px-6 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-3.5 bg-[#F7F9F6] dark:bg-[#14231B] border-t border-[#E6EBE5] dark:border-[#1F382B] flex flex-wrap items-center justify-between gap-2.5">
+          <span className="text-xs text-[#54665D] dark:text-[#8EA89A]">
+            Tu Jugador Insignia no puede ponerse en venta.
+          </span>
+          <button
+            type="button"
+            onClick={onClose}
+            className="w-full sm:w-auto px-4 py-2.5 sm:py-2 min-h-[42px] sm:min-h-0 rounded-lg bg-[#15803D] hover:bg-[#166534] dark:bg-[#56D382] dark:hover:bg-[#6EE798] text-[#FFFFFF] dark:text-[#0B140F] text-xs font-bold cursor-pointer transition-colors shrink-0"
+          >
+            Entendido
+          </button>
         </div>
       </PixelModalFrame>
     </div>

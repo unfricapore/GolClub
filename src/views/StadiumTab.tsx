@@ -185,17 +185,17 @@ export const StadiumTab: React.FC<StadiumTabProps> = ({
   const standTiers = Math.min(4, Math.ceil(myClub.stadiumLevel / 2.5));
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 sm:space-y-6">
       {/* Top Row: Architectural Stadium Graphic & Capacity Upgrade + Fan Happiness / Ticket Pricing */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6 items-stretch">
         {/* Stadium & Upgrade Card (7 cols) */}
-        <section className="lg:col-span-7 bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-6 flex flex-col justify-between gap-5">
-          <div className="flex flex-wrap items-start justify-between gap-4">
-            <div>
-              <h2 className="font-display text-3xl font-bold text-[var(--text-primary)]">
+        <section className="lg:col-span-7 bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-4 sm:p-6 flex flex-col justify-between gap-4 sm:gap-5">
+          <div className="flex flex-col sm:flex-row sm:flex-wrap items-start justify-between gap-3 sm:gap-4">
+            <div className="min-w-0">
+              <h2 className="font-display text-2xl sm:text-3xl font-bold text-[var(--text-primary)] leading-tight">
                 Estadio de {myClub.clubName}
               </h2>
-              <p className="text-sm text-[var(--text-secondary)] mt-0.5">
+              <p className="text-xs sm:text-sm text-[var(--text-secondary)] mt-0.5">
                 Nivel {myClub.stadiumLevel}/10 · Aforo máximo{' '}
                 <strong className="font-mono text-[var(--text-primary)] tabular-nums">
                   {capacity.toLocaleString('es-ES')}
@@ -203,13 +203,20 @@ export const StadiumTab: React.FC<StadiumTabProps> = ({
                 espectadores
               </p>
             </div>
-            <div className="text-right">
-              <div className="text-xs text-[var(--text-muted)]">Taquilla estimada (local)</div>
-              <div className="font-mono text-xl font-bold text-[var(--accent-bright)] tabular-nums">
-                +{formatExactMoney(gateEstimate.gateReceipts)}
+            <div className="w-full sm:w-auto flex sm:block items-baseline justify-between gap-2 pt-2 sm:pt-0 border-t sm:border-t-0 border-[var(--border-inner)] text-left sm:text-right">
+              <div>
+                <div className="text-[11px] sm:text-xs text-[var(--text-muted)]">Taquilla estimada (local)</div>
+                <div className="text-[11px] sm:text-xs text-[var(--text-secondary)] font-mono tabular-nums sm:hidden">
+                  ~{gateEstimate.attendance.toLocaleString('es-ES')} ({gateEstimate.occupancyPct}%)
+                </div>
               </div>
-              <div className="text-xs text-[var(--text-secondary)] font-mono tabular-nums">
-                ~{gateEstimate.attendance.toLocaleString('es-ES')} asistentes ({gateEstimate.occupancyPct}%)
+              <div>
+                <div className="font-mono text-lg sm:text-xl font-bold text-[var(--accent-bright)] tabular-nums">
+                  +{formatExactMoney(gateEstimate.gateReceipts)}
+                </div>
+                <div className="hidden sm:block text-xs text-[var(--text-secondary)] font-mono tabular-nums">
+                  ~{gateEstimate.attendance.toLocaleString('es-ES')} asistentes ({gateEstimate.occupancyPct}%)
+                </div>
               </div>
             </div>
           </div>
@@ -288,7 +295,7 @@ export const StadiumTab: React.FC<StadiumTabProps> = ({
                 type="button"
                 onClick={onUpgradeStadium}
                 disabled={!canAffordUpgrade}
-                className={`inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                className={`w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[42px] sm:min-h-0 text-sm font-semibold rounded-lg transition-colors whitespace-nowrap ${
                   canAffordUpgrade
                     ? 'bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white cursor-pointer'
                     : 'bg-[var(--bg-elevated)] text-[var(--text-muted)] border border-[var(--border-inner)] cursor-not-allowed'
@@ -302,7 +309,7 @@ export const StadiumTab: React.FC<StadiumTabProps> = ({
         </section>
 
         {/* Ticket Price & Fan Happiness Card (5 cols) */}
-        <section className="lg:col-span-5 bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-6 flex flex-col justify-between gap-5">
+        <section className="lg:col-span-5 bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-4 sm:p-6 flex flex-col justify-between gap-4 sm:gap-5">
           <div>
             <div className="flex items-center justify-between">
               <h2 className="font-display text-2xl font-bold text-[var(--text-primary)]">
@@ -507,7 +514,7 @@ export const StadiumTab: React.FC<StadiumTabProps> = ({
 
       {/* Sponsors Section: Dynamic Sponsors (18 brands + mini-missions) OR Classic Legacy Sponsors */}
       {dynamicSponsorsOn ? (
-        <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-5 sm:p-6 space-y-5">
+        <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-4 sm:p-6 space-y-4 sm:space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-[var(--border-inner)]">
             <div>
               <h2 className="font-display text-2xl font-bold text-[var(--text-primary)]">
@@ -787,7 +794,7 @@ export const StadiumTab: React.FC<StadiumTabProps> = ({
                       type="button"
                       disabled={!unlocked || !hasSlot || !onSignDynamicSponsor}
                       onClick={() => onSignDynamicSponsor?.(sp.id)}
-                      className={`w-full py-2 px-3 rounded-lg text-xs font-semibold transition-colors ${
+                      className={`w-full py-2.5 sm:py-2 px-3 min-h-[40px] sm:min-h-0 rounded-lg text-xs font-semibold transition-colors ${
                         unlocked && hasSlot && onSignDynamicSponsor
                           ? 'bg-[#14201A] hover:bg-[#15803D] dark:bg-[#3E8E52] dark:hover:bg-[#4DA864] text-white cursor-pointer'
                           : 'bg-[var(--bg-card)] text-[var(--text-muted)] border border-[var(--border-inner)] cursor-not-allowed'
@@ -806,7 +813,7 @@ export const StadiumTab: React.FC<StadiumTabProps> = ({
           </div>
         </section>
       ) : (
-        <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-6">
+        <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-4 sm:p-6">
           <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-[var(--border-inner)]">
             <div>
               <h2 className="font-display text-2xl font-bold text-[var(--text-primary)]">
@@ -878,7 +885,7 @@ export const StadiumTab: React.FC<StadiumTabProps> = ({
                       type="button"
                       disabled={!unlocked || !hasSlot}
                       onClick={() => onSignSponsor(sp.id)}
-                      className={`w-full py-2 px-3 rounded-lg text-xs font-semibold transition-colors ${
+                      className={`w-full py-2.5 sm:py-2 px-3 min-h-[40px] sm:min-h-0 rounded-lg text-xs font-semibold transition-colors ${
                         unlocked && hasSlot
                           ? 'bg-[#14201A] hover:bg-[#15803D] dark:bg-[#3E8E52] dark:hover:bg-[#4DA864] text-white cursor-pointer'
                           : 'bg-[var(--bg-card)] text-[var(--text-muted)] border border-[var(--border-inner)] cursor-not-allowed'

@@ -146,16 +146,19 @@ export const EnergyBar: React.FC<EnergyBarProps> = ({
     const el = triggerRef.current;
     if (!el || typeof window === 'undefined') return;
     const rect = el.getBoundingClientRect();
-    const popWidth = 248;
-    const estHeight = 82;
     const margin = 8;
+    const popWidth = Math.min(248, window.innerWidth - margin * 2);
+    const estHeight = 84;
 
     const spaceAbove = rect.top;
     const placement: 'top' | 'bottom' =
       spaceAbove >= estHeight + margin || spaceAbove >= window.innerHeight - rect.bottom
         ? 'top'
         : 'bottom';
-    const top = placement === 'top' ? Math.max(margin, rect.top - 7) : rect.bottom + 7;
+    const top =
+      placement === 'top'
+        ? Math.max(estHeight + margin, rect.top - 7)
+        : Math.min(window.innerHeight - estHeight - margin, rect.bottom + 7);
     const idealLeft = rect.left + rect.width / 2 - popWidth / 2;
     const left = Math.max(margin, Math.min(window.innerWidth - popWidth - margin, idealLeft));
     setCoords({ top, left, placement });
@@ -377,7 +380,7 @@ export const EnergyBar: React.FC<EnergyBarProps> = ({
               left: coords.left,
               transform: coords.placement === 'top' ? 'translateY(-100%)' : undefined,
             }}
-            className={`fixed z-[80] w-[248px] rounded-xl border shadow-2xl px-3 py-2.5 text-left pointer-events-auto ${forceDark
+            className={`fixed z-[90] w-[248px] max-w-[calc(100vw-16px)] rounded-xl border shadow-2xl px-3 py-2.5 text-left pointer-events-auto ${forceDark
               ? 'bg-[#0F1B15] border-[#2C4638] text-[#EDF5F0]'
               : 'bg-[var(--bg-card)] border-[var(--border-strong)] text-[var(--text-primary)]'
               }`}

@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { ArrowLeftRight, Ban, ChevronDown, ChevronUp, Users, X } from 'lucide-react';
 import type { ActiveConsumableEffect, Club, Player, Position, PositionLine } from '../types/game';
 import {
@@ -366,9 +367,9 @@ export const StarterSubstituteModal: React.FC<StarterSubstituteModalProps> = ({
     );
   };
 
-  return (
+  const modalContent = (
     <div
-      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4"
+      className="fixed inset-0 z-[75] bg-black/70 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4 pt-[max(0.75rem,env(safe-area-inset-top))]"
       role="dialog"
       aria-modal="true"
       aria-labelledby="sub-picker-title"
@@ -376,11 +377,11 @@ export const StarterSubstituteModal: React.FC<StarterSubstituteModalProps> = ({
       onClick={onClose}
     >
       <div
-        className="w-full sm:max-w-lg max-h-[86vh] bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-t-2xl sm:rounded-2xl shadow-2xl overflow-hidden flex flex-col"
+        className="w-full sm:max-w-lg max-h-[90dvh] sm:max-h-[86dvh] bg-[var(--bg-card)] border-t sm:border border-[var(--border-subtle)] rounded-t-2xl sm:rounded-2xl shadow-2xl overflow-hidden flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="px-5 py-3.5 border-b border-[var(--border-inner)] flex items-center justify-between gap-3 shrink-0">
+        <div className="px-4 sm:px-5 py-3 sm:py-3.5 border-b border-[var(--border-inner)] flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2 min-w-0">
             <ArrowLeftRight className="w-4 h-4 text-[var(--accent-bright)] shrink-0" />
             <div className="min-w-0">
@@ -498,7 +499,7 @@ export const StarterSubstituteModal: React.FC<StarterSubstituteModalProps> = ({
         </div>
 
         {/* Substitutes List */}
-        <div className="p-4 sm:p-5 space-y-4 overflow-y-auto match-scrollbar">
+        <div className="flex-1 min-h-0 p-3.5 sm:p-5 pb-[max(1rem,env(safe-area-inset-bottom))] space-y-4 overflow-y-auto overscroll-contain match-scrollbar">
           {bench.length === 0 ? (
             <div className="py-8 text-center">
               <Users className="w-8 h-8 text-[var(--text-muted)] mx-auto mb-2 opacity-60" />
@@ -587,4 +588,6 @@ export const StarterSubstituteModal: React.FC<StarterSubstituteModalProps> = ({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent;
 };

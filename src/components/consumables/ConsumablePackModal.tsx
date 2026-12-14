@@ -316,7 +316,7 @@ export const ConsumablePackModal: React.FC<ConsumablePackModalProps> = ({
         background:
           'radial-gradient(circle at center, rgba(17, 32, 24, 0.90) 0%, rgba(11, 20, 15, 0.95) 68%, rgba(7, 13, 10, 0.985) 100%)',
       }}
-      className="fixed inset-0 z-[70] flex flex-col items-center justify-center p-3 sm:p-5 overflow-y-auto select-none"
+      className="fixed inset-0 z-[75] h-[100dvh] flex flex-col items-center justify-center p-2.5 sm:p-5 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] overflow-hidden select-none"
     >
       {/* Pixel-art particle canvas */}
       <canvas
@@ -326,7 +326,7 @@ export const ConsumablePackModal: React.FC<ConsumablePackModalProps> = ({
       />
 
       {/* Top Controls Bar */}
-      <div className="fixed top-3 inset-x-3 sm:top-4 sm:inset-x-4 z-40 flex items-center justify-between max-w-3xl mx-auto pointer-events-none">
+      <div className="fixed top-[max(0.75rem,env(safe-area-inset-top))] inset-x-3 sm:top-4 sm:inset-x-4 z-40 flex items-center justify-between max-w-3xl mx-auto pointer-events-none">
         <div className="px-3 py-1 rounded-full bg-[#111E17]/90 border border-[#254634] text-[11px] font-mono font-semibold text-[#9AB3A3] pointer-events-auto truncate max-w-[65%]">
           Jornada {pack.matchday} · {RESULT_CONTEXT_LABELS[pack.resultContext]}
         </div>
@@ -443,18 +443,18 @@ export const ConsumablePackModal: React.FC<ConsumablePackModalProps> = ({
         </div>
       )}
 
-      {/* PHASE 3: CHOICE 1 OF 3 SCREEN */}
+      {/* PHASE 3: CHOICE 1 OF 3 SCREEN (strict dvh 3-zone layout so CTA is ALWAYS visible on mobile) */}
       {phase === 'choose' && (
-        <div className="relative z-20 w-full max-w-[720px] flex flex-col items-center pt-10 pb-4">
-          <div className="text-center space-y-1.5 mb-5 sm:mb-6 px-2">
-            <div className="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full bg-[#17281F] border border-[#56D382]/35 text-[11px] font-mono font-bold text-[#56D382] uppercase tracking-wider">
+        <div className="relative z-20 w-full max-w-[720px] h-full max-h-full flex flex-col items-center pt-10 sm:pt-10 pb-0">
+          <div className="shrink-0 text-center space-y-1 sm:space-y-1.5 mb-2.5 sm:mb-6 px-2">
+            <div className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-0.5 rounded-full bg-[#17281F] border border-[#56D382]/35 text-[10px] sm:text-[11px] font-mono font-bold text-[#56D382] uppercase tracking-wider">
               <ConsumableCardsIcon className="w-3.5 h-3.5" />
               Sobre de Consumibles · Jornada {pack.matchday}
             </div>
-            <h2 className="font-display text-2xl sm:text-4xl font-extrabold text-[#EDF5F0] tracking-tight leading-tight">
-              ¡Sobre de Consumibles Abierto! Elige 1 de 3
+            <h2 className="font-display text-xl sm:text-4xl font-extrabold text-[#EDF5F0] tracking-tight leading-tight">
+              ¡Sobre Abierto! Elige 1 de 3
             </h2>
-            <p className="text-xs sm:text-sm text-[#9AB3A3]">
+            <p className="text-[11px] sm:text-sm text-[#9AB3A3]">
               Elige tu carta favorita (las otras 2 se descartarán) ·{' '}
               <span
                 className={`font-mono font-bold ${
@@ -467,39 +467,41 @@ export const ConsumablePackModal: React.FC<ConsumablePackModalProps> = ({
           </div>
 
           {/* 3-Card Choice Grid: cleanly readable at 375px mobile AND desktop with zero horizontal overflow */}
-          <div className="w-full grid grid-cols-3 gap-2 sm:gap-5 px-1 sm:px-2">
-            {choices.map((item, idx) => {
-              const isSelected = selectedChoiceId === item.id;
-              return (
-                <div
-                  key={item.id}
-                  style={{ animationDelay: reducedMotion ? '0ms' : `${idx * 75}ms` }}
-                  className={`flex flex-col items-center ${reducedMotion ? '' : 'consumable-card-pop'}`}
-                >
-                  <ConsumableCard
-                    consumable={item}
-                    selected={isSelected}
-                    showAura={isSelected || item.rarity === 'gold' || item.rarity === 'diamond'}
-                    showFoil
-                    onClick={() => setSelectedChoiceId(item.id)}
-                  />
-                  {isSelected && (
-                    <span className="mt-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#15803D]/30 border border-[#56D382]/60 text-[10px] font-mono font-bold text-[#56D382] uppercase">
-                      <Check className="w-3 h-3" />
-                      Elegida
-                    </span>
-                  )}
-                </div>
-              );
-            })}
+          <div className="flex-1 min-h-0 w-full overflow-y-auto overscroll-contain flex items-center justify-center py-1">
+            <div className="w-full grid grid-cols-3 gap-2 sm:gap-5 px-0.5 sm:px-2">
+              {choices.map((item, idx) => {
+                const isSelected = selectedChoiceId === item.id;
+                return (
+                  <div
+                    key={item.id}
+                    style={{ animationDelay: reducedMotion ? '0ms' : `${idx * 75}ms` }}
+                    className={`flex flex-col items-center ${reducedMotion ? '' : 'consumable-card-pop'}`}
+                  >
+                    <ConsumableCard
+                      consumable={item}
+                      selected={isSelected}
+                      showAura={isSelected || item.rarity === 'gold' || item.rarity === 'diamond'}
+                      showFoil
+                      onClick={() => setSelectedChoiceId(item.id)}
+                    />
+                    {isSelected && (
+                      <span className="mt-1.5 sm:mt-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#15803D]/30 border border-[#56D382]/60 text-[10px] font-mono font-bold text-[#56D382] uppercase">
+                        <Check className="w-3 h-3" />
+                        Elegida
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           </div>
 
-          {/* Selected Card Detail + Action Footer */}
-          <div className="mt-5 sm:mt-6 w-full max-w-xl rounded-xl bg-[#111E17]/95 border border-[#254634] p-4 shadow-2xl space-y-3.5">
+          {/* Pinned Selected Card Detail + Action Footer */}
+          <div className="shrink-0 mt-2.5 sm:mt-6 w-full max-w-xl rounded-xl bg-[#111E17]/95 border border-[#254634] p-3 sm:p-4 shadow-2xl space-y-2.5 sm:space-y-3.5">
             {selectedLabels ? (
               <div className="text-center space-y-1">
-                <div className="flex items-center justify-center gap-2 flex-wrap">
-                  <span className="font-card font-bold text-sm sm:text-base uppercase text-[#EDF5F0]">
+                <div className="flex items-center justify-center gap-1.5 sm:gap-2 flex-wrap">
+                  <span className="font-card font-bold text-xs sm:text-base uppercase text-[#EDF5F0]">
                     {selectedLabels.name}
                   </span>
                   <span
@@ -516,23 +518,23 @@ export const ConsumablePackModal: React.FC<ConsumablePackModalProps> = ({
                     {selectedLabels.effectPill}
                   </span>
                 </div>
-                <p className="text-xs text-[#9AB3A3] leading-relaxed">
+                <p className="text-[11px] sm:text-xs text-[#9AB3A3] leading-snug sm:leading-relaxed line-clamp-2 sm:line-clamp-none">
                   {selectedLabels.description}
                 </p>
               </div>
             ) : (
               <p className="text-center text-xs sm:text-sm text-[#9AB3A3]">
-                Toca o haz clic sobre una de las 3 cartas para inspeccionar su efecto y seleccionarla.
+                Toca sobre una de las 3 cartas para ver su efecto y seleccionarla.
               </p>
             )}
 
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
               <button
                 type="button"
                 disabled={!selectedChoice || isSubmitting}
                 onClick={() => void handlePrimaryChooseClick()}
                 data-testid="consumable-confirm-choice-btn"
-                className={`flex-1 py-3 px-4 rounded-xl font-display text-base sm:text-lg font-bold tracking-wide uppercase transition-colors shadow-lg ${
+                className={`flex-1 py-2.5 sm:py-3 px-4 min-h-[44px] rounded-xl font-display text-sm sm:text-lg font-bold tracking-wide uppercase transition-colors shadow-lg ${
                   selectedChoice && !isSubmitting
                     ? 'bg-[#3E8E52] hover:bg-[#4DA864] text-white cursor-pointer'
                     : 'bg-[#17281F] border border-[#254634] text-[#6B8574] cursor-not-allowed'
@@ -551,7 +553,7 @@ export const ConsumablePackModal: React.FC<ConsumablePackModalProps> = ({
                   disabled={isSubmitting}
                   onClick={() => void handleDiscardAllThree()}
                   data-testid="consumable-discard-all-btn"
-                  className="py-3 px-4 rounded-xl bg-[#17281F] hover:bg-[#2A1B1B] border border-[#254634] hover:border-[#F87171]/60 text-xs font-semibold text-[#9AB3A3] hover:text-[#FCA5A5] inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+                  className="py-2.5 sm:py-3 px-4 min-h-[40px] rounded-xl bg-[#17281F] hover:bg-[#2A1B1B] border border-[#254634] hover:border-[#F87171]/60 text-xs font-semibold text-[#9AB3A3] hover:text-[#FCA5A5] inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                   Descartar las 3
@@ -562,102 +564,104 @@ export const ConsumablePackModal: React.FC<ConsumablePackModalProps> = ({
         </div>
       )}
 
-      {/* PHASE 4: LOCKER FULL (10/10) REPLACEMENT STEP */}
+      {/* PHASE 4: LOCKER FULL (10/10) REPLACEMENT STEP (3-zone fixed header + scrollable 10-card grid + fixed footer) */}
       {phase === 'locker_full' && selectedChoice && (
-        <div className="relative z-20 w-full max-w-4xl flex flex-col items-center pt-12 pb-6 space-y-5">
-          <div className="text-center space-y-1">
-            <span className="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full bg-[#2B2210] border border-[#FACC15]/50 text-[11px] font-mono font-bold text-[#FDE047] uppercase">
+        <div className="relative z-20 w-full max-w-4xl h-full max-h-full flex flex-col items-center pt-10 sm:pt-12 pb-0 gap-2.5 sm:gap-4">
+          <div className="shrink-0 text-center space-y-0.5 sm:space-y-1 px-2">
+            <span className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-0.5 rounded-full bg-[#2B2210] border border-[#FACC15]/50 text-[10px] sm:text-[11px] font-mono font-bold text-[#FDE047] uppercase">
               Taquilla Llena ({locker.length}/{CONSUMABLE_LOCKER_LIMIT})
             </span>
-            <h2 className="font-display text-2xl sm:text-3xl font-extrabold text-[#EDF5F0]">
-              Elige qué consumible actual quieres sustituir
+            <h2 className="font-display text-xl sm:text-3xl font-extrabold text-[#EDF5F0] leading-tight">
+              Elige qué consumible sustituir
             </h2>
-            <p className="text-xs sm:text-sm text-[#9AB3A3]">
-              La carta nueva ocupará el hueco de la carta que selecciones abajo.
-            </p>
           </div>
 
-          {/* Chosen New Card on top */}
-          <div className="flex flex-col sm:flex-row items-center gap-4 px-5 py-3.5 rounded-xl bg-[#111E17]/95 border border-[#56D382]/50 shadow-xl">
-            <div className="w-[108px] sm:w-[120px] shrink-0">
+          {/* Chosen New Card on top (compact horizontal bar on mobile so the 10-card grid has space) */}
+          <div className="shrink-0 w-full sm:w-auto flex flex-row items-center gap-3 sm:gap-4 px-3 sm:px-5 py-2 sm:py-3.5 rounded-xl bg-[#111E17]/95 border border-[#56D382]/50 shadow-xl">
+            <div className="w-[62px] sm:w-[112px] shrink-0">
               <ConsumableCard consumable={selectedChoice} selected showAura showFoil />
             </div>
-            <div className="text-center sm:text-left space-y-1 max-w-sm">
-              <div className="text-[11px] font-mono font-bold uppercase text-[#56D382]">
+            <div className="text-left space-y-0.5 sm:space-y-1 min-w-0 flex-1 max-w-sm">
+              <div className="text-[10px] sm:text-[11px] font-mono font-bold uppercase text-[#56D382]">
                 Nueva carta elegida
               </div>
-              <div className="font-card text-base font-bold uppercase text-[#EDF5F0]">
+              <div className="font-card text-xs sm:text-base font-bold uppercase text-[#EDF5F0] truncate">
                 {selectedLabels?.name}
               </div>
-              <div className="text-xs font-mono text-[#56D382]">{selectedLabels?.effectPill}</div>
-              <p className="text-xs text-[#9AB3A3] leading-relaxed">
+              <div className="text-[11px] sm:text-xs font-mono text-[#56D382]">{selectedLabels?.effectPill}</div>
+              <p className="text-[11px] sm:text-xs text-[#9AB3A3] leading-snug line-clamp-2 sm:line-clamp-none">
                 {selectedLabels?.description}
               </p>
             </div>
           </div>
 
-          {/* Grid of 10 Current Locker Cards */}
-          <div className="w-full rounded-xl bg-[#111E17]/95 border border-[#254634] p-3.5 sm:p-4 space-y-3">
-            <div className="text-xs font-semibold text-[#9AB3A3]">
+          {/* Scrollable Grid of 10 Current Locker Cards */}
+          <div className="flex-1 min-h-0 w-full rounded-xl bg-[#111E17]/95 border border-[#254634] p-2.5 sm:p-4 flex flex-col overflow-hidden">
+            <div className="shrink-0 text-[11px] sm:text-xs font-semibold text-[#9AB3A3] mb-2 sm:mb-3">
               Tu Taquilla actual (toca la carta que quieres reemplazar):
             </div>
-            <div className="grid grid-cols-3 sm:grid-cols-5 gap-2.5 sm:gap-3">
-              {locker.map((existing) => {
-                const isTarget = replaceTargetId === existing.id;
-                return (
-                  <div key={existing.id} className="flex flex-col items-center">
-                    <ConsumableCard
-                      consumable={existing}
-                      replaceTarget={isTarget}
-                      showFoil={false}
-                      onClick={() => setReplaceTargetId(existing.id)}
-                    />
-                    {isTarget && (
-                      <span className="mt-1.5 px-2 py-0.5 rounded-full bg-[#7F1D1D]/70 border border-[#F87171]/70 text-[9px] font-mono font-bold text-[#FECACA] uppercase">
-                        Sustituir
-                      </span>
-                    )}
-                  </div>
-                );
-              })}
+            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain app-scrollbar pr-0.5">
+              <div className="grid grid-cols-3 sm:grid-cols-5 gap-2 sm:gap-3 pb-1">
+                {locker.map((existing) => {
+                  const isTarget = replaceTargetId === existing.id;
+                  return (
+                    <div key={existing.id} className="flex flex-col items-center">
+                      <ConsumableCard
+                        consumable={existing}
+                        replaceTarget={isTarget}
+                        showFoil={false}
+                        onClick={() => setReplaceTargetId(existing.id)}
+                      />
+                      {isTarget && (
+                        <span className="mt-1 px-2 py-0.5 rounded-full bg-[#7F1D1D]/70 border border-[#F87171]/70 text-[9px] font-mono font-bold text-[#FECACA] uppercase">
+                          Sustituir
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           </div>
 
-          {/* Footer Buttons */}
-          <div className="w-full max-w-2xl flex flex-wrap items-center justify-between gap-2.5">
+          {/* Fixed Footer Buttons */}
+          <div className="shrink-0 w-full max-w-2xl flex items-center justify-between gap-1.5 sm:gap-2 pt-0.5">
             <button
               type="button"
               disabled={isSubmitting}
               onClick={() => setPhase('choose')}
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#17281F] hover:bg-[#1E3529] border border-[#254634] text-xs font-semibold text-[#EDF5F0] cursor-pointer transition-colors"
+              className="inline-flex items-center justify-center gap-1 px-2.5 sm:px-4 py-2.5 min-h-[42px] rounded-xl bg-[#17281F] hover:bg-[#1E3529] border border-[#254634] text-xs font-semibold text-[#EDF5F0] cursor-pointer transition-colors shrink-0"
             >
-              <ArrowLeft className="w-4 h-4" />
-              Volver atrás
+              <ArrowLeft className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+              <span className="hidden sm:inline">Volver atrás</span>
+              <span className="sm:hidden">Volver</span>
             </button>
 
-            <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 ml-auto">
               <button
                 type="button"
                 disabled={isSubmitting}
                 onClick={() => void handleDiscardAllThree()}
-                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#17281F] hover:bg-[#2A1B1B] border border-[#254634] hover:border-[#F87171]/60 text-xs font-semibold text-[#9AB3A3] hover:text-[#FCA5A5] cursor-pointer transition-colors"
+                className="inline-flex items-center justify-center gap-1 px-2.5 sm:px-4 py-2.5 min-h-[42px] rounded-xl bg-[#17281F] hover:bg-[#2A1B1B] border border-[#254634] hover:border-[#F87171]/60 text-xs font-semibold text-[#9AB3A3] hover:text-[#FCA5A5] cursor-pointer transition-colors shrink-0"
               >
                 <Trash2 className="w-3.5 h-3.5" />
-                Descartar las 3
+                <span className="hidden sm:inline">Descartar las 3</span>
+                <span className="sm:hidden">Descartar</span>
               </button>
               <button
                 type="button"
                 disabled={!replaceTargetId || isSubmitting}
                 onClick={() => void handleConfirmReplace()}
                 data-testid="consumable-confirm-replace-btn"
-                className={`inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl font-display text-base font-bold uppercase tracking-wide transition-colors ${
+                className={`inline-flex items-center justify-center gap-1 px-3 sm:px-5 py-2.5 min-h-[42px] rounded-xl font-display text-sm sm:text-base font-bold uppercase tracking-wide transition-colors whitespace-nowrap ${
                   replaceTargetId && !isSubmitting
                     ? 'bg-[#3E8E52] hover:bg-[#4DA864] text-white cursor-pointer shadow-lg'
                     : 'bg-[#17281F] border border-[#254634] text-[#6B8574] cursor-not-allowed'
                 }`}
               >
-                <Check className="w-4 h-4" />
-                {isSubmitting ? 'Sustituyendo...' : 'Confirmar Sustitución'}
+                <Check className="w-4 h-4 shrink-0" />
+                <span className="hidden sm:inline">{isSubmitting ? 'Sustituyendo...' : 'Confirmar Sustitución'}</span>
+                <span className="sm:hidden">{isSubmitting ? '...' : 'Sustituir'}</span>
               </button>
             </div>
           </div>

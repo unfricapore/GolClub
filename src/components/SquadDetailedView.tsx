@@ -450,20 +450,21 @@ export const SquadDetailedView: React.FC<SquadDetailedViewProps> = ({
   };
 
   return (
-    <div className="space-y-4" data-testid="squad-detailed-view">
+    <div className="space-y-3 sm:space-y-4" data-testid="squad-detailed-view">
       {/* Compact Header: Scope Label + Position Line Filters + 4 Micro-KPIs */}
-      <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-4 sm:p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2.5 min-w-0">
-            <h2 className="font-display text-2xl font-bold text-[var(--text-primary)] leading-none">
+      <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-3 sm:p-5 space-y-2.5 sm:space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3">
+          <div className="flex flex-wrap items-center gap-2 sm:gap-2.5 min-w-0">
+            <h2 className="font-display text-xl sm:text-2xl font-bold text-[var(--text-primary)] leading-none">
               Vista Detallada
             </h2>
             <span
               data-testid="detailed-season-scope"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--bg-elevated)] border border-[var(--border-strong)] font-mono text-[11px] font-bold text-[var(--accent-bright)] whitespace-nowrap"
+              className="inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-0.5 sm:py-1 rounded-full bg-[var(--bg-elevated)] border border-[var(--border-strong)] font-mono text-[10px] sm:text-[11px] font-bold text-[var(--accent-bright)] whitespace-nowrap"
             >
               <Calendar className="w-3 h-3 shrink-0" />
-              Temporada actual · T{league.currentSeason}
+              <span className="sm:hidden">Temp. actual · T{league.currentSeason}</span>
+              <span className="hidden sm:inline">Temporada actual · T{league.currentSeason}</span>
             </span>
           </div>
 
@@ -482,7 +483,7 @@ export const SquadDetailedView: React.FC<SquadDetailedViewProps> = ({
                   type="button"
                   data-testid={`detailed-filter-${pos}`}
                   onClick={() => setLineFilter(pos)}
-                  className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-1 px-2 sm:px-2.5 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-1 px-1.5 sm:px-2.5 py-1 text-[11px] sm:text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                     active
                       ? 'bg-[var(--bg-card)] dark:bg-[#1E3529] text-[var(--text-primary)] shadow-xs'
                       : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -502,99 +503,108 @@ export const SquadDetailedView: React.FC<SquadDetailedViewProps> = ({
           </div>
         </div>
 
-        {/* 4 Dressing-Room Micro-KPIs (4 cols desktop, 2x2 mobile) */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+        {/* 4 Dressing-Room Micro-KPIs (4 cols desktop, ultra-compact 2x2 mobile so player cards appear above fold) */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-1.5 sm:gap-2.5">
           {/* KPI 1: Pichichi del club */}
           <div
             data-testid="detailed-kpi-pichichi"
-            className="p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-strong)]/70 dark:border-[var(--border-inner)] min-w-0"
+            className="px-2.5 py-2 sm:p-3 rounded-lg sm:rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-strong)]/70 dark:border-[var(--border-inner)] min-w-0"
           >
-            <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+            <div className="flex items-center gap-1 text-[9px] sm:text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
               <Trophy className="w-3 h-3 text-[#CA8A04] dark:text-[#FACC15] shrink-0" />
-              <span className="truncate">Pichichi del club</span>
+              <span className="truncate">
+                <span className="sm:hidden">Pichichi</span>
+                <span className="hidden sm:inline">Pichichi del club</span>
+              </span>
             </div>
             {kpis.topScorer ? (
-              <div className="mt-1.5 flex items-baseline justify-between gap-2 min-w-0">
+              <div className="mt-1 sm:mt-1.5 flex items-baseline justify-between gap-1.5 min-w-0">
                 <span className="text-xs sm:text-sm font-bold text-[var(--text-primary)] truncate">
                   {shortLastName(kpis.topScorer.player.name)}
                 </span>
-                <span className="inline-flex items-center gap-1 font-mono text-xs sm:text-sm font-bold text-[#CA8A04] dark:text-[#FDE047] tabular-nums shrink-0">
+                <span className="inline-flex items-center gap-0.5 font-mono text-xs sm:text-sm font-bold text-[#CA8A04] dark:text-[#FDE047] tabular-nums shrink-0">
                   <span aria-hidden="true">⚽</span>
                   {kpis.topScorer.stats.goals}
                 </span>
               </div>
             ) : (
-              <div className="mt-1.5 font-mono text-sm font-bold text-[var(--text-muted)]">—</div>
+              <div className="mt-1 sm:mt-1.5 font-mono text-xs sm:text-sm font-bold text-[var(--text-muted)]">—</div>
             )}
           </div>
 
           {/* KPI 2: Máximo asistente */}
           <div
             data-testid="detailed-kpi-assists"
-            className="p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-strong)]/70 dark:border-[var(--border-inner)] min-w-0"
+            className="px-2.5 py-2 sm:p-3 rounded-lg sm:rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-strong)]/70 dark:border-[var(--border-inner)] min-w-0"
           >
-            <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+            <div className="flex items-center gap-1 text-[9px] sm:text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
               <AssistBootIcon
                 className="w-3.5 h-2.5 text-[#0284C7] dark:text-[#38BDF8]"
                 laceColor="currentColor"
               />
-              <span className="truncate">Máximo asistente</span>
+              <span className="truncate">
+                <span className="sm:hidden">Asistencias</span>
+                <span className="hidden sm:inline">Máximo asistente</span>
+              </span>
             </div>
             {kpis.topAssister ? (
-              <div className="mt-1.5 flex items-baseline justify-between gap-2 min-w-0">
+              <div className="mt-1 sm:mt-1.5 flex items-baseline justify-between gap-1.5 min-w-0">
                 <span className="text-xs sm:text-sm font-bold text-[var(--text-primary)] truncate">
                   {shortLastName(kpis.topAssister.player.name)}
                 </span>
-                <span className="inline-flex items-center gap-1 font-mono text-xs sm:text-sm font-bold text-[#0284C7] dark:text-[#38BDF8] tabular-nums shrink-0">
+                <span className="inline-flex items-center gap-0.5 font-mono text-xs sm:text-sm font-bold text-[#0284C7] dark:text-[#38BDF8] tabular-nums shrink-0">
                   <AssistBootIcon className="w-3.5 h-2.5" />
                   {kpis.topAssister.stats.assists}
                 </span>
               </div>
             ) : (
-              <div className="mt-1.5 font-mono text-sm font-bold text-[var(--text-muted)]">—</div>
+              <div className="mt-1 sm:mt-1.5 font-mono text-xs sm:text-sm font-bold text-[var(--text-muted)]">—</div>
             )}
           </div>
 
           {/* KPI 3: Mayor progreso */}
           <div
             data-testid="detailed-kpi-progress"
-            className="p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-strong)]/70 dark:border-[var(--border-inner)] min-w-0"
+            className="px-2.5 py-2 sm:p-3 rounded-lg sm:rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-strong)]/70 dark:border-[var(--border-inner)] min-w-0"
           >
-            <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+            <div className="flex items-center gap-1 text-[9px] sm:text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
               <TrendingUp className="w-3 h-3 text-[var(--accent-bright)] shrink-0" />
               <span className="truncate">Mayor progreso</span>
             </div>
             {kpis.topProgress ? (
-              <div className="mt-1.5 flex items-baseline justify-between gap-2 min-w-0">
+              <div className="mt-1 sm:mt-1.5 flex items-baseline justify-between gap-1.5 min-w-0">
                 <span className="text-xs sm:text-sm font-bold text-[var(--text-primary)] truncate">
                   {shortLastName(kpis.topProgress.player.name)}
                 </span>
-                <span className="font-mono text-xs sm:text-sm font-bold text-[var(--accent-bright)] tabular-nums shrink-0">
+                <span className="font-mono text-[11px] sm:text-sm font-bold text-[var(--accent-bright)] tabular-nums shrink-0">
                   {kpis.topProgress.progress.ovrDelta > 0
-                    ? `▲ +${kpis.topProgress.progress.ovrDelta} OVR`
-                    : `▲ +${kpis.topProgress.progress.netStatSum} st`}
+                    ? `▲+${kpis.topProgress.progress.ovrDelta}`
+                    : `▲+${kpis.topProgress.progress.netStatSum}st`}
                 </span>
               </div>
             ) : (
-              <div className="mt-1.5 font-mono text-sm font-bold text-[var(--text-muted)]">—</div>
+              <div className="mt-1 sm:mt-1.5 font-mono text-xs sm:text-sm font-bold text-[var(--text-muted)]">—</div>
             )}
           </div>
 
           {/* KPI 4: Energía media del XI */}
           <div
             data-testid="detailed-kpi-energy"
-            className="p-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-strong)]/70 dark:border-[var(--border-inner)] min-w-0"
+            className="px-2.5 py-2 sm:p-3 rounded-lg sm:rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-strong)]/70 dark:border-[var(--border-inner)] min-w-0"
           >
-            <div className="flex items-center justify-between gap-1 text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+            <div className="flex items-center justify-between gap-1 text-[9px] sm:text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
               <span className="inline-flex items-center gap-1 truncate">
                 <BatteryCharging className="w-3 h-3 text-[var(--accent-bright)] shrink-0" />
-                <span className="truncate">Energía media XI</span>
+                <span className="truncate">
+                  <span className="sm:hidden">Energía XI</span>
+                  <span className="hidden sm:inline">Energía media XI</span>
+                </span>
               </span>
               <span className="font-mono text-[11px] font-bold text-[var(--text-primary)] tabular-nums shrink-0">
                 {kpis.xiEnergyAvg}%
               </span>
             </div>
-            <div className="mt-2 flex items-center gap-2">
+            <div className="mt-1 sm:mt-2 flex items-center gap-2">
               <EnergyBar
                 stamina={kpis.xiEnergyAvg}
                 variant="table"
@@ -608,9 +618,9 @@ export const SquadDetailedView: React.FC<SquadDetailedViewProps> = ({
 
       {/* Main Content: Desktop Table + Mobile 2-Level Cards (zero horizontal scroll) */}
       <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl overflow-hidden">
-        {/* Mobile Compact Sort Bar (< md) */}
-        <div className="md:hidden px-3.5 py-2.5 border-b border-[var(--border-inner)] bg-[var(--bg-elevated)] flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1 flex-wrap min-w-0">
+        {/* Mobile Compact Single-Row Sort Bar (< md) */}
+        <div className="md:hidden px-2.5 py-2 border-b border-[var(--border-inner)] bg-[var(--bg-elevated)] flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1 overflow-x-auto app-scrollbar min-w-0 flex-1 py-0.5">
             {MOBILE_SORT_OPTIONS.map((opt) => {
               const active = sortKey === opt.key;
               return (
@@ -618,7 +628,7 @@ export const SquadDetailedView: React.FC<SquadDetailedViewProps> = ({
                   key={opt.key}
                   type="button"
                   onClick={() => handleSortClick(opt.key)}
-                  className={`px-2 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`px-2 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                     active
                       ? 'bg-[var(--bg-highlight)] border border-[var(--accent-primary)]/45 text-[var(--accent-bright)]'
                       : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'

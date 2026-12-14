@@ -84,14 +84,17 @@ export const PlayerProgressionBadge: React.FC<PlayerProgressionBadgeProps> = ({
     const el = triggerRef.current;
     if (!el || typeof window === 'undefined') return;
     const rect = el.getBoundingClientRect();
-    const popWidth = 300;
-    const estHeight = 290;
-    const margin = 10;
+    const margin = 8;
+    const popWidth = Math.min(300, window.innerWidth - margin * 2);
+    const estHeight = Math.min(290, window.innerHeight - margin * 2);
 
     const spaceBelow = window.innerHeight - rect.bottom;
     const placement: 'top' | 'bottom' =
       spaceBelow >= estHeight + margin || spaceBelow >= rect.top ? 'bottom' : 'top';
-    const top = placement === 'bottom' ? rect.bottom + 8 : Math.max(margin, rect.top - 8);
+    const top =
+      placement === 'bottom'
+        ? Math.min(window.innerHeight - estHeight - margin, Math.max(margin, rect.bottom + 8))
+        : Math.max(estHeight + margin, Math.min(window.innerHeight - margin, rect.top - 8));
     const idealLeft = rect.left + rect.width / 2 - popWidth / 2;
     const left = Math.max(margin, Math.min(window.innerWidth - popWidth - margin, idealLeft));
 
@@ -309,7 +312,7 @@ export const PlayerProgressionBadge: React.FC<PlayerProgressionBadgeProps> = ({
               left: coords.left,
               transform: coords.placement === 'top' ? 'translateY(-100%)' : undefined,
             }}
-            className="fixed z-[70] w-[300px] rounded-xl bg-[var(--bg-card)] border border-[var(--border-strong)] text-[var(--text-primary)] shadow-2xl p-3.5 space-y-3"
+            className="fixed z-[90] w-[300px] max-w-[calc(100vw-16px)] max-h-[80dvh] overflow-y-auto app-scrollbar rounded-xl bg-[var(--bg-card)] border border-[var(--border-strong)] text-[var(--text-primary)] shadow-2xl p-3.5 space-y-3"
           >
             {/* Header */}
             <div className="flex items-start justify-between gap-2">

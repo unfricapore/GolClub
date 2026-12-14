@@ -169,16 +169,19 @@ export const EffectiveOvrBadge: React.FC<EffectiveOvrBadgeProps> = ({
     const el = triggerRef.current;
     if (!el || typeof window === 'undefined') return;
     const rect = el.getBoundingClientRect();
-    const popWidth = 260;
-    const estHeight = 148;
     const margin = 8;
+    const popWidth = Math.min(260, window.innerWidth - margin * 2);
+    const estHeight = 152;
 
     const spaceAbove = rect.top;
     const placement: 'top' | 'bottom' =
       spaceAbove >= estHeight + margin || spaceAbove >= window.innerHeight - rect.bottom
         ? 'top'
         : 'bottom';
-    const top = placement === 'top' ? Math.max(margin, rect.top - 7) : rect.bottom + 7;
+    const top =
+      placement === 'top'
+        ? Math.max(estHeight + margin, rect.top - 7)
+        : Math.min(window.innerHeight - estHeight - margin, rect.bottom + 7);
     const idealLeft = rect.left + rect.width / 2 - popWidth / 2;
     const left = Math.max(margin, Math.min(window.innerWidth - popWidth - margin, idealLeft));
     setCoords({ top, left, placement });
@@ -306,7 +309,7 @@ export const EffectiveOvrBadge: React.FC<EffectiveOvrBadgeProps> = ({
               left: coords.left,
               transform: coords.placement === 'top' ? 'translateY(-100%)' : undefined,
             }}
-            className="fixed z-[80] w-[260px] pointer-events-auto"
+            className="fixed z-[90] w-[260px] max-w-[calc(100vw-16px)] pointer-events-auto"
           >
             <EffectiveOvrBreakdownCard
               breakdown={breakdown}

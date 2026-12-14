@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Trash2 } from 'lucide-react';
+import { SlidersHorizontal, Trash2 } from 'lucide-react';
 import type {
   ActiveConsumableEffect,
   ConsumableCategory,
@@ -68,6 +68,8 @@ export const ConsumablesLockerTab: React.FC<ConsumablesLockerTabProps> = ({
   const [rarityFilter, setRarityFilter] = useState<'all' | ConsumableRarity>('all');
   const [catFilter, setCatFilter] = useState<LockerCategoryFilter>('all');
   const [confirmDiscardId, setConfirmDiscardId] = useState<string | null>(null);
+  const [showMobileFilters, setShowMobileFilters] = useState(false);
+  const hasActiveFilter = rarityFilter !== 'all' || catFilter !== 'all';
 
   const filteredLockerConsumables = useMemo(() => {
     return [...lockerConsumables]
@@ -87,22 +89,40 @@ export const ConsumablesLockerTab: React.FC<ConsumablesLockerTabProps> = ({
   }, [catFilter, lockerConsumables, rarityFilter]);
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-3.5 sm:space-y-5">
       {/* Compact Locker & Active Match Boosts Header */}
-      <section className="rounded-xl bg-[var(--bg-card)] border border-[var(--border-subtle)] p-4 sm:p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <h2 className="font-display text-2xl font-bold text-[var(--text-primary)] leading-none">
-              Taquilla de Consumibles
-            </h2>
-            <p className="text-xs text-[var(--text-secondary)] mt-1">
-              Los sobres post-partido llegan a tu Correo del Club al liquidar cada jornada (elección 1 de 3).
-            </p>
+      <section className="rounded-xl bg-[var(--bg-card)] border border-[var(--border-subtle)] p-3 sm:p-5 space-y-2.5 sm:space-y-4">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2.5 sm:gap-4">
+          <div className="flex items-center justify-between gap-2 sm:block">
+            <div>
+              <h2 className="font-display text-xl sm:text-2xl font-bold text-[var(--text-primary)] leading-none">
+                Taquilla de Consumibles
+              </h2>
+              <p className="hidden sm:block text-xs text-[var(--text-secondary)] mt-1">
+                Los sobres post-partido llegan a tu Correo del Club al liquidar cada jornada (elección 1 de 3).
+              </p>
+            </div>
+            {lockerConsumables.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowMobileFilters((v) => !v)}
+                aria-expanded={showMobileFilters}
+                className={`sm:hidden inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold cursor-pointer shrink-0 transition-colors ${
+                  showMobileFilters || hasActiveFilter
+                    ? 'bg-[var(--bg-highlight)] border-[var(--accent-primary)] text-[var(--accent-bright)]'
+                    : 'bg-[var(--bg-elevated)] border-[var(--border-strong)] text-[var(--text-secondary)]'
+                }`}
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <span>Filtrar</span>
+                {hasActiveFilter && <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-bright)]" />}
+              </button>
+            )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
-            <div className="px-3 py-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-mono tabular-nums">
-              <span className="font-sans text-[var(--text-secondary)] mr-1.5">Taquilla</span>
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 sm:gap-2.5">
+            <div className="px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-[11px] sm:text-xs font-mono tabular-nums flex items-center justify-between sm:justify-start gap-1.5">
+              <span className="font-sans text-[var(--text-secondary)]">Taquilla</span>
               <strong
                 data-testid="consumables-locker-count"
                 className={
@@ -111,12 +131,13 @@ export const ConsumablesLockerTab: React.FC<ConsumablesLockerTabProps> = ({
                     : 'text-[var(--accent-bright)]'
                 }
               >
-                {lockerConsumables.length} / {CONSUMABLE_LOCKER_LIMIT}
+                {lockerConsumables.length}/{CONSUMABLE_LOCKER_LIMIT}
               </strong>
             </div>
-            <div className="px-3 py-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-mono tabular-nums">
-              <span className="font-sans text-[var(--text-secondary)] mr-1.5">
-                Potenciadores próximo partido
+            <div className="px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-[11px] sm:text-xs font-mono tabular-nums flex items-center justify-between sm:justify-start gap-1.5">
+              <span className="font-sans text-[var(--text-secondary)]">
+                <span className="sm:hidden">Activos</span>
+                <span className="hidden sm:inline">Potenciadores próximo partido</span>
               </span>
               <strong
                 data-testid="consumables-active-count"
@@ -126,7 +147,7 @@ export const ConsumablesLockerTab: React.FC<ConsumablesLockerTabProps> = ({
                     : 'text-[var(--accent-bright)]'
                 }
               >
-                {activeConsumableEffects.length} / {MAX_TEMP_CONSUMABLES_PER_MATCH}
+                {activeConsumableEffects.length}/{MAX_TEMP_CONSUMABLES_PER_MATCH}
               </strong>
             </div>
           </div>
@@ -134,11 +155,11 @@ export const ConsumablesLockerTab: React.FC<ConsumablesLockerTabProps> = ({
 
         {/* Active Temporary Match Effects Strip */}
         {activeConsumableEffects.length > 0 && (
-          <div className="pt-3 border-t border-[var(--border-inner)] space-y-2">
-            <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+          <div className="pt-2 sm:pt-3 border-t border-[var(--border-inner)] space-y-1.5 sm:space-y-2">
+            <div className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
               Efectos activos esta jornada
             </div>
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap gap-1.5 sm:gap-2">
               {activeConsumableEffects.map((eff) => {
                 const def = CONSUMABLE_DEF_MAP[eff.defId];
                 const targetPlayer =
@@ -147,9 +168,9 @@ export const ConsumablesLockerTab: React.FC<ConsumablesLockerTabProps> = ({
                   <div
                     key={eff.id}
                     title={getActiveEffectTooltip(eff)}
-                    className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs"
+                    className="inline-flex items-center gap-1.5 sm:gap-2 px-2 sm:px-2.5 py-1 sm:py-1.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-[11px] sm:text-xs max-w-full"
                   >
-                    <ConsumableEffectMicroBadge effect={eff} size={22} />
+                    <ConsumableEffectMicroBadge effect={eff} size={20} />
                     <div className="min-w-0 leading-tight">
                       <div className="font-semibold text-[var(--text-primary)] truncate">
                         {def.name}
@@ -168,16 +189,20 @@ export const ConsumablesLockerTab: React.FC<ConsumablesLockerTabProps> = ({
           </div>
         )}
 
-        {/* Quick Optional Filters by Category & Rarity */}
+        {/* Quick Optional Filters by Category & Rarity (collapsible on mobile so cards sit above the fold) */}
         {lockerConsumables.length > 0 && (
-          <div className="pt-3 border-t border-[var(--border-inner)] flex flex-wrap items-center justify-between gap-2.5">
+          <div
+            className={`${
+              showMobileFilters ? 'flex' : 'hidden sm:flex'
+            } pt-2.5 sm:pt-3 border-t border-[var(--border-inner)] flex-wrap items-center justify-between gap-2 sm:gap-2.5`}
+          >
             <div className="flex flex-wrap items-center gap-1">
               {CATEGORY_FILTERS.map(([catKey, label]) => (
                 <button
                   key={catKey}
                   type="button"
                   onClick={() => setCatFilter(catKey)}
-                  className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
+                  className={`px-2.5 py-1.5 sm:py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
                     catFilter === catKey
                       ? 'bg-[var(--accent-primary)] text-white'
                       : 'bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -194,7 +219,7 @@ export const ConsumablesLockerTab: React.FC<ConsumablesLockerTabProps> = ({
                   key={rarKey}
                   type="button"
                   onClick={() => setRarityFilter(rarKey)}
-                  className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
+                  className={`px-2.5 py-1.5 sm:py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
                     rarityFilter === rarKey
                       ? 'bg-[var(--bg-highlight)] border border-[var(--accent-bright)] text-[var(--accent-bright)]'
                       : 'bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -238,7 +263,7 @@ export const ConsumablesLockerTab: React.FC<ConsumablesLockerTabProps> = ({
           </button>
         </section>
       ) : (
-        <section className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 sm:gap-4">
+        <section className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2.5 sm:gap-4">
           {filteredLockerConsumables.map((item) => {
             const isConfirmingDiscard = confirmDiscardId === item.id;
             const rarityMeta = CONSUMABLE_RARITY_META[item.rarity];
@@ -246,7 +271,7 @@ export const ConsumablesLockerTab: React.FC<ConsumablesLockerTabProps> = ({
               <div
                 key={item.id}
                 data-testid={`locker-consumable-${item.id}`}
-                className="rounded-xl bg-[var(--bg-card)] border border-[var(--border-subtle)] p-2.5 flex flex-col justify-between gap-2.5 shadow-sm"
+                className="rounded-xl bg-[var(--bg-card)] border border-[var(--border-subtle)] p-2 sm:p-2.5 flex flex-col justify-between gap-2 sm:gap-2.5 shadow-sm"
               >
                 <div className="w-full">
                   <ConsumableCard
@@ -277,14 +302,14 @@ export const ConsumablesLockerTab: React.FC<ConsumablesLockerTabProps> = ({
                           setConfirmDiscardId(null);
                           void onDiscardConsumable?.(item.id);
                         }}
-                        className="flex-1 py-1.5 px-2 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] text-white text-[11px] font-bold cursor-pointer transition-colors"
+                        className="flex-1 min-h-[40px] sm:min-h-0 py-2 sm:py-1.5 px-2 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] text-white text-[11px] font-bold cursor-pointer transition-colors"
                       >
                         Confirmar
                       </button>
                       <button
                         type="button"
                         onClick={() => setConfirmDiscardId(null)}
-                        className="py-1.5 px-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-[11px] font-semibold text-[var(--text-secondary)] cursor-pointer transition-colors"
+                        className="min-h-[40px] sm:min-h-0 py-2 sm:py-1.5 px-2.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-[11px] font-semibold text-[var(--text-secondary)] cursor-pointer transition-colors"
                       >
                         No
                       </button>
@@ -296,7 +321,7 @@ export const ConsumablesLockerTab: React.FC<ConsumablesLockerTabProps> = ({
                         disabled={Boolean(busyAction)}
                         onClick={() => onSelectToApply(item)}
                         data-testid={`use-consumable-${item.id}`}
-                        className="flex-1 py-1.5 px-2.5 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white text-xs font-bold cursor-pointer transition-colors"
+                        className="flex-1 min-h-[40px] sm:min-h-0 py-2 sm:py-1.5 px-2.5 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white text-xs font-bold cursor-pointer transition-colors"
                       >
                         Usar
                       </button>
@@ -307,9 +332,9 @@ export const ConsumablesLockerTab: React.FC<ConsumablesLockerTabProps> = ({
                         title="Descartar consumible"
                         aria-label="Descartar consumible"
                         data-testid={`discard-consumable-${item.id}`}
-                        className="p-1.5 rounded-lg bg-[var(--bg-elevated)] hover:bg-[#FEE2E2] dark:hover:bg-[#7F1D1D]/45 border border-[var(--border-strong)] text-[var(--text-secondary)] hover:text-[#B91C1C] dark:hover:text-[#FCA5A5] cursor-pointer transition-colors"
+                        className="min-w-[40px] min-h-[40px] sm:min-w-0 sm:min-h-0 p-2 sm:p-1.5 rounded-lg bg-[var(--bg-elevated)] hover:bg-[#FEE2E2] dark:hover:bg-[#7F1D1D]/45 border border-[var(--border-strong)] text-[var(--text-secondary)] hover:text-[#B91C1C] dark:hover:text-[#FCA5A5] inline-flex items-center justify-center cursor-pointer transition-colors shrink-0"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <Trash2 className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
                       </button>
                     </div>
                   )}
@@ -318,7 +343,7 @@ export const ConsumablesLockerTab: React.FC<ConsumablesLockerTabProps> = ({
             );
           })}
 
-          {/* Empty Locker Slots visual cues (up to 10 when no filter active) */}
+          {/* Empty Locker Slots visual cues (full on sm+, compact summary on mobile to avoid excess vertical scroll) */}
           {catFilter === 'all' &&
             rarityFilter === 'all' &&
             Array.from({
@@ -327,11 +352,16 @@ export const ConsumablesLockerTab: React.FC<ConsumablesLockerTabProps> = ({
               <div
                 key={`empty-slot-${idx}`}
                 aria-hidden="true"
-                className="rounded-xl bg-[var(--bg-elevated)]/70 border border-dashed border-[var(--border-strong)] min-h-[210px] flex flex-col items-center justify-center gap-1 text-[var(--text-muted)]"
+                className={`${
+                  idx === 0 ? 'flex' : 'hidden sm:flex'
+                } rounded-xl bg-[var(--bg-elevated)]/70 border border-dashed border-[var(--border-strong)] min-h-[160px] sm:min-h-[210px] flex-col items-center justify-center gap-1 text-[var(--text-muted)]`}
               >
                 <ConsumableCardsIcon className="w-5 h-5 opacity-40" />
                 <span className="font-mono text-[10px] uppercase tracking-wider opacity-65">
-                  Hueco libre
+                  <span className="sm:hidden">
+                    +{Math.max(0, CONSUMABLE_LOCKER_LIMIT - lockerConsumables.length)} libres
+                  </span>
+                  <span className="hidden sm:inline">Hueco libre</span>
                 </span>
               </div>
             ))}

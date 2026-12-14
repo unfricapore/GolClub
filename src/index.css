@@ -127,6 +127,14 @@
 }
 
 /* Unified sleek thin scrollbars (Light + Verde Estadio Nocturno Dark) */
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 .app-scrollbar {
   scrollbar-width: thin;
   scrollbar-color: var(--scrollbar-thumb) transparent;

@@ -397,7 +397,7 @@ export const PackOpeningModal: React.FC<PackOpeningModalProps> = ({
         background:
           'radial-gradient(circle at center, rgba(20, 38, 28, 0.91) 0%, rgba(11, 20, 15, 0.96) 72%, rgba(7, 13, 10, 0.985) 100%)',
       }}
-      className="fixed inset-0 z-[70] flex flex-col items-center justify-center p-4 overflow-y-auto select-none"
+      className="fixed inset-0 z-[75] h-[100dvh] flex flex-col items-center justify-center p-3 sm:p-4 pt-[max(3rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] overflow-y-auto overscroll-contain select-none"
     >
       {/* Layer 1A: 60 FPS Pixel-Art Particle Canvas */}
       <canvas
@@ -407,7 +407,7 @@ export const PackOpeningModal: React.FC<PackOpeningModalProps> = ({
       />
 
       {/* Top Controls: Audio toggle + Skip button */}
-      <div className="fixed top-4 inset-x-4 z-40 flex items-center justify-between max-w-2xl mx-auto pointer-events-none">
+      <div className="fixed top-[max(0.75rem,env(safe-area-inset-top))] inset-x-3 sm:top-4 sm:inset-x-4 z-40 flex items-center justify-between max-w-2xl mx-auto pointer-events-none">
         <div className="px-3 py-1 rounded-full bg-[#111E17]/85 border border-[#254634] text-[11px] font-mono font-semibold text-[#8EA89A] pointer-events-auto truncate max-w-[68%]">
           {packDef.name} · {pack.label}
         </div>
@@ -446,7 +446,7 @@ export const PackOpeningModal: React.FC<PackOpeningModalProps> = ({
         className={`relative z-20 w-full max-w-md flex flex-col items-center justify-center ${screenShakeClass}`}
       >
         {/* Layer 1B: Radial Aura + Rotating Sunburst Beams */}
-        <div className="relative flex items-center justify-center min-h-[325px] sm:min-h-[355px] w-full">
+        <div className="relative flex items-center justify-center min-h-[260px] sm:min-h-[355px] w-full">
           {/* Pulsing radial halo */}
           <div
             aria-hidden="true"
@@ -636,10 +636,15 @@ export const PackOpeningModal: React.FC<PackOpeningModalProps> = ({
             </div>
           )}
 
-          {/* PHASE 3C: FINAL REVEALED 4-LAYER CARD */}
+          {/* PHASE 3C: FINAL REVEALED 4-LAYER CARD (compact width on mobile so stats + CTA fit within 680px iOS Safari) */}
           {isRevealed && (
             <div className={`relative z-20 ${reducedMotion ? '' : 'pack-card-slam'}`}>
-              <RevealedPlayerCard player={player} club={club} width={236} interactiveTilt />
+              <span className="sm:hidden block">
+                <RevealedPlayerCard player={player} club={club} width={186} interactiveTilt />
+              </span>
+              <span className="hidden sm:block">
+                <RevealedPlayerCard player={player} club={club} width={236} interactiveTilt />
+              </span>
             </div>
           )}
         </div>
@@ -647,7 +652,7 @@ export const PackOpeningModal: React.FC<PackOpeningModalProps> = ({
         {/* Bottom Stats Bar + Single CTA ("Incorporar a la plantilla") — fades in smoothly right after impact */}
         {isRevealed ? (
           <div
-            className={`mt-3 w-full rounded-xl bg-[#111E17]/95 border border-[#254634] p-4 shadow-2xl space-y-3.5 transition-all duration-500 ease-out ${
+            className={`mt-2 sm:mt-3 w-full rounded-xl bg-[#111E17]/95 border border-[#254634] p-3 sm:p-4 shadow-2xl space-y-2.5 sm:space-y-3.5 transition-all duration-500 ease-out ${
               revealStatsVisible
                 ? 'opacity-100 translate-y-0'
                 : 'opacity-0 translate-y-3 pointer-events-none'
@@ -713,7 +718,7 @@ export const PackOpeningModal: React.FC<PackOpeningModalProps> = ({
               type="button"
               onClick={handleCloseComplete}
               data-testid="pack-confirm-btn"
-              className="w-full py-3 px-4 rounded-xl bg-[#3E8E52] hover:bg-[#4DA864] text-white font-display text-xl font-bold tracking-wide uppercase cursor-pointer transition-colors shadow-lg"
+              className="w-full py-2.5 sm:py-3 px-4 min-h-[44px] rounded-xl bg-[#3E8E52] hover:bg-[#4DA864] text-white font-display text-lg sm:text-xl font-bold tracking-wide uppercase cursor-pointer transition-colors shadow-lg"
             >
               Incorporar a la plantilla
             </button>

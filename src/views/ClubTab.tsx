@@ -116,9 +116,9 @@ export const ClubTab: React.FC<ClubTabProps> = ({
     league.totalRounds - league.currentRound <= BANK_CONSTRAINTS.finalSprintRemainingRoundsLock;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 sm:space-y-6">
       {/* Header & Dynamic Subtabs */}
-      <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-4 sm:p-5 space-y-4">
+      <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-3.5 sm:p-5 space-y-3 sm:space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
             <h2 className="font-display text-2xl sm:text-3xl font-bold text-[var(--text-primary)] leading-tight">
@@ -388,7 +388,7 @@ export const ClubTab: React.FC<ClubTabProps> = ({
               return (
                 <article
                   key={def.role}
-                  className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-5 flex flex-col justify-between gap-4"
+                  className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-4 sm:p-5 flex flex-col justify-between gap-3.5 sm:gap-4"
                 >
                   <div className="space-y-3">
                     <div className="flex items-start justify-between gap-3">
@@ -456,7 +456,7 @@ export const ClubTab: React.FC<ClubTabProps> = ({
                         disabled={!canAfford || Boolean(busyAction)}
                         onClick={() => onUpgradeStaff(def.role)}
                         data-testid={`upgrade-staff-${def.role}`}
-                        className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                        className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-[40px] sm:min-h-0 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
                           canAfford && !busyAction
                             ? 'bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white cursor-pointer'
                             : 'bg-[var(--bg-elevated)] text-[var(--text-muted)] border border-[var(--border-inner)] cursor-not-allowed'
@@ -481,7 +481,7 @@ export const ClubTab: React.FC<ClubTabProps> = ({
       {bankEnabled && activeSubTab === 'bank' && (
         <div className="space-y-6">
           {/* Solvency & Active Loan Banner */}
-          <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-5 space-y-4">
+          <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-4 sm:p-5 space-y-3.5 sm:space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="font-display text-2xl font-bold text-[var(--text-primary)]">
@@ -493,7 +493,7 @@ export const ClubTab: React.FC<ClubTabProps> = ({
                   arrastran entre temporadas (retención máx. 65% del premio).
                 </p>
               </div>
-              <div className="text-right font-mono tabular-nums text-xs">
+              <div className="text-left sm:text-right font-mono tabular-nums text-xs">
                 <div className="text-[var(--text-muted)]">Ingresos recurrentes est./jor.</div>
                 <div className="text-sm font-bold text-[var(--text-primary)]">
                   {formatExactMoney(estimatedRecurring)}
@@ -535,7 +535,7 @@ export const ClubTab: React.FC<ClubTabProps> = ({
                     disabled={Boolean(busyAction) || myClub.budget < earlyRepay.payoffAmount}
                     onClick={onRepayLoanEarly}
                     data-testid="repay-loan-early-btn"
-                    className={`px-4 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                    className={`w-full sm:w-auto px-4 py-2.5 sm:py-2 min-h-[40px] sm:min-h-0 rounded-lg text-xs font-semibold transition-colors text-center whitespace-normal sm:whitespace-nowrap ${
                       !busyAction && myClub.budget >= earlyRepay.payoffAmount
                         ? 'bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white cursor-pointer'
                         : 'bg-[var(--bg-elevated)] text-[var(--text-muted)] border border-[var(--border-inner)] cursor-not-allowed'
@@ -679,7 +679,7 @@ export const ClubTab: React.FC<ClubTabProps> = ({
                       disabled={!evalOffer.eligible || Boolean(busyAction)}
                       onClick={() => onTakeLoan(bank.id, chosenPrincipal)}
                       data-testid={`take-loan-${bank.id}`}
-                      className={`w-full py-2.5 px-4 rounded-lg text-xs font-semibold transition-colors ${
+                      className={`w-full py-2.5 px-4 min-h-[42px] sm:min-h-0 rounded-lg text-xs font-semibold transition-colors ${
                         evalOffer.eligible && !busyAction
                           ? 'bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white cursor-pointer'
                           : 'bg-[var(--bg-elevated)] text-[var(--text-muted)] border border-[var(--border-inner)] cursor-not-allowed'

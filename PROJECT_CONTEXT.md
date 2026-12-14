@@ -88,6 +88,7 @@ La media general (`OVR`, de 0 a 99) clasifica a cada futbolista en 4 rangos cohe
 - **Fondo atmosférico de estadio pixel art:** ilustración panorámica de un estadio nocturno (gradas, tres torres de focos, portería, banderín de córner y césped rayado). En la pantalla de acceso permanece fija con viñeta oscura protectora; en el interior de la aplicación se desliza lateralmente de forma muy lenta y persistente sin reiniciarse al cambiar de pestaña, acompañada de micro-animaciones discretas de estilo pixel art (pulso en los focos, destellos puntuales en las gradas y brisa en el banderín de córner) y velos adaptados tanto a Modo Oscuro como a Modo Claro.
 - **Tarjetas, tablas e indicadores de evolución:** diseño limpio con bordes definidos, esquinas redondeadas, códigos de color funcionales (rango del jugador, alertas ámbar/rojo por fuera de posición, banderas de 24 nacionalidades) y pastillas compactas de evolución (`▲ / ▼`) que despliegan un resumen interactivo con curva de progreso, cambios acumulados en las 5 estadísticas y registro de últimos hitos.
 - **Match Center:** modalidad de retransmisión nocturna siempre oscura, con campo 2D cenital de césped rayado, fichas de los 11 jugadores posicionadas según la formación real de cada club (reflejando expulsiones en directo), balón animado con estela y pases fluidos, narración en vivo con iconos de evento y cartelas dramáticas a pantalla parcial para goles y descanso.
+- **Experiencia móvil responsive (iOS Safari & Android):** arquitectura adaptativa en `< md` sin alterar el layout de escritorio (`lg:` / `xl:`): soporte de `viewport-fit=cover` con `env(safe-area-inset-*)`, todos los modales blindados con `dvh` + portales sobre `document.body` (`z-[75]`) + pie fijo siempre pulsable (`ApplyConsumableModal`, `ConsumablePackModal` 1 de 3 y Taquilla Llena 10/10, `PackOpeningModal`, `Match Center`, `LeagueModal` y `MinigameCanvasModal`), navegación de **1 columna** en el **Correo del Club** (`lista ↔ lectura` con botón *Volver*), tarjetas compactas de 2 niveles en `Plantilla` (Alineación y Vista Detallada), filtros avanzados colapsables en `Mercado Diario`, tablas sin scroll horizontal en `Liga` y `Entreno`, inputs `16px` (`text-base sm:*`) para evitar auto-zoom en Safari iOS y popovers táctiles acotados al ancho de pantalla (`<EnergyBar />`, `EffectiveOvrBadge`, `PlayerProgressionBadge`, `ConsumableEffectMicroBadge` y `PlayerStatusBadges`).
 
 ---
 
@@ -266,4 +267,4 @@ Glosario de términos exactos empleados en la interfaz para mantener coherencia 
 
 ---
 
-*Última actualización: 10 de diciembre de 2026.*
+*Última actualización: 14 de diciembre de 2026.*

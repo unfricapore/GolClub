@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { AlertTriangle, ArrowRight, Check, Info, X } from 'lucide-react';
 import type { Club, ConsumableItem, Player, Position } from '../../types/game';
 import {
@@ -173,20 +174,20 @@ export const PlayerConsumableModal: React.FC<PlayerConsumableModalProps> = ({
     }
   };
 
-  return (
+  const modalContent = (
     <div
       role="dialog"
       aria-modal="true"
       aria-label={`Aplicar consumible a ${player.name}`}
       data-testid="player-consumable-modal"
-      className="fixed inset-0 z-[65] bg-black/70 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4"
+      className="fixed inset-0 z-[75] bg-black/75 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4 pt-[max(0.75rem,env(safe-area-inset-top))]"
       onClick={() => {
         if (!isBusy) onClose();
       }}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full sm:max-w-xl max-h-[90vh] flex flex-col rounded-t-2xl sm:rounded-2xl bg-[var(--bg-card)] border border-[var(--border-strong)] shadow-2xl overflow-hidden"
+        className="w-full sm:max-w-xl max-h-[92dvh] flex flex-col rounded-t-2xl sm:rounded-2xl bg-[var(--bg-card)] border-t sm:border border-[var(--border-strong)] shadow-2xl overflow-hidden"
       >
         {/* Header with selected player summary */}
         <div className="px-4 sm:px-5 py-3.5 border-b border-[var(--border-inner)] bg-[var(--bg-elevated)] flex items-center justify-between gap-3 shrink-0">
@@ -240,7 +241,7 @@ export const PlayerConsumableModal: React.FC<PlayerConsumableModalProps> = ({
         </div>
 
         {/* Scrollable Body */}
-        <div className="flex-1 min-h-0 overflow-y-auto app-scrollbar p-4 sm:p-5 space-y-4">
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain app-scrollbar p-3.5 sm:p-5 space-y-3.5 sm:space-y-4">
           {eligibleConsumables.length === 0 ? (
             <div className="py-8 px-4 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-center space-y-2.5">
               <div className="w-11 h-11 mx-auto rounded-xl bg-[var(--bg-card)] border border-[var(--border-strong)] flex items-center justify-center text-[var(--accent-bright)]">
@@ -453,12 +454,12 @@ export const PlayerConsumableModal: React.FC<PlayerConsumableModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="px-4 sm:px-5 py-3.5 border-t border-[var(--border-inner)] bg-[var(--bg-elevated)] flex items-center justify-end gap-2.5 shrink-0">
+        <div className="px-3.5 sm:px-5 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:py-3.5 border-t border-[var(--border-inner)] bg-[var(--bg-elevated)] flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2 sm:gap-2.5 shrink-0">
           <button
             type="button"
             disabled={isBusy}
             onClick={onClose}
-            className="px-4 py-2 rounded-lg bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-xs font-semibold text-[var(--text-primary)] cursor-pointer transition-colors"
+            className="w-full sm:w-auto min-h-[40px] sm:min-h-0 px-4 py-2 rounded-lg bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-xs font-semibold text-[var(--text-primary)] cursor-pointer transition-colors"
           >
             Cancelar
           </button>
@@ -468,13 +469,13 @@ export const PlayerConsumableModal: React.FC<PlayerConsumableModalProps> = ({
               disabled={!canConfirm}
               onClick={() => void handleConfirm()}
               data-testid="player-consumable-confirm-btn"
-              className={`px-4 py-2 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors ${
+              className={`w-full sm:w-auto min-h-[44px] sm:min-h-0 px-4 py-2.5 sm:py-2 rounded-xl sm:rounded-lg text-xs sm:text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors ${
                 canConfirm
                   ? 'bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white cursor-pointer shadow-xs'
                   : 'bg-[var(--bg-pill)] border border-[var(--border-strong)] text-[var(--text-muted)] cursor-not-allowed'
               }`}
             >
-              <Check className="w-3.5 h-3.5" />
+              <Check className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
               <span>{isBusy ? 'Aplicando...' : `Aplicar a ${shortPlayerName}`}</span>
             </button>
           )}
@@ -482,4 +483,6 @@ export const PlayerConsumableModal: React.FC<PlayerConsumableModalProps> = ({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent;
 };

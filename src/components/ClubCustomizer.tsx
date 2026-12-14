@@ -180,7 +180,7 @@ export const ClubCustomizer: React.FC<ClubCustomizerProps> = ({
 
         <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 sm:gap-4 min-w-0">
           {/* Crest + Table Thumbnail + Jersey Preview */}
-          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 sm:gap-3 min-w-0 shrink-0">
             <div className="p-1.5 sm:p-2 rounded-xl bg-[var(--bg-card)] border border-[var(--border-subtle)] flex items-center justify-center shrink-0">
               <span className="sm:hidden flex items-center justify-center">
                 <ClubCrest
@@ -266,7 +266,7 @@ export const ClubCustomizer: React.FC<ClubCustomizerProps> = ({
             onChange={(e) => handleClubNameChange(e.target.value)}
             maxLength={32}
             placeholder={clubNamePlaceholder}
-            className="mt-1 w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-sm text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-primary)]/40"
+            className="mt-1 w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-base sm:text-sm text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-primary)]/40"
           />
         </div>
         <div>
@@ -279,7 +279,7 @@ export const ClubCustomizer: React.FC<ClubCustomizerProps> = ({
             onChange={(e) => handleShortNameChange(e.target.value)}
             maxLength={3}
             placeholder={previewShort}
-            className="mt-1 w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-sm font-mono font-bold uppercase tracking-widest text-center text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-primary)]/40"
+            className="mt-1 w-full px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-base sm:text-sm font-mono font-bold uppercase tracking-widest text-center text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-primary)]/40"
           />
         </div>
       </div>
@@ -689,7 +689,7 @@ export const ClubCustomizer: React.FC<ClubCustomizerProps> = ({
                 {CREST_ACCENT_OPTIONS.find((a) => a.id === value.crest.accentColor)?.label}
               </span>
             </div>
-            <div className="grid grid-cols-5 gap-1.5 sm:gap-2">
+            <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5 sm:gap-2">
               {CREST_ACCENT_OPTIONS.map((opt) => {
                 const selected = value.crest.accentColor === opt.id;
                 const swatchHex = resolveAccentHex(opt.id, value.secondaryColor);
