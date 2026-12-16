@@ -23,7 +23,8 @@ import { PixelLetterCard, PixelModalFrame } from './mailbox/PixelFrame';
 import { ClosedPackVisual } from './packs/PackVisual';
 import { ClosedConsumablePackVisual } from './consumables/ConsumableVisual';
 
-const STORAGE_PREFIX = 'golclub_mail_read_v1_';
+const STORAGE_PREFIX = 'footbito_mail_read_v1_';
+const LEGACY_STORAGE_PREFIX = 'golclub_mail_read_v1_';
 
 export function getClubMailStorageKey(leagueId: string, clubId: string): string {
   return `${STORAGE_PREFIX}${leagueId}_${clubId}`;
@@ -31,7 +32,15 @@ export function getClubMailStorageKey(leagueId: string, clubId: string): string 
 
 export function loadReadMailIds(leagueId: string, clubId: string): Set<string> {
   try {
-    const raw = window.localStorage.getItem(getClubMailStorageKey(leagueId, clubId));
+    const key = getClubMailStorageKey(leagueId, clubId);
+    let raw = window.localStorage.getItem(key);
+    if (!raw) {
+      const legacyRaw = window.localStorage.getItem(`${LEGACY_STORAGE_PREFIX}${leagueId}_${clubId}`);
+      if (legacyRaw) {
+        raw = legacyRaw;
+        window.localStorage.setItem(key, legacyRaw);
+      }
+    }
     if (!raw) return new Set();
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return new Set();

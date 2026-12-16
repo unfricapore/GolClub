@@ -26,7 +26,7 @@ function formatCompactPrice(amount: number): string {
 }
 
 /**
- * Accessible dual-thumb min/max range slider styled with GolClub semantic tokens.
+ * Accessible dual-thumb min/max range slider styled with Footbito semantic tokens.
  */
 export const PriceRangeSlider: React.FC<PriceRangeSliderProps> = ({
   minBound,
@@ -94,7 +94,7 @@ export const PriceRangeSlider: React.FC<PriceRangeSliderProps> = ({
           step={step}
           value={clampedMin}
           onChange={handleMinChange}
-          className={`golclub-dual-range ${minOnTop ? 'z-30' : 'z-20'}`}
+          className={`footbito-dual-range ${minOnTop ? 'z-30' : 'z-20'}`}
         />
 
         {/* Max thumb */}
@@ -106,7 +106,7 @@ export const PriceRangeSlider: React.FC<PriceRangeSliderProps> = ({
           step={step}
           value={clampedMax}
           onChange={handleMaxChange}
-          className={`golclub-dual-range ${minOnTop ? 'z-20' : 'z-30'}`}
+          className={`footbito-dual-range ${minOnTop ? 'z-20' : 'z-30'}`}
         />
       </div>
     </div>

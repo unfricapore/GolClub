@@ -3087,7 +3087,7 @@ test('Career balance: top-half training cutoffs, age-weighted gains, retirements
   );
   assert.ok(mailboxHtml.includes('Correo del Club'));
   assert.ok(mailboxHtml.includes('Marcar todo leído'));
-  assert.ok(mailboxHtml.includes('GOLCLUB · T2'));
+  assert.ok(mailboxHtml.includes('FOOTBITO · T2'));
   assert.ok(mailboxHtml.includes(vetAfter.name));
 
   const emptyMailboxHtml = renderToStaticMarkup(
@@ -3114,7 +3114,7 @@ test('Career balance: top-half training cutoffs, age-weighted gains, retirements
   );
   assert.ok(stayHtml.includes('Nota personal del vestuario'));
   assert.ok(stayHtml.includes('AVISO DE RETIRO'));
-  assert.ok(stayHtml.includes('GOLCLUB · T2'));
+  assert.ok(stayHtml.includes('FOOTBITO · T2'));
   assert.ok(stayHtml.includes(vetAfter.name));
 });
 

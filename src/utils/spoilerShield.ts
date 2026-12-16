@@ -2,25 +2,33 @@ import type { FeedEvent, LeagueState, MatchRecord } from '../types/game';
 
 /**
  * ============================================================================
- * GOLCLUB — ANTI-SPOILER SHIELD & SEEN-MATCH TRACKER (100% localStorage)
+ * FOOTBITO — ANTI-SPOILER SHIELD & SEEN-MATCH TRACKER (100% localStorage)
  * ============================================================================
  * Zero Firestore writes. Works seamlessly in both Classic Mode and Arcade Mode.
- * - Preference key: `golclub_spoiler_free_{uid}`
- * - Seen matches key: `golclub_seen_matches_{leagueId}_{uid}` (scoped to currentSeason)
+ * - Preference key: `footbito_spoiler_free_{uid}` (with automatic migration from `golclub_*`)
+ * - Seen matches key: `footbito_seen_matches_{leagueId}_{uid}` (scoped to currentSeason)
  */
 
 export function getSpoilerFreeStorageKey(uid: string): string {
-  return `golclub_spoiler_free_${uid}`;
+  return `footbito_spoiler_free_${uid}`;
 }
 
 export function getSeenMatchesStorageKey(leagueId: string, uid: string): string {
-  return `golclub_seen_matches_${leagueId}_${uid}`;
+  return `footbito_seen_matches_${leagueId}_${uid}`;
 }
 
 export function loadSpoilerFreePreference(uid: string): boolean {
   if (typeof window === 'undefined' || !uid) return false;
   try {
-    return window.localStorage.getItem(getSpoilerFreeStorageKey(uid)) === '1';
+    const key = getSpoilerFreeStorageKey(uid);
+    const saved = window.localStorage.getItem(key);
+    if (saved !== null) return saved === '1';
+    const legacy = window.localStorage.getItem(`golclub_spoiler_free_${uid}`);
+    if (legacy !== null) {
+      window.localStorage.setItem(key, legacy);
+      return legacy === '1';
+    }
+    return false;
   } catch {
     return false;
   }
@@ -43,7 +51,15 @@ interface StoredSeenMatchesPayload {
 export function loadSeenMatchIds(leagueId: string, uid: string, currentSeason: number): Set<string> {
   if (typeof window === 'undefined' || !leagueId || !uid) return new Set();
   try {
-    const raw = window.localStorage.getItem(getSeenMatchesStorageKey(leagueId, uid));
+    const key = getSeenMatchesStorageKey(leagueId, uid);
+    let raw = window.localStorage.getItem(key);
+    if (!raw) {
+      const legacyRaw = window.localStorage.getItem(`golclub_seen_matches_${leagueId}_${uid}`);
+      if (legacyRaw) {
+        raw = legacyRaw;
+        window.localStorage.setItem(key, legacyRaw);
+      }
+    }
     if (!raw) return new Set();
     const parsed = JSON.parse(raw) as StoredSeenMatchesPayload | string[];
     if (Array.isArray(parsed)) {

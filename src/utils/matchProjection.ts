@@ -1,6 +1,6 @@
 /**
  * ============================================================================
- * GOLCLUB — 2.5D TRAPEZOIDAL PITCH PROJECTION & CLAMPED CAMERA MATH
+ * FOOTBITO — 2.5D TRAPEZOIDAL PITCH PROJECTION & CLAMPED CAMERA MATH
  * ============================================================================
  * Maps logical pitch coordinates:
  *   x ∈ [0, 100]  (left goal line -> right goal line; allows slight net overshoot)

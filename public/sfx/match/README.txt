@@ -1,4 +1,4 @@
-GolClub — Match Center Hybrid Audio Clips (`public/sfx/match/`)
+Footbito — Match Center Hybrid Audio Clips (`public/sfx/match/`)
 ================================================================
 
 Coloca aquí tus archivos `.mp3` reales (recomendado: normalizados a -16 LUFS, 192 kbps y sin silencio muerto al inicio).

@@ -3,7 +3,7 @@ import { isAudioMuted } from '../components/AudioFx';
 
 /**
  * ============================================================================
- * GOLCLUB — HYBRID MATCH AUDIO ENGINE (MP3 clips + Tone.js Reverb/Limiter fallback)
+ * FOOTBITO — HYBRID MATCH AUDIO ENGINE (MP3 clips + Tone.js Reverb/Limiter fallback)
  * ============================================================================
  * Replicates the clean hybrid architecture of `src/utils/packAudio.ts`:
  * - Silently probes optional `.mp3` clips in `public/sfx/match/`:

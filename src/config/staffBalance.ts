@@ -2,7 +2,7 @@ import type { ClubStaffState, StaffRole } from '../types/game';
 
 /**
  * ============================================================================
- * GOLCLUB — CENTRALIZED CLUB STAFF BALANCE (6 PERMANENT EMPLOYEES, €0 UPKEEP)
+ * FOOTBITO — CENTRALIZED CLUB STAFF BALANCE (6 PERMANENT EMPLOYEES, €0 UPKEEP)
  * ============================================================================
  */
 

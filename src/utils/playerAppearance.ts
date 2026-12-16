@@ -1,6 +1,6 @@
 /**
  * ============================================================================
- * GOLCLUB — SINGLE SOURCE OF TRUTH FOR PLAYER SKIN & HAIR APPEARANCE
+ * FOOTBITO — SINGLE SOURCE OF TRUTH FOR PLAYER SKIN & HAIR APPEARANCE
  * ============================================================================
  * Shared deterministically between `PlayerAvatar.tsx` (32x32 portrait SVG) and
  * `matchSpritePalette.ts` (2.5D pixel-art pitch sprites) so every footballer's

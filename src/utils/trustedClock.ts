@@ -1,6 +1,6 @@
 /**
  * ============================================================================
- * GOLCLUB — ANTI-CHEAT TRUSTED SERVER CLOCK (`0 €`, zero backend)
+ * FOOTBITO — ANTI-CHEAT TRUSTED SERVER CLOCK (`0 €`, zero backend)
  * ============================================================================
  * Synchronizes against the HTTP `Date` response header from the app's own
  * origin on startup and on `visibilitychange`, detects local wall-clock jumps

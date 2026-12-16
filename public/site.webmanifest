@@ -1,6 +1,6 @@
 {
-  "name": "GolClub",
-  "short_name": "GolClub",
+  "name": "Footbito",
+  "short_name": "Footbito",
   "description": "Juego web multijugador de gestión futbolística en ligas privadas entre amigos.",
   "start_url": "/",
   "display": "standalone",

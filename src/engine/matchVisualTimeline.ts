@@ -4,7 +4,7 @@ import { getPositionLine } from './calculations';
 
 /**
  * ============================================================================
- * GOLCLUB — DETERMINISTIC VISUAL CHANCES ENRICHER (0 BYTES IN FIRESTORE)
+ * FOOTBITO — DETERMINISTIC VISUAL CHANCES ENRICHER (0 BYTES IN FIRESTORE)
  * ============================================================================
  * Enriches any MatchRecord timeline on the fly when opening the Match Center
  * (Live or Replay) using an independent derived sub-seed (`_chances`):

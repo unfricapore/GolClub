@@ -2,7 +2,7 @@ import type { PackType, PlayerTier } from '../types/game';
 
 /**
  * ============================================================================
- * GOLCLUB — CENTRALIZED PLAYER PACK PROBABILITIES, RANGES & VISUAL BALANCE
+ * FOOTBITO — CENTRALIZED PLAYER PACK PROBABILITIES, RANGES & VISUAL BALANCE
  * ============================================================================
  * Retune drop odds, OVR bands, age ranges, or podium rewards here without
  * hunting through engine or UI files.
@@ -168,7 +168,7 @@ export interface TierRevealVisuals {
 }
 
 /**
- * Visual reveal tokens for each revealed player tier (strictly matching GolClub palette).
+ * Visual reveal tokens for each revealed player tier (strictly matching Footbito palette).
  */
 export const TIER_REVEAL_VISUALS: Readonly<Record<PlayerTier, TierRevealVisuals>> = {
   bronze: {

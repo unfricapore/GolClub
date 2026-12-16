@@ -1,12 +1,12 @@
-# GolClub — Contexto de Producto, Marca y Diseño
+# Footbito — Contexto de Producto, Marca y Diseño
 
-> Documento vivo de referencia sobre qué es **GolClub**, cómo se ve, cómo se juega y qué tono utiliza. Pensado para colaboradores y sesiones de diseño, branding, copy y producto.
+> Documento vivo de referencia sobre qué es **Footbito**, cómo se ve, cómo se juega y qué tono utiliza. Pensado para colaboradores y sesiones de diseño, branding, copy y producto.
 
 ---
 
 ## 1. Concepto, Propósito y Tono de Marca
 
-**GolClub** es un juego web multijugador de gestión futbolística pensado para crear ligas privadas entre amigos o compañeros de oficina. Combina la gestión de un club —alineación, economía, estadio y fichajes— con dos ritmos de juego: **Modo Clásico** (jornadas diarias con 5 minijuegos arcade competitivos y partidos de 6 minutos) y **Modo Arcade** (avance por *Ready-Check* entre amigos, partidos ágiles de 1 minuto en simulación Básica 2D o 2 minutos en 2.5D Pixel-Art, y progresión de estadísticas según el rendimiento sobre el césped). Está diseñado para disfrutar en sesiones breves manteniendo vivo el pique social entre jornadas.
+**Footbito** es un juego web multijugador de gestión futbolística pensado para crear ligas privadas entre amigos o compañeros de oficina. Combina la gestión de un club —alineación, economía, estadio y fichajes— con dos ritmos de juego: **Modo Clásico** (jornadas diarias con 5 minijuegos arcade competitivos y partidos de 6 minutos) y **Modo Arcade** (avance por *Ready-Check* entre amigos, partidos ágiles de 1 minuto en simulación Básica 2D o 2 minutos en 2.5D Pixel-Art, y progresión de estadísticas según el rendimiento sobre el césped). Está diseñado para disfrutar en sesiones breves manteniendo vivo el pique social entre jornadas.
 
 ### Diferencial clave
 - **Frente al mánager clásico solitario:** aquí no juegas aislado contra la máquina; compites en ligas privadas con código de invitación contra tus amigos, mientras los Bots IA rellenan los huecos para que siempre haya un calendario completo desde el primer día.
@@ -22,10 +22,10 @@
 ## 2. Identidad y Sistema Visual Real
 
 ### Nombre de marca y logotipo actual
-- **Nombre oficial:** `GolClub` (en la barra superior aparece como **`GOLCLUB`** en tipografía condensada en negrita, con `GOL` en color principal de texto y `CLUB` en verde acento `#15803D` en modo claro / `#56D382` en modo oscuro).
-- **Imagotipo oficial (pixel art 32-bit, adaptable Día/Noche):** GolClub cuenta con su identidad visual definitiva en estilo pixel art de 32 bits con dos variantes cromáticas coordinadas con el tema activo: una edición **Estadio Nocturno** para Modo Oscuro (cielo nocturno y contorno azul marino `#030A14`) y una edición **Estadio Diurno** para Modo Claro (cielo azul luminoso, césped vivo y contorno verde bosque `#165C34` en armonía con la cabecera blanca):
-  - **Emblema completo:** escudo de estadio con focos encendidos, portería, balón con estela verde neón y la tipografía pixel art **`GOLCLUB`** (`GOL` en verde degradado y `CLUB` en blanco y oro) integrada en la base. Preside la pantalla de acceso y la pantalla de bienvenida (en bloque horizontal junto a un divisor sutil y el subtítulo **`SOCIAL FOOTBALL MANAGER`**), y sirve como imagen principal al compartir enlaces.
-  - **Isotipo (escudo sin texto):** versión compacta del escudo con estadio, portería y balón con estela verde, utilizada en la barra de navegación superior junto al nombre tipográfico, en pantallas de carga y en la cabecera del modal de ligas.
+- **Nombre oficial:** `Footbito` (en la barra superior aparece como **`FOOTBITO`** en `Barlow Condensed` ExtraBold junto al isotipo del escudo, con `FOOT` y `O` en color principal `#EDF5F0` / `#14201A` y `BIT` en verde acento `#56D382` en modo oscuro / `#15803D` en modo claro).
+- **Imagotipo oficial (pixel art 32-bit, adaptable Día/Noche):** Footbito cuenta con su identidad visual definitiva en estilo pixel art de 32 bits con dos variantes cromáticas coordinadas con el tema activo: una edición **Estadio Nocturno** para Modo Oscuro (cielo nocturno, contorno azul marino `#030A14` y líneas en verde luminoso `#56D382`, menta claro y dorado `#FDE047`) y una edición **Estadio Diurno** para Modo Claro (cielo azul luminoso, césped vivo, contorno verde bosque `#165C34` y líneas en verde bosque `#15803D`, verde menta y dorado intenso `#EAB308`):
+  - **Emblema completo (`footbito-logo-full-dark.webp` / `footbito-logo-full-light.webp`):** escudo de estadio con focos encendidos, portería, balón con estela verde neón, tipografía pixel art diagonal **`FOOTBITO`** (con `BIT` en verde pixelado) y 3 líneas de velocidad integradas en la base. Preside la pantalla de acceso y la pantalla de bienvenida junto a un divisor sutil y el subtítulo **`SOCIAL FOOTBALL MANAGER`**, y sirve como imagen principal al compartir enlaces (`footbito-logo-full-dark.png`).
+  - **Isotipo (`footbito-logo-mark-dark.webp` / `footbito-logo-mark-light.webp`):** versión compacta del escudo sin texto utilizada en la barra de navegación superior junto a la tipografía **`FOOTBITO`**, en pantallas de carga y en la cabecera del modal de ligas.
   - **Icono cuadrado de pestaña y app:** versión 1:1 a sangre completa con doble marco oscuro y verde, centrada en el balón con estela frente a la portería y los focos del estadio, utilizada como favicon del navegador e icono de acceso directo móvil.
 
 ### Paleta de colores exacta
@@ -96,7 +96,7 @@ La media general (`OVR`, de 0 a 99) clasifica a cada futbolista en 4 rangos cohe
 
 ## 3. Mapa Actual del Producto
 
-El juego se estructura en una barra superior con el isotipo y nombre `GOLCLUB`, hasta **7 pestañas principales** en **Modo Clásico** (`Inicio`, `Liga`, `Estadio`, `Club`, `Plantilla`, `Entreno`, `Mercado`; ocultando `Entreno` en **Modo Arcade** y ocultando `Club` si tanto Cuerpo Técnico como Banca están desactivados en la liga, adaptándose en móvil a una barra inferior fija limpia de 5, 6 o 7 pestañas), selector de tema claro/oscuro, acceso al gestor de **Ligas** y cierre de sesión, más una franja persistente con el resumen del club (escudo, nombre, liga, posición, botón pixel art del **Correo del Club** con contador de no leídos, presupuesto —marcado en rojo si entra en negativo—, balance base por jornada y cuenta atrás o estado de *Ready-Check*). En **Modo Arcade**, mientras la temporada está activa, aparece además una barra persistente de **Ready-Check** visible desde cualquier pestaña.
+El juego se estructura en una barra superior con el isotipo y nombre `FOOTBITO`, hasta **7 pestañas principales** en **Modo Clásico** (`Inicio`, `Liga`, `Estadio`, `Club`, `Plantilla`, `Entreno`, `Mercado`; ocultando `Entreno` en **Modo Arcade** y ocultando `Club` si tanto Cuerpo Técnico como Banca están desactivados en la liga, adaptándose en móvil a una barra inferior fija limpia de 5, 6 o 7 pestañas), selector de tema claro/oscuro, acceso al gestor de **Ligas** y cierre de sesión, más una franja persistente con el resumen del club (escudo, nombre, liga, posición, botón pixel art del **Correo del Club** con contador de no leídos, presupuesto —marcado en rojo si entra en negativo—, balance base por jornada y cuenta atrás o estado de *Ready-Check*). En **Modo Arcade**, mientras la temporada está activa, aparece además una barra persistente de **Ready-Check** visible desde cualquier pestaña.
 
 ### Inicio
 Panel de mando diario del club:
@@ -224,9 +224,9 @@ Experiencia unificada en 3 fases para vivir cada encuentro en un modal dedicado 
 
 Glosario de términos exactos empleados en la interfaz para mantener coherencia en textos, cartelería y futuras piezas de diseño:
 
-| Término oficial | Uso en GolClub |
+| Término oficial | Uso en Footbito |
 | :--- | :--- |
-| **GolClub** | Nombre principal de la marca (en portada también `GOLCLUB · SOCIAL FOOTBALL MANAGER`). |
+| **Footbito** | Nombre principal de la marca (en portada y acceso junto al subtítulo `SOCIAL FOOTBALL MANAGER`, y en el matasellos del Buzón `FOOTBITO · T{n}`). |
 | **Míster / Mánager** | Forma de dirigirse al jugador humano (ej. `Míster Rubén`, `Compite contra los mánagers humanos`). |
 | **Bot IA** | Club controlado por la inteligencia artificial que completa la liga. |
 | **Jornada** | Cada fecha del calendario de liga (`Jornada 1/18`, `Liquidar Jornada`, `Balance/Jor`). |
@@ -262,7 +262,7 @@ Glosario de términos exactos empleados en la interfaz para mantener coherencia 
 
 ## 6. Estado del Proyecto e Ideas en Exploración (Sección Manual)
 
-**GolClub** se encuentra en **desarrollo activo**: el núcleo jugable (ligas privadas en Modo Clásico y Modo Arcade con Ready-Check y Bots IA, pizarra táctica, 5 minijuegos por jornada sincronizados con el cierre de mercado y partidos, evolución de carrera con desbordamiento >99, sistema de sobres de jugadores con Jugador Insignia, sistema de consumibles post-partido 1 de 3 con Taquilla 10/10 y desgaste de energía ajustado, mercado con pujas e historial de subastas, estadio con patrocinadores, Match Center de 6 min / 1 min, identidad pixel art adaptable Día/Noche, fondo de estadio animado y modo oscuro *Verde Estadio Nocturno*) ya está operativo, mientras se siguen puliendo el equilibrio y nuevas mecánicas.
+**Footbito** se encuentra en **desarrollo activo**: el núcleo jugable (ligas privadas en Modo Clásico y Modo Arcade con Ready-Check y Bots IA, pizarra táctica, 5 minijuegos por jornada sincronizados con el cierre de mercado y partidos, evolución de carrera con desbordamiento >99, sistema de sobres de jugadores con Jugador Insignia, sistema de consumibles post-partido 1 de 3 con Taquilla 10/10 y desgaste de energía ajustado, mercado con pujas e historial de subastas, estadio con patrocinadores, Match Center de 6 min / 1 min, identidad pixel art adaptable Día/Noche, fondo de estadio animado y modo oscuro *Verde Estadio Nocturno*) ya está operativo, mientras se siguen puliendo el equilibrio y nuevas mecánicas.
 
 <!-- MANUAL_NOTES_START -->
 *(Espacio reservado para añadir a mano ideas futuras, cambios en estudio o objetivos de diseño sin que se sobreescriban al actualizar el documento).*

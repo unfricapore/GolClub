@@ -11,7 +11,7 @@ import type {
 
 /**
  * ============================================================================
- * GOLCLUB — CENTRALIZED DYNAMIC ECONOMY, TICKETING, SPONSORS, TV, MERCH & BANK
+ * FOOTBITO — CENTRALIZED DYNAMIC ECONOMY, TICKETING, SPONSORS, TV, MERCH & BANK
  * ============================================================================
  */
 

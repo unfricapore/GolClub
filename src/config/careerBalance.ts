@@ -2,7 +2,7 @@ import type { Position } from '../types/game';
 
 /**
  * ============================================================================
- * GOLCLUB — CENTRALIZED CAREER, AGING, TRAINING, RETIREMENT & YOUTH BALANCE
+ * FOOTBITO — CENTRALIZED CAREER, AGING, TRAINING, RETIREMENT & YOUTH BALANCE
  * ============================================================================
  * Adjust any curve or probability below without hunting through engine files.
  */

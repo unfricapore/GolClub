@@ -2012,7 +2012,7 @@ export default function App() {
     return (
       <div className="min-h-screen bg-[#0B140F] flex flex-col items-center justify-center gap-3 text-[#9AB3A3] text-sm">
         <BrandLogo variant="mark" size={56} forceDark className="animate-pulse" />
-        <span>Cargando GolClub...</span>
+        <span>Cargando Footbito...</span>
       </div>
     );
   }
@@ -2170,11 +2170,11 @@ export default function App() {
       {/* Top Bar (Strict 3-Zone Contract) */}
       <header className="sticky top-0 z-30 bg-[var(--bg-card)]/95 backdrop-blur-md border-b border-[var(--border-subtle)] pt-[env(safe-area-inset-top)] transition-colors duration-200">
         <div className="max-w-6xl mx-auto px-3 sm:px-6 h-12 sm:h-14 flex items-center justify-between gap-2 sm:gap-8">
-          {/* Zone 1: Brand Lockup (Pixel-Art Shield Mark + GOLCLUB Wordmark) */}
+          {/* Zone 1: Brand Lockup (Pixel-Art Shield Mark + FOOTBITO Wordmark) */}
           <button
             type="button"
             onClick={() => handleTabChange('dashboard')}
-            aria-label="GolClub — Ir a Inicio"
+            aria-label="Footbito — Ir a Inicio"
             className="inline-flex items-center whitespace-nowrap shrink-0 cursor-pointer rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-bright)]"
           >
             <BrandLogo variant="lockup" />

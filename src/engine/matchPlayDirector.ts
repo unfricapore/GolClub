@@ -12,7 +12,7 @@ import type { MatchSfxKey } from '../utils/matchAudio';
 
 /**
  * ============================================================================
- * GOLCLUB — CONTINUOUS 60 FPS FOOTBALL PHYSICS & MATCH STATE MACHINE
+ * FOOTBITO — CONTINUOUS 60 FPS FOOTBALL PHYSICS & MATCH STATE MACHINE
  * ============================================================================
  * Pure stateful simulation engine owned by a single persistent `simRef` per
  * match (completely isolated from React re-renders):

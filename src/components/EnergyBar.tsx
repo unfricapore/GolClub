@@ -103,7 +103,7 @@ const THRESHOLD_TICKS = [
   ENERGY_BALANCE.freshThreshold, // 70%
 ] as const;
 
-/** Crisp micro energy-bolt icon matching GolClub's tactical HUD aesthetic. */
+/** Crisp micro energy-bolt icon matching Footbito's tactical HUD aesthetic. */
 const EnergyBoltIcon: React.FC<{ className?: string }> = ({ className = 'w-2.5 h-2.5' }) => (
   <svg
     viewBox="0 0 12 14"

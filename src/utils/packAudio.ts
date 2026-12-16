@@ -4,7 +4,7 @@ import { isAudioMuted } from '../components/AudioFx';
 
 /**
  * ============================================================================
- * GOLCLUB — HYBRID PACK OPENING AUDIO ENGINE (MP3 clips + Tone.js fallback)
+ * FOOTBITO — HYBRID PACK OPENING AUDIO ENGINE (MP3 clips + Tone.js fallback)
  * ============================================================================
  * - Plays cleaned & normalized (-16 LUFS) `.mp3` clips from `public/sfx/packs/`:
  *     pack-charge.mp3, pack-tear.mp3, walkout-hit.mp3,

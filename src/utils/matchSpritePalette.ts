@@ -7,7 +7,7 @@ import {
 
 /**
  * ============================================================================
- * GOLCLUB — 2.5D PIXEL-ART MATCH SPRITE PALETTE & HSL RECOLOR CACHE
+ * FOOTBITO — 2.5D PIXEL-ART MATCH SPRITE PALETTE & HSL RECOLOR CACHE
  * ============================================================================
  * - Loads the 2.5D stadium, reactive goals, and 12 base character/ball sprites.
  * - Pre-renders HSL-recolored offscreen <canvas> variants ONCE per match:
