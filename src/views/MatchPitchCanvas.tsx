@@ -51,6 +51,8 @@ export interface MatchPitchCanvasProps {
   awayRedCards: number;
   homeSlotStates?: PitchSlotVisual[];
   awaySlotStates?: PitchSlotVisual[];
+  homeLiveSlotIds?: (string | null)[];
+  awayLiveSlotIds?: (string | null)[];
   isArcade?: boolean;
   isPaused: boolean;
   /** Triggered after Goal or Halftime overlay closes -> clean 220ms TV cut kickoff */
@@ -531,6 +533,8 @@ export const MatchPitchCanvas: React.FC<MatchPitchCanvasProps> = ({
   awayRedCards,
   homeSlotStates,
   awaySlotStates,
+  homeLiveSlotIds,
+  awayLiveSlotIds,
   isArcade = false,
   isPaused,
   postOverlayKickoff = null,
@@ -563,6 +567,8 @@ export const MatchPitchCanvas: React.FC<MatchPitchCanvasProps> = ({
     awayRedCards,
     homeSlotStates,
     awaySlotStates,
+    homeLiveSlotIds,
+    awayLiveSlotIds,
     isArcade,
     isPaused,
     postOverlayKickoff,
@@ -588,6 +594,8 @@ export const MatchPitchCanvas: React.FC<MatchPitchCanvasProps> = ({
     awayRedCards,
     homeSlotStates,
     awaySlotStates,
+    homeLiveSlotIds,
+    awayLiveSlotIds,
     isArcade,
     isPaused,
     postOverlayKickoff,
@@ -599,13 +607,19 @@ export const MatchPitchCanvas: React.FC<MatchPitchCanvasProps> = ({
     onHoldClockChange,
   };
 
-  // Load & build HSL sprite bank once per club pair (untouched!)
+  // Load & build HSL sprite bank once per match (pre-baked for all home & away player appearances!)
   useEffect(() => {
     let cancelled = false;
     void loadMatchVisualAssets()
       .then((raw) => {
         if (cancelled) return;
-        spriteBankRef.current = buildMatchSpriteBank(raw, homeClub, awayClub);
+        spriteBankRef.current = buildMatchSpriteBank(
+          raw,
+          homeClub,
+          awayClub,
+          propsRef.current.homePlayers,
+          propsRef.current.awayPlayers
+        );
       })
       .catch((err) => {
         console.warn('Match 2.5D sprites failed to load:', err);
@@ -620,6 +634,8 @@ export const MatchPitchCanvas: React.FC<MatchPitchCanvasProps> = ({
     awayClub.id,
     awayClub.primaryColor,
     awayClub.secondaryColor,
+    homePlayers.length,
+    awayPlayers.length,
   ]);
 
   // Persistent 60 FPS continuous simulation & rendering loop — keyed STRICTLY on `matchKey` ONLY!
@@ -693,6 +709,8 @@ export const MatchPitchCanvas: React.FC<MatchPitchCanvasProps> = ({
         isPaused: p.isPaused,
         homeActiveSlots,
         awayActiveSlots,
+        homeLiveSlotIds: p.homeLiveSlotIds,
+        awayLiveSlotIds: p.awayLiveSlotIds,
       });
 
       // Emit one-shot callbacks cleanly to MatchSimulatorModal
@@ -842,19 +860,14 @@ export const MatchPitchCanvas: React.FC<MatchPitchCanvasProps> = ({
             let bobY = 0;
 
             if (isGk) {
-              const gkSet = ent.team === 'home' ? bank.homeGk : bank.awayGk;
               const gkKey: GkSpriteKey =
                 ent.forcedPose === 'gk_dive' ||
                 ent.forcedPose === 'gk_catch' ||
                 ent.forcedPose === 'gk_idle'
                   ? ent.forcedPose
                   : 'gk_idle';
-              spriteCanvas = gkSet[gkKey];
+              spriteCanvas = bank.getGkSprite(ent.team, ent.appearanceKey, gkKey);
             } else {
-              const set =
-                ent.team === 'home'
-                  ? bank.homeOutfield[ent.variant]
-                  : bank.awayOutfield[ent.variant];
               let key: OutfieldSpriteKey = 'idle';
               if (
                 ent.forcedPose &&
@@ -868,7 +881,7 @@ export const MatchPitchCanvas: React.FC<MatchPitchCanvasProps> = ({
                 key = RUN_CYCLE[step];
                 bobY = step % 2 === 1 ? -1.2 : 0;
               }
-              spriteCanvas = set[key];
+              spriteCanvas = bank.getOutfieldSprite(ent.team, ent.appearanceKey, key);
             }
 
             const scale = (baseSpriteH * proj.depthScale) / 218;

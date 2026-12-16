@@ -267,14 +267,25 @@ import {
 } from '../utils/trustedClock';
 import {
   buildEnrichedVisualTimeline,
+  getActivePlayersAtMinute,
 } from './matchVisualTimeline';
 import {
   createInitialMatchSimState,
   formatPitchSurname,
+  getAttackDir,
+  getVisualEventId,
+  MAX_BALL_SPEED_U_PER_SEC,
   MAX_SPEED_SPRINT,
   SET_PIECE_CUT_DURATION_SEC,
   stepMatchSimulation,
   triggerPostOverlayKickoff,
+  WATCHDOG_BUILDUP_ARCADE_SEC,
+  WATCHDOG_BUILDUP_CLASSIC_SEC,
+  WATCHDOG_CLIMAX_SEC,
+  WATCHDOG_OVERTIME_GOAL_GRACE_SEC,
+  WATCHDOG_RESOLUTION_SEC,
+  WATCHDOG_SET_PIECE_CUT_SEC,
+  WATCHDOG_SET_PIECE_EXECUTE_SEC,
 } from './matchPlayDirector';
 import {
   computeClampedCameraTransform,
@@ -286,10 +297,12 @@ import {
   STADIUM_BASE_W,
 } from '../utils/matchProjection';
 import {
+  getPlayerSpriteAppearance,
   getPlayerVisualVariant,
   resolveMatchKitPalette,
   rgbColorDistance,
 } from '../utils/matchSpritePalette';
+import { getPlayerAppearance } from '../utils/playerAppearance';
 import { MATCH_SFX_SAMPLE_URLS } from '../utils/matchAudio';
 import {
   extractStateVersion,
@@ -6866,4 +6879,734 @@ test('Configurable Match Visual Mode (2D vs 2.5D): durations, legacy migration, 
   );
   assert.ok(html25D.includes('match-pitch-25d-canvas'), '25d visual mode must mount 2.5D MatchPitchCanvas');
   assert.ok(!html25D.includes('match-pitch-2d-canvas'));
+});
+
+test('2.5D Simulator Fixes: 2nd-half side flip, 1:1 PlayerAvatar appearance, GK sub exclusion, realistic shot zone, 0 ball teleports, coherent set-piece buildup, striker goal share & set-piece goals', () => {
+  // ---------------------------------------------------------------------------
+  // 1. 1:1 Appearance parity between PlayerAvatar & matchSpritePalette
+  // ---------------------------------------------------------------------------
+  const testSeeds = [
+    'lovro_rakitic_cro',
+    'bruno_cesar_gk',
+    'tommaso_gallo_sub',
+    ...Array.from({ length: 80 }, (_, i) => `seed_appearance_check_${i}`),
+  ];
+  const seenSkinIndices = new Set<number>();
+  const seenHairIndices = new Set<number>();
+  for (const seed of testSeeds) {
+    const avatarApp = getPlayerAppearance(seed);
+    const spriteApp = getPlayerSpriteAppearance(seed);
+    assert.equal(spriteApp.skinTone, avatarApp.skinTone, `skinTone 1:1 mismatch for ${seed}`);
+    assert.equal(spriteApp.hairColor, avatarApp.hairColor, `hairColor 1:1 mismatch for ${seed}`);
+    assert.equal(spriteApp.appearanceKey, avatarApp.appearanceKey);
+    const renderData = buildPlayerAvatarRenderData(seed, 'gold', '#15803D', '#FFFFFF', true);
+    const renderedFills = new Set(renderData.rects.map((r) => r.fill.toUpperCase()));
+    assert.ok(
+      renderedFills.has(avatarApp.skinTone.toUpperCase()),
+      `PlayerAvatar must paint exact skinTone ${avatarApp.skinTone} for ${seed}`
+    );
+    seenSkinIndices.add(avatarApp.skinIndex);
+    seenHairIndices.add(avatarApp.hairIndex);
+  }
+  assert.ok(seenSkinIndices.size >= 5, 'Appearance generator must span light..deep skin tones');
+  assert.ok(seenHairIndices.size >= 5, 'Appearance generator must span black..blonde/silver hair');
+
+  // ---------------------------------------------------------------------------
+  // 2. Substitutions & Red Cards respected in ALL visual events & 2.5D pitch GK swap
+  // ---------------------------------------------------------------------------
+  const lg = createDemoLeagueState('u_25d_fix', 'Míster QA', 'fix_25d_qa_seed');
+  const homeClub = lg.clubs[0];
+  const awayClub = lg.clubs[1];
+  const homePlayers = lg.players.filter((p) => p.ownerClubId === homeClub.id);
+  const awayPlayers = lg.players.filter((p) => p.ownerClubId === awayClub.id);
+
+  const startingHomeIds = [...homeClub.tactics.starterIds];
+  const startingAwayIds = [...awayClub.tactics.starterIds];
+  const subGkCandidate =
+    homePlayers.find((p) => !startingHomeIds.includes(p.id) && p.position === 'POR') ??
+    homePlayers.find((p) => !startingHomeIds.includes(p.id))!;
+  const starterGk = homePlayers.find((p) => p.id === startingHomeIds[0])!;
+  const sentOffOutfielder = homePlayers.find((p) => p.id === startingHomeIds[3])!;
+
+  // Rename cleanly to mirror reported regression (Bruno César -> Tommaso Gallo at 62')
+  const patchedHomePlayers = homePlayers.map((p) =>
+    p.id === starterGk.id
+      ? { ...p, name: 'Bruno César' }
+      : p.id === subGkCandidate.id
+        ? { ...p, name: 'Tommaso Gallo' }
+        : p
+  );
+
+  const syntheticSubMatch: MatchRecord = {
+    id: 'm_sub_gk_62',
+    season: 1,
+    round: 1,
+    homeClubId: homeClub.id,
+    awayClubId: awayClub.id,
+    scheduledAt: Date.now(),
+    status: 'finished',
+    homeScore: 2,
+    awayScore: 1,
+    lineups: {
+      home: startingHomeIds,
+      away: startingAwayIds,
+    },
+    analytics: {
+      homeStats: {
+        possessionPct: 52,
+        shots: 14,
+        shotsOnTarget: 8,
+        fouls: 10,
+        yellowCards: 1,
+        redCards: 1,
+        penaltiesWon: 0,
+        penaltiesScored: 0,
+        saves: 5,
+      },
+      awayStats: {
+        possessionPct: 48,
+        shots: 15,
+        shotsOnTarget: 9,
+        fouls: 11,
+        yellowCards: 1,
+        redCards: 0,
+        penaltiesWon: 1,
+        penaltiesScored: 1,
+        saves: 4,
+      },
+      playerRatings: [],
+      mvpPlayerId: startingHomeIds[9],
+    },
+    timeline: [
+      { minute: 0, kind: 'kickoff', team: 'neutral', ballZone: 0, ballY: 0.5, text: 'Inicio', homeScore: 0, awayScore: 0 },
+      {
+        minute: 22,
+        kind: 'goal',
+        team: 'home',
+        ballZone: 0.94,
+        ballY: 0.48,
+        playerId: startingHomeIds[9],
+        playerName: patchedHomePlayers.find((p) => p.id === startingHomeIds[9])?.name ?? 'Delantero',
+        assistPlayerId: startingHomeIds[7],
+        text: 'Gol 1-0',
+        homeScore: 1,
+        awayScore: 0,
+      },
+      { minute: 45, kind: 'halftime', team: 'neutral', ballZone: 0, ballY: 0.5, text: 'Descanso', homeScore: 1, awayScore: 0 },
+      {
+        minute: 55,
+        kind: 'red_card',
+        team: 'home',
+        ballZone: 0,
+        ballY: 0.5,
+        playerId: sentOffOutfielder.id,
+        playerName: sentOffOutfielder.name,
+        slotIndex: 3,
+        text: `Roja directa para ${sentOffOutfielder.name}`,
+        homeScore: 1,
+        awayScore: 0,
+      },
+      {
+        minute: 62,
+        kind: 'injury',
+        team: 'home',
+        ballZone: -0.6,
+        ballY: 0.5,
+        playerId: starterGk.id,
+        playerName: 'Bruno César',
+        slotIndex: 0,
+        forcedSub: true,
+        text: 'Bruno César queda tocado. No puede seguir.',
+        homeScore: 1,
+        awayScore: 0,
+      },
+      {
+        minute: 62,
+        kind: 'substitution',
+        team: 'home',
+        ballZone: -0.6,
+        ballY: 0.5,
+        playerId: starterGk.id,
+        playerName: 'Bruno César',
+        subInPlayerId: subGkCandidate.id,
+        subInPlayerName: 'Tommaso Gallo',
+        slotIndex: 0,
+        text: 'Cambio automático: entra Tommaso Gallo por Bruno César.',
+        homeScore: 1,
+        awayScore: 0,
+      },
+      {
+        minute: 74,
+        kind: 'penalty_goal',
+        team: 'away',
+        ballZone: -0.95,
+        ballY: 0.5,
+        playerId: startingAwayIds[9],
+        playerName: awayPlayers.find((p) => p.id === startingAwayIds[9])?.name ?? 'Away FW',
+        keeperId: subGkCandidate.id,
+        keeperName: 'Tommaso Gallo',
+        isPenalty: true,
+        text: 'Penalti gol 1-1',
+        homeScore: 1,
+        awayScore: 1,
+      },
+      {
+        minute: 84,
+        kind: 'goal',
+        team: 'home',
+        ballZone: 0.94,
+        ballY: 0.5,
+        playerId: startingHomeIds[10],
+        playerName: patchedHomePlayers.find((p) => p.id === startingHomeIds[10])?.name ?? 'Extremo',
+        assistPlayerId: startingHomeIds[8],
+        text: 'Gol 2-1',
+        homeScore: 2,
+        awayScore: 1,
+      },
+      { minute: 94, kind: 'fulltime', team: 'neutral', ballZone: 0, ballY: 0.5, text: 'Final', homeScore: 2, awayScore: 1 },
+    ],
+  };
+
+  // Verify getActivePlayersAtMinute before & after 62'
+  const activeBefore62 = getActivePlayersAtMinute(
+    syntheticSubMatch.timeline,
+    homeClub,
+    patchedHomePlayers,
+    'home',
+    61,
+    startingHomeIds
+  );
+  assert.equal(activeBefore62.activeKeeper?.id, starterGk.id);
+  assert.ok(activeBefore62.inactiveIds.has(sentOffOutfielder.id));
+
+  const activeAt67 = getActivePlayersAtMinute(
+    syntheticSubMatch.timeline,
+    homeClub,
+    patchedHomePlayers,
+    'home',
+    67,
+    startingHomeIds
+  );
+  assert.equal(activeAt67.activeKeeper?.id, subGkCandidate.id, 'After 62\', Tommaso Gallo must be the active GK');
+  assert.ok(activeAt67.inactiveIds.has(starterGk.id), 'Bruno César must be marked inactive after 62\'');
+  assert.ok(!activeAt67.activePlayers.some((p) => p.id === starterGk.id));
+
+  // Verify across 20 seeds that NO visual event after minute 62 mentions Bruno César or sent-off player
+  let sawSubGkSave = false;
+  for (let s = 0; s < 20; s++) {
+    const variantMatch = { ...syntheticSubMatch, id: `m_sub_gk_62_${s}` };
+    const enriched = buildEnrichedVisualTimeline(
+      variantMatch,
+      variantMatch.timeline,
+      homeClub,
+      awayClub,
+      patchedHomePlayers,
+      awayPlayers
+    );
+    for (const ev of enriched) {
+      if (ev.minute > 62) {
+        assert.notEqual(ev.keeperId, starterGk.id, `Seed ${s}: subbed GK must NEVER be credited after 62'`);
+        assert.notEqual(ev.playerId, starterGk.id, `Seed ${s}: subbed GK must NEVER act after 62'`);
+        assert.ok(
+          !ev.text.includes('Bruno César'),
+          `Seed ${s}: event at ${ev.minute}' still mentions Bruno César: ${ev.text}`
+        );
+        if (ev.visualKind === 'chance_saved' && ev.team === 'away') {
+          assert.equal(ev.keeperId, subGkCandidate.id);
+          assert.ok(ev.text.includes('Tommaso Gallo'));
+          sawSubGkSave = true;
+        }
+      }
+      if (ev.minute > 55 && ev.isVisualDerived) {
+        assert.notEqual(ev.playerId, sentOffOutfielder.id, 'Sent-off player must never act after 55\'');
+      }
+    }
+  }
+  assert.equal(sawSubGkSave, true, 'Saves after GK substitution must credit Tommaso Gallo');
+
+  // ---------------------------------------------------------------------------
+  // 3 & 4. Full frame-by-frame 2.5D Physics: 2nd-half side flip, GK swap on pitch,
+  //        realistic shot zones (<= 28 u, 0% own half), 0 ball teleports & coherent set-piece buildup
+  // ---------------------------------------------------------------------------
+  const enrichedSub = buildEnrichedVisualTimeline(
+    syntheticSubMatch,
+    syntheticSubMatch.timeline,
+    homeClub,
+    awayClub,
+    patchedHomePlayers,
+    awayPlayers
+  );
+
+  const sim = createInitialMatchSimState({
+    matchKey: 'test_25d_full_invariants',
+    homeClub,
+    awayClub,
+    homePlayers: patchedHomePlayers,
+    awayPlayers,
+    homeLineupIds: startingHomeIds,
+    awayLineupIds: startingAwayIds,
+    timeline: enrichedSub,
+    isArcade: true,
+    matchDurationSec: 120,
+    initialMatchSec: 0,
+  });
+
+  // 1st half: Home defends left (x ~ 4.5), attacks right (+1)
+  assert.equal(sim.isSecondHalf, false);
+  assert.equal(getAttackDir(sim, 'home'), 1);
+  assert.ok(sim.home[0].x < 20, '1st half Home GK must defend left goal');
+  assert.ok(sim.away[0].x > 80, '1st half Away GK must defend right goal');
+  assert.equal(sim.home[0].surname, 'CÉSAR');
+
+  const dt = 1 / 60;
+  let clockSec = 0;
+  let verifiedSecondHalfFlip = false;
+  let verifiedPitchGkSwap = false;
+  let sawFulltime = false;
+
+  for (let frame = 0; frame < 60 * 210; frame++) {
+    const prevPhase = sim.phase;
+    const prevBx = sim.ball.x;
+    const prevBy = sim.ball.y;
+
+    const out = stepMatchSimulation(sim, dt, {
+      targetMatchSec: clockSec,
+      isPaused: false,
+    });
+    if (!out.holdMatchClock) {
+      clockSec = Math.min(120, clockSec + dt);
+    }
+
+    // Strict per-frame ball teleport check outside SET_PIECE_CUT
+    if (prevPhase !== 'SET_PIECE_CUT' && sim.phase !== 'SET_PIECE_CUT') {
+      const jump = Math.hypot(sim.ball.x - prevBx, sim.ball.y - prevBy);
+      assert.ok(
+        jump <= MAX_BALL_SPEED_U_PER_SEC * dt + 0.2,
+        `Frame ${frame}: illegal ball teleport ${jump.toFixed(2)} u in phase ${sim.phase} (mode ${sim.ball.mode})`
+      );
+    }
+
+    if (sim.isSecondHalf && sim.phase === 'LIVE_POSSESSION' && !verifiedSecondHalfFlip) {
+      assert.equal(getAttackDir(sim, 'home'), -1, '2nd half Home must attack LEFT (-1)');
+      assert.equal(getAttackDir(sim, 'away'), 1, '2nd half Away must attack RIGHT (+1)');
+      assert.ok(sim.home[0].x > 80, `2nd half Home GK must defend right goal (got x=${sim.home[0].x.toFixed(1)})`);
+      assert.ok(sim.away[0].x < 20, `2nd half Away GK must defend left goal (got x=${sim.away[0].x.toFixed(1)})`);
+      verifiedSecondHalfFlip = true;
+    }
+
+    if (sim.home[0].playerId === subGkCandidate.id) {
+      assert.equal(sim.home[0].surname, 'GALLO', 'Substituted GK must display GALLO surname on pitch');
+      assert.equal(
+        sim.home[0].appearanceKey,
+        getPlayerAppearance(subGkCandidate.avatarSeed).appearanceKey,
+        'Substituted GK must adopt Tommaso Gallo appearance 1:1'
+      );
+      verifiedPitchGkSwap = true;
+    }
+
+    if (out.goalOverlayEvent) {
+      triggerPostOverlayKickoff(sim, out.goalOverlayEvent.team === 'home' ? 'away' : 'home');
+    }
+    if (out.halftimeOverlayEvent) {
+      triggerPostOverlayKickoff(sim, 'away');
+    }
+    if (out.fulltimeReached) {
+      sawFulltime = true;
+      break;
+    }
+  }
+
+  assert.equal(sawFulltime, true, 'Full simulation must reach FULLTIME');
+  assert.equal(verifiedSecondHalfFlip, true, 'Must flip pitch sides cleanly after halftime');
+  assert.equal(verifiedPitchGkSwap, true, 'Must swap GK entity on pitch at 62\' to Tommaso Gallo');
+  assert.equal(sim.ballTeleportClamps, 0, 'Zero ball teleport clamps should be needed in live play');
+  assert.ok(sim.recordedShots.length >= 4, `Expected >= 4 recorded shots, got ${sim.recordedShots.length}`);
+  for (const shot of sim.recordedShots) {
+    assert.equal(shot.fromOwnHalf, false, `Shot (${shot.category} ${shot.minute}') fired from own half!`);
+    assert.ok(
+      shot.distToGoal <= 28.0,
+      `Shot (${shot.category} ${shot.minute}') fired from unrealistic distance ${shot.distToGoal.toFixed(1)} u (> 28 u)`
+    );
+  }
+  assert.ok(sim.recordedSetPieceCuts.length >= 1, 'Expected at least 1 set-piece cut (penalty/corner/FK)');
+  for (const cut of sim.recordedSetPieceCuts) {
+    assert.equal(
+      cut.hadPreBuildupInOppHalf,
+      true,
+      `Set-piece ${cut.kind} (${cut.minute}') jumped without buildup in opponent half!`
+    );
+    assert.ok(
+      cut.ballDistToOppGoalBeforeCut <= 36,
+      `Set-piece ${cut.kind} cut occurred too far from rival goal (${cut.ballDistToOppGoalBeforeCut.toFixed(1)} u)`
+    );
+  }
+
+  // Mid-game Classic sync join in 2nd half (minute ~65' -> 260s of 360s): starts already flipped + GK already Gallo!
+  const midSecondHalf = createInitialMatchSimState({
+    matchKey: 'test_mid_2nd_half',
+    homeClub,
+    awayClub,
+    homePlayers: patchedHomePlayers,
+    awayPlayers,
+    homeLineupIds: startingHomeIds,
+    awayLineupIds: startingAwayIds,
+    timeline: enrichedSub,
+    isArcade: false,
+    matchDurationSec: 360,
+    initialMatchSec: 260,
+  });
+  assert.equal(midSecondHalf.isSecondHalf, true, 'Mid-game join after 45\' must start in 2nd-half orientation');
+  assert.ok(midSecondHalf.home[0].x > 80, 'Mid-game 2nd-half Home GK must immediately defend right goal');
+  assert.equal(midSecondHalf.home[0].playerId, subGkCandidate.id, 'Mid-game join at 65\' must already have sub GK in goal');
+
+  // ---------------------------------------------------------------------------
+  // 5 & 6. Scorer distribution (Strikers/Wingers > Central Mids) + Set-Piece Goals (~15-22%)
+  // ---------------------------------------------------------------------------
+  let totalMatches = 0;
+  let totalGoals = 0;
+  let forwardGoals = 0; // DC, EI, ED
+  let centralMidGoals = 0; // MC, MCD
+  let nonPenaltyGoals = 0;
+  let cornerGoals = 0;
+  let freeKickGoals = 0;
+
+  const allPlayerById = new Map(lg.players.map((p) => [p.id, p]));
+  for (let i = 0; i < 80; i++) {
+    const cH = lg.clubs[i % lg.clubs.length];
+    const cA = lg.clubs[(i + 3 + Math.floor(i / lg.clubs.length)) % lg.clubs.length];
+    if (cH.id === cA.id) continue;
+    const pH = lg.players.filter((p) => p.ownerClubId === cH.id);
+    const pA = lg.players.filter((p) => p.ownerClubId === cA.id);
+    const baseMatch: MatchRecord = {
+      id: `m_dist_${i}`,
+      season: 1,
+      round: (i % 18) + 1,
+      homeClubId: cH.id,
+      awayClubId: cA.id,
+      scheduledAt: Date.now(),
+      status: 'scheduled',
+      homeScore: 0,
+      awayScore: 0,
+      timeline: [],
+    };
+    const simulated = simulateDeterministicMatch(baseMatch, cH, cA, pH, pA, 18);
+    totalMatches++;
+    totalGoals += simulated.homeScore + simulated.awayScore;
+
+    const enriched = buildEnrichedVisualTimeline(simulated, simulated.timeline, cH, cA, pH, pA);
+    for (const ev of enriched) {
+      if (ev.kind === 'goal' || ev.kind === 'penalty_goal') {
+        const scorer = ev.playerId ? allPlayerById.get(ev.playerId) : undefined;
+        if (scorer) {
+          if (scorer.position === 'DC' || scorer.position === 'EI' || scorer.position === 'ED') {
+            forwardGoals++;
+          } else if (scorer.position === 'MC' || scorer.position === 'MCD') {
+            centralMidGoals++;
+          }
+        }
+        if (ev.kind === 'goal' && !ev.isPenalty) {
+          nonPenaltyGoals++;
+          if (ev.setPieceGoalKind === 'corner_goal') cornerGoals++;
+          if (ev.setPieceGoalKind === 'free_kick_goal') freeKickGoals++;
+        }
+      }
+    }
+  }
+
+  const avgGoalsPerMatch = totalGoals / Math.max(1, totalMatches);
+  assert.ok(
+    avgGoalsPerMatch >= 1.6 && avgGoalsPerMatch <= 3.6,
+    `Average goals/match (${avgGoalsPerMatch.toFixed(2)}) drifted outside balanced range [1.6..3.6]`
+  );
+  assert.ok(
+    forwardGoals > centralMidGoals * 2.2,
+    `Forwards/Wingers (${forwardGoals}) must clearly outscore MC/MCD (${centralMidGoals})`
+  );
+  assert.ok(
+    forwardGoals / Math.max(1, totalGoals) >= 0.48,
+    `Forwards/Wingers should account for ~50%+ of goals (got ${((forwardGoals / Math.max(1, totalGoals)) * 100).toFixed(1)}%)`
+  );
+
+  const setPieceGoalRate = (cornerGoals + freeKickGoals) / Math.max(1, nonPenaltyGoals);
+  assert.ok(cornerGoals >= 1, `Expected corner_goal events in sample (got ${cornerGoals})`);
+  assert.ok(freeKickGoals >= 1, `Expected free_kick_goal events in sample (got ${freeKickGoals})`);
+  assert.ok(
+    setPieceGoalRate >= 0.1 && setPieceGoalRate <= 0.3,
+    `Set-piece goal rate ${(setPieceGoalRate * 100).toFixed(1)}% outside expected [10%..30%] band`
+  );
+});
+
+test('2.5D Match Director 30-match stress test: zero deadlocks, strict phase watchdogs, zero lost events & guaranteed 90+4\' fulltime', () => {
+  const lg = createDemoLeagueState('u_stress_30', 'Rubén', 'stress_30_matches_seed');
+  const formations = ['4-4-2', '3-5-2', '4-3-3', '4-2-3-1', '5-3-2'] as const;
+
+  let verifiedMatches = 0;
+  let verifiedLateGoalMatches = 0;
+
+  for (let m = 0; m < 30; m++) {
+    const rawHome = lg.clubs[m % lg.clubs.length];
+    const rawAway = lg.clubs[(m + 1 + Math.floor(m / lg.clubs.length)) % lg.clubs.length];
+    // Mix formations including the exact 4-4-2 vs 3-5-2 pair from the reported deadlock
+    const homeFormation = m % 3 === 0 ? '4-4-2' : formations[m % formations.length];
+    const awayFormation = m % 3 === 0 ? '3-5-2' : formations[(m + 2) % formations.length];
+    const homeClub = { ...rawHome, tactics: { ...rawHome.tactics, formation: homeFormation } };
+    const awayClub = { ...rawAway, tactics: { ...rawAway.tactics, formation: awayFormation } };
+    const homePlayers = lg.players.filter((p) => p.ownerClubId === homeClub.id);
+    const awayPlayers = lg.players.filter((p) => p.ownerClubId === awayClub.id);
+
+    const isArcade = m % 2 === 0;
+    const isReplay = m % 3 === 0;
+    const matchDurationSec = isArcade ? ARCADE_25D_MATCH_DURATION_SEC : CLASSIC_MATCH_DURATION_SEC;
+    const dt = m < 6 ? 1 / 60 : 1 / 30;
+
+    const baseMatch: MatchRecord = {
+      id: `m_stress_${m}`,
+      season: 1,
+      round: (m % 18) + 1,
+      homeClubId: homeClub.id,
+      awayClubId: awayClub.id,
+      scheduledAt: Date.now(),
+      status: 'scheduled',
+      homeScore: 0,
+      awayScore: 0,
+      timeline: [],
+    };
+    const simulated = simulateDeterministicMatch(baseMatch, homeClub, awayClub, homePlayers, awayPlayers, 18);
+
+    // Inject stress edge cases on a few matches: 63' goal + 93' injury-time goal + 78' red card + 62' sub
+    if (m % 6 === 0) {
+      const homeStarterIds = homeClub.tactics.starterIds.filter(Boolean) as string[];
+      const awayStarterIds = awayClub.tactics.starterIds.filter(Boolean) as string[];
+      const homeFwd = homePlayers.find((p) => homeStarterIds.includes(p.id) && p.position !== 'POR') ?? homePlayers[1];
+      const awayFwd = awayPlayers.find((p) => awayStarterIds.includes(p.id) && p.position !== 'POR') ?? awayPlayers[1];
+      const hScore = simulated.homeScore;
+      const aScore = simulated.awayScore;
+      const withoutFt = simulated.timeline.filter((e) => e.kind !== 'fulltime');
+      withoutFt.push(
+        {
+          minute: 63,
+          kind: 'goal',
+          team: 'home',
+          playerId: homeFwd.id,
+          ballZone: 0.9,
+          ballY: 0.48,
+          homeScore: hScore + 1,
+          awayScore: aScore,
+          text: `¡GOL de ${homeClub.clubName}! ${homeFwd.name} marca en el 63'.`,
+        },
+        {
+          minute: 78,
+          kind: 'yellow_card',
+          team: 'away',
+          playerId: awayFwd.id,
+          ballZone: 0.5,
+          ballY: 0.52,
+          homeScore: hScore + 1,
+          awayScore: aScore,
+          text: `Amarilla para ${awayFwd.name}.`,
+        },
+        {
+          minute: 93,
+          kind: 'goal',
+          team: 'away',
+          playerId: awayFwd.id,
+          ballZone: 0.1,
+          ballY: 0.54,
+          homeScore: hScore + 1,
+          awayScore: aScore + 1,
+          text: `¡GOL en el 93' de ${awayFwd.name}!`,
+        },
+        {
+          minute: TOTAL_MATCH_MINUTES,
+          kind: 'fulltime',
+          team: 'neutral',
+          ballZone: 0.5,
+          ballY: 0.5,
+          homeScore: hScore + 1,
+          awayScore: aScore + 1,
+          text: 'Final del partido.',
+        }
+      );
+      withoutFt.sort((a, b) => a.minute - b.minute);
+      simulated.timeline = withoutFt;
+      simulated.homeScore = hScore + 1;
+      simulated.awayScore = aScore + 1;
+      verifiedLateGoalMatches++;
+    }
+
+    const baseTimeline = isReplay
+      ? buildReplayTimelineForMatch(simulated, homeClub, awayClub)
+      : simulated.timeline;
+
+    const enriched = buildEnrichedVisualTimeline(
+      simulated,
+      baseTimeline,
+      homeClub,
+      awayClub,
+      homePlayers,
+      awayPlayers
+    );
+
+    const sim = createInitialMatchSimState({
+      matchKey: `stress_match_${m}`,
+      homeClub,
+      awayClub,
+      homePlayers,
+      awayPlayers,
+      timeline: enriched,
+      isArcade,
+      matchDurationSec,
+      initialMatchSec: 0,
+    });
+
+    let clockSec = 0;
+    let wallAfterFullSec = 0;
+    let sawFulltime = false;
+    let trapAnchorX = sim.ball.x;
+    let trapAnchorY = sim.ball.y;
+    let ballTrapSec = 0;
+    let maxBallTrapSec = 0;
+    let scrumSec = 0;
+    let maxScrumSec = 0;
+
+    // Max frames = enough for full match + pauses + goal holds (never infinite)
+    const maxFrames = Math.ceil((matchDurationSec + 80) / dt);
+    for (let f = 0; f < maxFrames; f++) {
+      const out = stepMatchSimulation(sim, dt, {
+        targetMatchSec: clockSec,
+        isPaused: false,
+      });
+
+      if (!out.holdMatchClock) {
+        clockSec = Math.min(matchDurationSec, clockSec + dt);
+      }
+      if (clockSec >= matchDurationSec) {
+        wallAfterFullSec += dt;
+      }
+
+      if (out.goalOverlayEvent) {
+        triggerPostOverlayKickoff(sim, out.goalOverlayEvent.team === 'home' ? 'away' : 'home');
+      }
+      if (out.halftimeOverlayEvent) {
+        triggerPostOverlayKickoff(sim, 'away');
+      }
+      if (out.fulltimeReached) {
+        sawFulltime = true;
+        break;
+      }
+
+      // Active play anti-scrum / trapped-ball telemetry (outside goal/halftime pauses & cuts)
+      const isActivePlay =
+        sim.phase === 'LIVE_POSSESSION' ||
+        sim.phase === 'EVENT_BUILDUP' ||
+        sim.phase === 'EVENT_CLIMAX';
+      if (isActivePlay) {
+        if (Math.hypot(sim.ball.x - trapAnchorX, sim.ball.y - trapAnchorY) >= 3.0) {
+          trapAnchorX = sim.ball.x;
+          trapAnchorY = sim.ball.y;
+          ballTrapSec = 0;
+        } else {
+          ballTrapSec += dt;
+          if (ballTrapSec > maxBallTrapSec) maxBallTrapSec = ballTrapSec;
+        }
+
+        let playersNearBall = 0;
+        for (const ent of sim.home) {
+          if (ent.active && Math.hypot(ent.x - sim.ball.x, ent.y - sim.ball.y) < 4.5) {
+            playersNearBall++;
+          }
+        }
+        for (const ent of sim.away) {
+          if (ent.active && Math.hypot(ent.x - sim.ball.x, ent.y - sim.ball.y) < 4.5) {
+            playersNearBall++;
+          }
+        }
+        if (playersNearBall >= 4) {
+          scrumSec += dt;
+          if (scrumSec > maxScrumSec) maxScrumSec = scrumSec;
+        } else {
+          scrumSec = 0;
+        }
+      } else {
+        trapAnchorX = sim.ball.x;
+        trapAnchorY = sim.ball.y;
+        ballTrapSec = 0;
+        scrumSec = 0;
+      }
+    }
+
+    // 1. Guaranteed fulltime within durationSec + 4s
+    assert.equal(
+      sawFulltime,
+      true,
+      `Match ${m} (${homeFormation} vs ${awayFormation}, ${isArcade ? 'Arcade' : 'Classic'}): hung without reaching FULLTIME!`
+    );
+    assert.ok(
+      wallAfterFullSec <= WATCHDOG_OVERTIME_GOAL_GRACE_SEC + 0.35,
+      `Match ${m}: fulltime took ${wallAfterFullSec.toFixed(2)}s past durationSec (limit <= 4.0s)`
+    );
+
+    // 2. All official goals, penalties & cards emitted before fulltime (zero lost events)
+    enriched.forEach((ev, idx) => {
+      if (
+        !ev.isVisualDerived &&
+        (ev.kind === 'goal' ||
+          ev.kind === 'penalty_goal' ||
+          ev.kind === 'penalty_missed' ||
+          ev.kind === 'yellow_card' ||
+          ev.kind === 'red_card')
+      ) {
+        const id = getVisualEventId(ev, idx);
+        assert.ok(
+          sim.revealedIds.has(id),
+          `Match ${m}: official ${ev.kind} at ${ev.minute}' was NEVER revealed before fulltime!`
+        );
+      }
+    });
+
+    // 3. Strict phase watchdog limits never exceeded
+    const buildupCeiling = (isArcade ? WATCHDOG_BUILDUP_ARCADE_SEC : WATCHDOG_BUILDUP_CLASSIC_SEC) + 0.1;
+    assert.ok(
+      sim.maxPhaseDurations.SET_PIECE_CUT <= WATCHDOG_SET_PIECE_CUT_SEC + 0.1,
+      `Match ${m}: SET_PIECE_CUT exceeded watchdog (${sim.maxPhaseDurations.SET_PIECE_CUT.toFixed(2)}s)`
+    );
+    assert.ok(
+      sim.maxPhaseDurations.SET_PIECE_EXECUTE <= WATCHDOG_SET_PIECE_EXECUTE_SEC + 0.1,
+      `Match ${m}: SET_PIECE_EXECUTE exceeded watchdog (${sim.maxPhaseDurations.SET_PIECE_EXECUTE.toFixed(2)}s)`
+    );
+    assert.ok(
+      sim.maxPhaseDurations.EVENT_BUILDUP <= buildupCeiling,
+      `Match ${m}: EVENT_BUILDUP exceeded watchdog (${sim.maxPhaseDurations.EVENT_BUILDUP.toFixed(2)}s > ${buildupCeiling.toFixed(2)}s)`
+    );
+    assert.ok(
+      sim.maxPhaseDurations.EVENT_CLIMAX <= WATCHDOG_CLIMAX_SEC + 0.1,
+      `Match ${m}: EVENT_CLIMAX exceeded watchdog (${sim.maxPhaseDurations.EVENT_CLIMAX.toFixed(2)}s)`
+    );
+    assert.ok(
+      sim.maxPhaseDurations.EVENT_RESOLUTION <= WATCHDOG_RESOLUTION_SEC + 0.1,
+      `Match ${m}: EVENT_RESOLUTION exceeded watchdog (${sim.maxPhaseDurations.EVENT_RESOLUTION.toFixed(2)}s)`
+    );
+
+    // 4. Anti-scrum & trapped ball invariant: never stuck >= 8s in < 3 u radius or >= 4 players piled up
+    assert.ok(
+      maxBallTrapSec < 8.0,
+      `Match ${m}: ball stayed trapped within < 3 u for ${maxBallTrapSec.toFixed(2)}s (>= 8s)!`
+    );
+    assert.ok(
+      maxScrumSec < 8.0,
+      `Match ${m}: >= 4 players stayed piled on the ball for ${maxScrumSec.toFixed(2)}s (>= 8s)!`
+    );
+
+    // 5. Preserve 0-teleport ball invariant across all 30 matches
+    assert.equal(
+      sim.ballTeleportClamps,
+      0,
+      `Match ${m}: ${sim.ballTeleportClamps} illegal ball teleport clamp(s) occurred!`
+    );
+
+    verifiedMatches++;
+  }
+
+  assert.equal(verifiedMatches, 30, 'All 30/30 stress matches must complete cleanly');
+  assert.ok(verifiedLateGoalMatches >= 5, 'Must include late 93\' injury-time goal stress matches');
 });

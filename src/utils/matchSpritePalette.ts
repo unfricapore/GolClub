@@ -1,4 +1,9 @@
-import type { Club } from '../types/game';
+import type { Club, Player } from '../types/game';
+import {
+  getAppearanceByKey,
+  getPlayerAppearance,
+  type PlayerAppearance,
+} from './playerAppearance';
 
 /**
  * ============================================================================
@@ -86,10 +91,24 @@ export interface MatchSpriteBank {
   goalIdle: HTMLImageElement;
   goalScored: HTMLImageElement;
   ball: HTMLImageElement;
-  homeOutfield: Record<0 | 1 | 2 | 3, Record<OutfieldSpriteKey, HTMLCanvasElement>>;
-  awayOutfield: Record<0 | 1 | 2 | 3, Record<OutfieldSpriteKey, HTMLCanvasElement>>;
-  homeGk: Record<GkSpriteKey, HTMLCanvasElement>;
-  awayGk: Record<GkSpriteKey, HTMLCanvasElement>;
+  /** Pre-recolored outfield frames keyed by `${skinIndex}_${hairIndex}` appearanceKey */
+  homeOutfieldByAppearance: Record<string, Record<OutfieldSpriteKey, HTMLCanvasElement>>;
+  awayOutfieldByAppearance: Record<string, Record<OutfieldSpriteKey, HTMLCanvasElement>>;
+  /** Pre-recolored GK frames keyed by `${skinIndex}_${hairIndex}` appearanceKey */
+  homeGkByAppearance: Record<string, Record<GkSpriteKey, HTMLCanvasElement>>;
+  awayGkByAppearance: Record<string, Record<GkSpriteKey, HTMLCanvasElement>>;
+  /** Zero-allocation cached lookup for any outfield player appearanceKey */
+  getOutfieldSprite: (
+    team: 'home' | 'away',
+    appearanceKey: string,
+    key: OutfieldSpriteKey
+  ) => HTMLCanvasElement;
+  /** Zero-allocation cached lookup for any goalkeeper appearanceKey */
+  getGkSprite: (
+    team: 'home' | 'away',
+    appearanceKey: string,
+    key: GkSpriteKey
+  ) => HTMLCanvasElement;
   refRun: Record<RefRunSpriteKey, HTMLCanvasElement>;
   refYellowCard: HTMLImageElement;
   refRedCard: HTMLCanvasElement;
@@ -277,44 +296,50 @@ export function resolveMatchKitPalette(
 }
 
 /**
- * Deterministic 0..3 skin/hair visual variant from `player.avatarSeed`
- * so the 22 players on the pitch show natural diversity without looking like clones.
+ * Returns the canonical skin & hair appearance for a 2.5D pitch sprite directly
+ * from the shared `playerAppearance` single source of truth (1:1 with `PlayerAvatar.tsx`).
+ */
+export function getPlayerSpriteAppearance(avatarSeed: string | undefined): PlayerAppearance {
+  return getPlayerAppearance(avatarSeed);
+}
+
+/**
+ * Legacy deterministic 0..3 bucket derived from canonical `PlayerAppearance` skin index.
+ * Kept exported for backwards compatibility with existing callers/tests.
  */
 export function getPlayerVisualVariant(avatarSeed: string): 0 | 1 | 2 | 3 {
-  let h = 2166136261;
-  for (let i = 0; i < avatarSeed.length; i++) {
-    h ^= avatarSeed.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return (Math.abs(h) % 4) as 0 | 1 | 2 | 3;
+  const app = getPlayerAppearance(avatarSeed);
+  return Math.min(3, Math.floor((app.skinIndex * 4) / 6)) as 0 | 1 | 2 | 3;
 }
 
 /**
  * Remaps a source pixel's luminance onto a target hex color while preserving
- * 32-bit pixel-art 3-tone shading (even for very light white or very dark black kits).
+ * 32-bit pixel-art 3-tone shading (even for very light white or very dark black kits/skin/hair).
  */
 function remapColorPreservingShading(
   srcLum: number,
   srcBaseLum: number,
   targetH: number,
   targetS: number,
-  targetL: number
+  targetL: number,
+  minTargetL = 0.16,
+  maxTargetL = 0.89
 ): [number, number, number] {
   // Normalize shading delta around the chroma's neutral midtone
   const delta = srcLum - srcBaseLum;
   // Compress extreme dark/light targets slightly so shading bands remain clearly visible
-  const clampedTargetL = Math.max(0.16, Math.min(0.89, targetL));
-  const shadeStrength = clampedTargetL > 0.8 || clampedTargetL < 0.22 ? 0.55 : 0.85;
-  const outL = Math.max(0.08, Math.min(0.97, clampedTargetL + delta * shadeStrength));
+  const clampedTargetL = Math.max(minTargetL, Math.min(maxTargetL, targetL));
+  const shadeStrength = clampedTargetL > 0.82 || clampedTargetL < 0.22 ? 0.58 : 0.86;
+  const outL = Math.max(0.06, Math.min(0.97, clampedTargetL + delta * shadeStrength));
   // Desaturate highlights slightly when target is bright/white
-  const outS = targetS < 0.08 ? targetS : Math.min(1, targetS * (outL > 0.82 ? 0.72 : 1.0));
+  const outS = targetS < 0.08 ? targetS : Math.min(1, targetS * (outL > 0.85 ? 0.78 : 1.0));
   return hslToRgb(targetH, outS, outL);
 }
 
 interface RecolorOptions {
   primaryHex: string;
   secondaryHex: string;
-  skinHairVariant?: 0 | 1 | 2 | 3;
+  appearance?: Pick<PlayerAppearance, 'skinTone' | 'hairColor'>;
   isRefereeLive?: boolean;
   refereeCardToRed?: boolean;
 }
@@ -341,7 +366,8 @@ function recolorSpriteToCanvas(
   const [refShortH, refShortS, refShortL] = rgbToHsl(...parseHexRgb('#263038'));
   const [redH, redS, redL] = rgbToHsl(...parseHexRgb('#EF4444'));
 
-  const variant = opts.skinHairVariant ?? 0;
+  const skinHsl = opts.appearance ? rgbToHsl(...parseHexRgb(opts.appearance.skinTone)) : null;
+  const hairHsl = opts.appearance ? rgbToHsl(...parseHexRgb(opts.appearance.hairColor)) : null;
 
   for (let i = 0; i < d.length; i += 4) {
     const a = d[i + 3];
@@ -394,53 +420,34 @@ function recolorSpriteToCanvas(
       continue;
     }
 
-    // 3. Subtle natural skin & hair variants (keeping GK gloves, dark outlines & boots untouched)
-    if (variant !== 0 && hue >= 12 && hue <= 44 && sat >= 0.18 && sat <= 0.85) {
-      if (lum >= 0.42 && lum <= 0.84) {
-        // Skin tone variation
-        let nextH = hue;
-        let nextS = sat;
-        let nextL = lum;
-        if (variant === 1) {
-          // Fairer warm skin
-          nextH = Math.min(40, hue + 2);
-          nextS = Math.max(0.24, sat * 0.82);
-          nextL = Math.min(0.88, lum + 0.09);
-        } else if (variant === 2) {
-          // Sun-kissed olive/tan
-          nextH = Math.max(18, hue - 2);
-          nextS = Math.min(0.85, sat * 1.05);
-          nextL = Math.max(0.32, lum - 0.08);
-        } else if (variant === 3) {
-          // Deep warm brown skin
-          nextH = Math.max(16, hue - 4);
-          nextS = Math.max(0.26, sat * 0.86);
-          nextL = Math.max(0.20, lum - 0.24);
-        }
-        const [nr, ng, nb] = hslToRgb(nextH, nextS, nextL);
+    // 3. Exact 1:1 PlayerAvatar skin tone & hair color tinting (preserving 32-bit 3-tone shading,
+    //    white GK gloves [sat < 0.14], dark pixel outlines [lum < 0.12] & black boots)
+    if (skinHsl && hairHsl && hue >= 10 && hue <= 46 && sat >= 0.15 && sat <= 0.88) {
+      if (lum >= 0.40 && lum <= 0.86) {
+        // Face, neck & arms -> exact PlayerAvatar skinTone with 3-tone shading
+        const [nr, ng, nb] = remapColorPreservingShading(
+          lum,
+          0.65,
+          skinHsl[0],
+          skinHsl[1],
+          skinHsl[2],
+          0.17,
+          0.91
+        );
         d[i] = nr;
         d[i + 1] = ng;
         d[i + 2] = nb;
-      } else if (lum >= 0.13 && lum < 0.38) {
-        // Hair tone variation
-        let nextH = hue;
-        let nextS = sat;
-        let nextL = lum;
-        if (variant === 1) {
-          // Golden/light brown hair
-          nextH = 38;
-          nextS = Math.min(0.68, sat + 0.18);
-          nextL = Math.min(0.56, lum + 0.19);
-        } else if (variant === 2) {
-          // Deep espresso / jet black hair
-          nextS = sat * 0.45;
-          nextL = Math.max(0.10, lum - 0.08);
-        } else if (variant === 3) {
-          // Natural black hair
-          nextS = sat * 0.35;
-          nextL = Math.max(0.09, lum - 0.10);
-        }
-        const [nr, ng, nb] = hslToRgb(nextH, nextS, nextL);
+      } else if (lum >= 0.12 && lum < 0.40) {
+        // Hair -> exact PlayerAvatar hairColor with 3-tone shading (black/espresso/brown/blonde/ginger/silver)
+        const [nr, ng, nb] = remapColorPreservingShading(
+          lum,
+          0.26,
+          hairHsl[0],
+          hairHsl[1],
+          hairHsl[2],
+          0.09,
+          0.68
+        );
         d[i] = nr;
         d[i + 1] = ng;
         d[i + 2] = nb;
@@ -492,42 +499,114 @@ export function loadMatchVisualAssets(): Promise<RawMatchAssets> {
 }
 
 /**
- * Builds the complete pre-recolored offscreen <canvas> sprite bank for one match.
- * Called once when MatchPitchCanvas mounts or clubs change — 0 per-frame allocations!
+ * Builds the complete pre-recolored offscreen <canvas> sprite bank for one match,
+ * keyed by exact canonical `PlayerAppearance` (`${skinIndex}_${hairIndex}`) for all
+ * home/away squad players (including bench substitutes & goalkeepers) — 0 per-frame allocations!
  */
 export function buildMatchSpriteBank(
   raw: RawMatchAssets,
   homeClub: Club,
-  awayClub: Club
+  awayClub: Club,
+  homePlayers: Player[] = [],
+  awayPlayers: Player[] = []
 ): MatchSpriteBank {
   const kits = resolveMatchKitPalette(homeClub, awayClub);
 
-  const buildOutfieldSet = (primaryHex: string, secondaryHex: string) => {
-    const result = {} as Record<0 | 1 | 2 | 3, Record<OutfieldSpriteKey, HTMLCanvasElement>>;
-    for (const v of [0, 1, 2, 3] as const) {
-      const frames = {} as Record<OutfieldSpriteKey, HTMLCanvasElement>;
-      for (const k of OUTFIELD_KEYS) {
-        frames[k] = recolorSpriteToCanvas(raw.sprites[k], {
-          primaryHex,
-          secondaryHex,
-          skinHairVariant: v,
-        });
-      }
-      result[v] = frames;
+  const bakeOutfieldForKey = (
+    primaryHex: string,
+    secondaryHex: string,
+    appearanceKey: string
+  ): Record<OutfieldSpriteKey, HTMLCanvasElement> => {
+    const app = getAppearanceByKey(appearanceKey);
+    const frames = {} as Record<OutfieldSpriteKey, HTMLCanvasElement>;
+    for (const k of OUTFIELD_KEYS) {
+      frames[k] = recolorSpriteToCanvas(raw.sprites[k], {
+        primaryHex,
+        secondaryHex,
+        appearance: app,
+      });
     }
-    return result;
+    return frames;
   };
 
-  const buildGkSet = (gkPrimary: string, gkSecondary: string) => {
+  const bakeGkForKey = (
+    gkPrimary: string,
+    gkSecondary: string,
+    appearanceKey: string
+  ): Record<GkSpriteKey, HTMLCanvasElement> => {
+    const app = getAppearanceByKey(appearanceKey);
     const frames = {} as Record<GkSpriteKey, HTMLCanvasElement>;
     for (const k of GK_KEYS) {
       frames[k] = recolorSpriteToCanvas(raw.sprites[k], {
         primaryHex: gkPrimary,
         secondaryHex: gkSecondary,
-        skinHairVariant: 0,
+        appearance: app,
       });
     }
     return frames;
+  };
+
+  const homeOutfieldByAppearance: Record<string, Record<OutfieldSpriteKey, HTMLCanvasElement>> = {};
+  const awayOutfieldByAppearance: Record<string, Record<OutfieldSpriteKey, HTMLCanvasElement>> = {};
+  const homeGkByAppearance: Record<string, Record<GkSpriteKey, HTMLCanvasElement>> = {};
+  const awayGkByAppearance: Record<string, Record<GkSpriteKey, HTMLCanvasElement>> = {};
+
+  const collectKeys = (players: Player[], fallbackPrefix: string): string[] => {
+    const set = new Set<string>();
+    for (const p of players) {
+      set.add(getPlayerAppearance(p.avatarSeed).appearanceKey);
+    }
+    if (set.size === 0) {
+      set.add(getPlayerAppearance(`${fallbackPrefix}_default`).appearanceKey);
+    }
+    return Array.from(set);
+  };
+
+  for (const key of collectKeys(homePlayers, homeClub.id)) {
+    homeOutfieldByAppearance[key] = bakeOutfieldForKey(kits.home.primary, kits.home.secondary, key);
+  }
+  for (const key of collectKeys(awayPlayers, awayClub.id)) {
+    awayOutfieldByAppearance[key] = bakeOutfieldForKey(kits.away.primary, kits.away.secondary, key);
+  }
+
+  // Pre-bake GK sprites for goalkeepers (and any possible emergency sub GK on demand)
+  const homeGkPlayers = homePlayers.filter((p) => p.position === 'POR');
+  const awayGkPlayers = awayPlayers.filter((p) => p.position === 'POR');
+  for (const key of collectKeys(homeGkPlayers.length > 0 ? homeGkPlayers : homePlayers.slice(0, 1), `${homeClub.id}_gk`)) {
+    homeGkByAppearance[key] = bakeGkForKey(kits.home.gkPrimary, kits.home.gkSecondary, key);
+  }
+  for (const key of collectKeys(awayGkPlayers.length > 0 ? awayGkPlayers : awayPlayers.slice(0, 1), `${awayClub.id}_gk`)) {
+    awayGkByAppearance[key] = bakeGkForKey(kits.away.gkPrimary, kits.away.gkSecondary, key);
+  }
+
+  const getOutfieldSprite = (
+    team: 'home' | 'away',
+    appearanceKey: string,
+    key: OutfieldSpriteKey
+  ): HTMLCanvasElement => {
+    const cache = team === 'home' ? homeOutfieldByAppearance : awayOutfieldByAppearance;
+    let set = cache[appearanceKey];
+    if (!set) {
+      const k = team === 'home' ? kits.home : kits.away;
+      set = bakeOutfieldForKey(k.primary, k.secondary, appearanceKey);
+      cache[appearanceKey] = set;
+    }
+    return set[key];
+  };
+
+  const getGkSprite = (
+    team: 'home' | 'away',
+    appearanceKey: string,
+    key: GkSpriteKey
+  ): HTMLCanvasElement => {
+    const cache = team === 'home' ? homeGkByAppearance : awayGkByAppearance;
+    let set = cache[appearanceKey];
+    if (!set) {
+      const k = team === 'home' ? kits.home : kits.away;
+      set = bakeGkForKey(k.gkPrimary, k.gkSecondary, appearanceKey);
+      cache[appearanceKey] = set;
+    }
+    return set[key];
   };
 
   const refRun = {} as Record<RefRunSpriteKey, HTMLCanvasElement>;
@@ -535,7 +614,6 @@ export function buildMatchSpriteBank(
     refRun[k] = recolorSpriteToCanvas(raw.sprites[k], {
       primaryHex: '#232B32',
       secondaryHex: '#FACC15',
-      skinHairVariant: 0,
       isRefereeLive: true,
     });
   }
@@ -552,10 +630,12 @@ export function buildMatchSpriteBank(
     goalIdle: raw.goalIdle,
     goalScored: raw.goalScored,
     ball: raw.sprites.ball,
-    homeOutfield: buildOutfieldSet(kits.home.primary, kits.home.secondary),
-    awayOutfield: buildOutfieldSet(kits.away.primary, kits.away.secondary),
-    homeGk: buildGkSet(kits.home.gkPrimary, kits.home.gkSecondary),
-    awayGk: buildGkSet(kits.away.gkPrimary, kits.away.gkSecondary),
+    homeOutfieldByAppearance,
+    awayOutfieldByAppearance,
+    homeGkByAppearance,
+    awayGkByAppearance,
+    getOutfieldSprite,
+    getGkSprite,
     refRun,
     refYellowCard: raw.sprites.ref_card,
     refRedCard,

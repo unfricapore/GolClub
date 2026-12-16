@@ -1,5 +1,6 @@
 import type { Club, MatchEvent, MatchRecord, Player } from '../types/game';
 import { createSeededRng } from './generators';
+import { getPositionLine } from './calculations';
 
 /**
  * ============================================================================
@@ -11,7 +12,11 @@ import { createSeededRng } from './generators';
  * - NEVER gets written to Firestore (`syncCodec.ts` stays 0 bytes heavier).
  * - Adds 5..9 suspenseful non-goal chances coherent with the match's `shots`
  *   and `shotsOnTarget` (paradones, palos/largueros, ocasiones claras, córners
- *   y faltas frontales) so every match feels alive and unpredictable.
+ *   y faltas frontales) strictly respecting substitutions & red cards at every
+ *   minute (`getActivePlayersAtMinute`).
+ * - Deterministically classifies ~15%–22% of real non-penalty goals as set-piece
+ *   goals (`corner_goal` / `free_kick_goal`) so corners & free kicks carry real
+ *   goal suspense in the 2.5D broadcast without altering match scores.
  */
 
 export type VisualChanceKind =
@@ -21,9 +26,22 @@ export type VisualChanceKind =
   | 'corner'
   | 'free_kick';
 
+export type SetPieceGoalKind = 'corner_goal' | 'free_kick_goal';
+
 export interface VisualMatchEvent extends MatchEvent {
   visualKind?: VisualChanceKind;
+  /** Purely visual classification for ~15-22% of real non-penalty goals (0 score impact) */
+  setPieceGoalKind?: SetPieceGoalKind;
   isVisualDerived?: boolean;
+}
+
+export interface ActiveLineupAtMinute {
+  slots: (Player | null)[];
+  slotIds: (string | null)[];
+  activePlayers: Player[];
+  activeOutfield: Player[];
+  activeKeeper: Player | undefined;
+  inactiveIds: Set<string>;
 }
 
 const SAVE_LINES = [
@@ -63,46 +81,181 @@ const FREE_KICK_LINES = [
     `Oportunidad a balón parado para ${clubName}: ${taker} perfila un disparo por encima de la barrera.`,
 ];
 
-function pickTeamActor(
+/**
+ * Reconstructs the exact 11 on-pitch players (slots 0..10), active goalkeeper,
+ * active outfielders, and excluded (subbed-off or sent-off) player IDs for `team`
+ * at a given `minute` by processing all substitutions, forced injuries, and red
+ * cards chronologically up to `minute`.
+ */
+export function getActivePlayersAtMinute(
+  timeline: MatchEvent[],
   club: Club,
-  players: Player[],
+  clubPlayers: Player[],
+  team: 'home' | 'away',
+  minute: number,
+  startingLineupIds?: (string | null)[]
+): ActiveLineupAtMinute {
+  const byId = new Map(clubPlayers.map((p) => [p.id, p]));
+  const baseIds: (string | null)[] = startingLineupIds
+    ? Array.from({ length: 11 }, (_, i) => startingLineupIds[i] ?? null)
+    : Array.from({ length: 11 }, (_, i) => club.tactics.starterIds[i] ?? null);
+
+  const slotIds: (string | null)[] = [...baseIds];
+  const inactiveIds = new Set<string>();
+
+  const findSlotIndex = (ev: MatchEvent): number => {
+    if (typeof ev.slotIndex === 'number' && ev.slotIndex >= 0 && ev.slotIndex < 11) {
+      return ev.slotIndex;
+    }
+    if (ev.playerId) {
+      const idx = slotIds.indexOf(ev.playerId);
+      if (idx >= 0) return idx;
+    }
+    return -1;
+  };
+
+  for (const ev of timeline) {
+    if (ev.minute > minute) continue;
+    if (ev.team !== team) continue;
+
+    if (ev.kind === 'red_card') {
+      if (ev.playerId) inactiveIds.add(ev.playerId);
+      const idx = findSlotIndex(ev);
+      if (idx >= 0) slotIds[idx] = null;
+    } else if (ev.kind === 'injury' && ev.forcedSub) {
+      if (ev.playerId) inactiveIds.add(ev.playerId);
+      const idx = findSlotIndex(ev);
+      if (idx >= 0) slotIds[idx] = null;
+    } else if (ev.kind === 'substitution') {
+      if (ev.playerId) inactiveIds.add(ev.playerId);
+      const idx = findSlotIndex(ev);
+      if (ev.subInPlayerId) {
+        inactiveIds.delete(ev.subInPlayerId);
+        if (idx >= 0) {
+          slotIds[idx] = ev.subInPlayerId;
+        } else {
+          const emptyIdx = slotIds.indexOf(null);
+          if (emptyIdx >= 0) slotIds[emptyIdx] = ev.subInPlayerId;
+        }
+      }
+    }
+  }
+
+  const slots: (Player | null)[] = slotIds.map((id) =>
+    id && !inactiveIds.has(id) ? byId.get(id) ?? null : null
+  );
+  const activePlayers = slots.filter((p): p is Player => p !== null);
+  const activeKeeper =
+    slots[0] ??
+    activePlayers.find((p) => p.position === 'POR') ??
+    activePlayers[0];
+  const activeOutfieldRaw = slots
+    .slice(1)
+    .filter((p): p is Player => p !== null && p.id !== activeKeeper?.id);
+  const activeOutfield =
+    activeOutfieldRaw.length > 0
+      ? activeOutfieldRaw
+      : activePlayers.filter((p) => p.id !== activeKeeper?.id);
+
+  return {
+    slots,
+    slotIds,
+    activePlayers,
+    activeOutfield,
+    activeKeeper,
+    inactiveIds,
+  };
+}
+
+function pickWeightedVisualActor(
+  active: ActiveLineupAtMinute,
   rng: () => number,
   preferAttackers: boolean
 ): Player | undefined {
-  const starterSet = new Set(club.tactics.starterIds);
-  const starters = players.filter((p) => starterSet.has(p.id) && p.position !== 'POR');
-  const pool = starters.length > 0 ? starters : players.filter((p) => p.position !== 'POR');
-  if (pool.length === 0) return players[0];
+  const pool = active.activeOutfield.length > 0 ? active.activeOutfield : active.activePlayers;
+  if (pool.length === 0) return undefined;
   if (!preferAttackers) {
     return pool[Math.floor(rng() * pool.length)];
   }
-  const attackers = pool.filter(
-    (p) =>
-      p.position === 'DC' ||
-      p.position === 'EI' ||
-      p.position === 'ED' ||
-      p.position === 'MCO' ||
-      p.position === 'MI' ||
-      p.position === 'MD'
+  const forwards = pool.filter(
+    (p) => p.position === 'DC' || p.position === 'EI' || p.position === 'ED'
   );
-  const weighted = attackers.length > 0 && rng() < 0.78 ? attackers : pool;
-  return weighted[Math.floor(rng() * weighted.length)];
+  const attackingMids = pool.filter(
+    (p) => p.position === 'MCO' || p.position === 'MI' || p.position === 'MD'
+  );
+  const r = rng();
+  if (forwards.length > 0 && r < 0.62) {
+    return forwards[Math.floor(rng() * forwards.length)];
+  }
+  if (attackingMids.length > 0 && r < 0.86) {
+    return attackingMids[Math.floor(rng() * attackingMids.length)];
+  }
+  return pool[Math.floor(rng() * pool.length)];
 }
 
-function pickTeamKeeper(club: Club, players: Player[]): Player | undefined {
-  const firstId = club.tactics.starterIds[0];
-  return (
-    players.find((p) => p.id === firstId) ??
-    players.find((p) => p.position === 'POR') ??
-    players[0]
+function pickVisualSetPieceTaker(
+  active: ActiveLineupAtMinute,
+  rng: () => number,
+  excludeId?: string
+): Player | undefined {
+  const pool = active.activeOutfield.filter((p) => p.id !== excludeId);
+  if (pool.length === 0) return active.activeOutfield[0] ?? active.activePlayers[0];
+  const specialists = pool.filter(
+    (p) =>
+      p.position === 'MCO' ||
+      p.position === 'MI' ||
+      p.position === 'MD' ||
+      p.position === 'EI' ||
+      p.position === 'ED' ||
+      p.position === 'MC'
   );
+  const targetPool = specialists.length > 0 && rng() < 0.85 ? specialists : pool;
+  return targetPool[Math.floor(rng() * targetPool.length)];
 }
 
 /**
- * Deterministically enriches `baseTimeline` with 5..9 visual suspense events
- * (`chance_saved`, `woodwork`, `chance_missed`, `corner`, `free_kick`) aligned
- * with the match's persisted shots/shotsOnTarget while strictly avoiding collisions
- * with real goals, cards, injuries, halftime, or fulltime.
+ * Deterministically classifies ~15-22% of real non-penalty goals as `corner_goal`
+ * or `free_kick_goal` based on scorer position & visual sub-seed (never alters score!).
+ */
+function classifySetPieceGoal(
+  ev: MatchEvent,
+  scorer: Player | undefined,
+  rng: () => number
+): SetPieceGoalKind | undefined {
+  if (ev.kind !== 'goal' || ev.isPenalty) return undefined;
+  const pos = scorer?.position;
+  const line = pos ? getPositionLine(pos) : 'DEL';
+
+  let cornerProb = 0.12;
+  let fkProb = 0.05;
+
+  if (line === 'DEF' || pos === 'MCD') {
+    // Center backs & holding mids score predominantly from corners
+    cornerProb = 0.42;
+    fkProb = 0.04;
+  } else if (pos === 'MCO' || pos === 'MI' || pos === 'MD' || pos === 'MC') {
+    cornerProb = ev.assistPlayerId ? 0.11 : 0.06;
+    fkProb = ev.assistPlayerId ? 0.08 : 0.18;
+  } else if (pos === 'EI' || pos === 'ED') {
+    cornerProb = ev.assistPlayerId ? 0.1 : 0.06;
+    fkProb = ev.assistPlayerId ? 0.08 : 0.14;
+  } else if (pos === 'DC') {
+    cornerProb = ev.assistPlayerId ? 0.14 : 0.08;
+    fkProb = ev.assistPlayerId ? 0.02 : 0.06;
+  }
+
+  const roll = rng();
+  if (roll < cornerProb) return 'corner_goal';
+  if (roll < cornerProb + fkProb) return 'free_kick_goal';
+  return undefined;
+}
+
+/**
+ * Deterministically enriches `baseTimeline` with:
+ * 1. 5..9 visual suspense events (`chance_saved`, `woodwork`, `chance_missed`, `corner`,
+ *    `free_kick`) strictly choosing from players actively on the pitch at each minute.
+ * 2. ~15–22% visual set-piece goal classification (`corner_goal`, `free_kick_goal`) on
+ *    real non-penalty goals (0 impact on score, stats, or persisted MatchRecord).
  */
 export function buildEnrichedVisualTimeline(
   match: MatchRecord,
@@ -117,6 +270,7 @@ export function buildEnrichedVisualTimeline(
   }
 
   const rng = createSeededRng(`${match.id}_s${match.season}_r${match.round}_chances`);
+  const spGoalRng = createSeededRng(`${match.id}_s${match.season}_r${match.round}_spgoals`);
 
   // Collect busy minutes where major persisted events already happen (+/- 1 min buffer)
   const majorMinutes = new Set<number>([0, 1, 44, 45, 46, 91, 92, 93, 94]);
@@ -159,8 +313,6 @@ export function buildEnrichedVisualTimeline(
   const targetCount = Math.max(5, Math.min(9, rawTotal - Math.min(2, existingNonGoalSaves)));
 
   const homeShare = homeNonGoalShots / Math.max(1, homeNonGoalShots + awayNonGoalShots);
-  const homeKeeper = pickTeamKeeper(homeClub, homePlayers);
-  const awayKeeper = pickTeamKeeper(awayClub, awayPlayers);
 
   // Build candidate free minutes spread across both halves
   const candidateMinutes: number[] = [];
@@ -216,13 +368,31 @@ export function buildEnrichedVisualTimeline(
   for (const minute of chosenMinutes) {
     const isHome = rng() < homeShare;
     const team: 'home' | 'away' = isHome ? 'home' : 'away';
+    const defTeam: 'home' | 'away' = isHome ? 'away' : 'home';
     const atkClub = isHome ? homeClub : awayClub;
+    const defClub = isHome ? awayClub : homeClub;
     const atkPlayers = isHome ? homePlayers : awayPlayers;
-    const defKeeper = isHome ? awayKeeper : homeKeeper;
+    const defPlayers = isHome ? awayPlayers : homePlayers;
 
-    const shooter = pickTeamActor(atkClub, atkPlayers, rng, true);
-    const shooterName = shooter?.name ?? atkClub.shortName;
-    const keeperName = defKeeper?.name ?? 'el portero';
+    // Strictly resolve active on-pitch players at `minute` (respecting all subs & red cards!)
+    const atkActive = getActivePlayersAtMinute(
+      baseTimeline,
+      atkClub,
+      atkPlayers,
+      team,
+      minute,
+      match.lineups?.[team]
+    );
+    const defActive = getActivePlayersAtMinute(
+      baseTimeline,
+      defClub,
+      defPlayers,
+      defTeam,
+      minute,
+      match.lineups?.[defTeam]
+    );
+
+    const defKeeper = defActive.activeKeeper;
 
     // Decide chance kind respecting shotsOnTarget coherence
     const onTargetRatio = isHome
@@ -245,6 +415,13 @@ export function buildEnrichedVisualTimeline(
     } else {
       visualKind = 'chance_missed';
     }
+
+    const shooter =
+      visualKind === 'corner' || visualKind === 'free_kick'
+        ? pickVisualSetPieceTaker(atkActive, rng)
+        : pickWeightedVisualActor(atkActive, rng, true);
+    const shooterName = shooter?.name ?? atkClub.shortName;
+    const keeperName = defKeeper?.name ?? `Portero ${defClub.shortName}`;
 
     const { homeScore, awayScore } = scoreAtMinute(minute);
     const ballZone = isHome ? 0.82 + rng() * 0.14 : -(0.82 + rng() * 0.14);
@@ -298,11 +475,69 @@ export function buildEnrichedVisualTimeline(
   const derivedByMin = new Map<number, VisualMatchEvent>();
   for (const d of derivedEvents) derivedByMin.set(d.minute, d);
 
+  const homeById = new Map(homePlayers.map((p) => [p.id, p]));
+  const awayById = new Map(awayPlayers.map((p) => [p.id, p]));
+
   const merged: VisualMatchEvent[] = [];
   for (const ev of baseTimeline) {
     if (ev.kind === 'possession' && derivedByMin.has(ev.minute)) {
       continue;
     }
+
+    // Visually classify ~15–22% of real non-penalty goals as Corner or Direct Free Kick goals
+    if (ev.kind === 'goal' && !ev.isPenalty && (ev.team === 'home' || ev.team === 'away')) {
+      const team = ev.team;
+      const atkClub = team === 'home' ? homeClub : awayClub;
+      const atkPlayers = team === 'home' ? homePlayers : awayPlayers;
+      const byId = team === 'home' ? homeById : awayById;
+      const scorer = ev.playerId ? byId.get(ev.playerId) : undefined;
+      const spKind = classifySetPieceGoal(ev, scorer, spGoalRng);
+
+      if (spKind === 'corner_goal') {
+        const atkActive = getActivePlayersAtMinute(
+          baseTimeline,
+          atkClub,
+          atkPlayers,
+          team,
+          ev.minute,
+          match.lineups?.[team]
+        );
+        const existingAssisterActive =
+          ev.assistPlayerId &&
+          ev.assistPlayerId !== ev.playerId &&
+          !atkActive.inactiveIds.has(ev.assistPlayerId)
+            ? byId.get(ev.assistPlayerId)
+            : undefined;
+        const cornerTaker =
+          existingAssisterActive ?? pickVisualSetPieceTaker(atkActive, spGoalRng, ev.playerId);
+        const scorerLabel = ev.playerName ?? scorer?.name ?? atkClub.shortName;
+        const takerLabel = cornerTaker?.name;
+
+        merged.push({
+          ...ev,
+          setPieceGoalKind: 'corner_goal',
+          ballY: spGoalRng() < 0.5 ? 0.08 : 0.92,
+          assistPlayerId: ev.assistPlayerId ?? cornerTaker?.id,
+          assistPlayerName: ev.assistPlayerName ?? takerLabel,
+          text: takerLabel
+            ? `¡GOL tras saque de esquina! ${scorerLabel} remata el córner de ${takerLabel} al fondo de la red (${ev.homeScore}-${ev.awayScore}).`
+            : `¡GOL tras saque de esquina! ${scorerLabel} cabecea el córner al fondo de la red (${ev.homeScore}-${ev.awayScore}).`,
+        });
+        continue;
+      }
+
+      if (spKind === 'free_kick_goal') {
+        const scorerLabel = ev.playerName ?? scorer?.name ?? atkClub.shortName;
+        merged.push({
+          ...ev,
+          setPieceGoalKind: 'free_kick_goal',
+          ballY: 0.36 + spGoalRng() * 0.28,
+          text: `¡GOLAZO de falta directa! ${scorerLabel} supera la barrera y clava el balón en la escuadra (${ev.homeScore}-${ev.awayScore}).`,
+        });
+        continue;
+      }
+    }
+
     merged.push({ ...ev });
   }
   for (const d of derivedEvents) {

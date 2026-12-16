@@ -509,6 +509,76 @@ function computeRatingsFromSlots(
   };
 }
 
+/**
+ * Positional base weights for selecting who takes a shot / scores a goal within a team.
+ * Ensures realistic football goal distribution (DC > EI/ED > MCO > MI/MD > MC > MCD/DEF)
+ * without altering team strength, chance creation, or total goals per match.
+ */
+export function getScorerPositionWeight(position: Position, isPenalty = false): number {
+  switch (position) {
+    case 'DC':
+      return isPenalty ? 6.0 : 4.6;
+    case 'EI':
+    case 'ED':
+      return isPenalty ? 3.2 : 3.0;
+    case 'MCO':
+      return isPenalty ? 2.4 : 1.85;
+    case 'MI':
+    case 'MD':
+      return isPenalty ? 1.1 : 1.25;
+    case 'MC':
+      return isPenalty ? 0.65 : 0.52;
+    case 'MCD':
+      return isPenalty ? 0.25 : 0.26;
+    case 'DFC':
+      return isPenalty ? 0.15 : 0.28;
+    case 'LI':
+    case 'LD':
+      return isPenalty ? 0.12 : 0.2;
+    case 'POR':
+      return 0;
+  }
+}
+
+function pickWeightedActiveScorer(
+  slots: (StartingXISlot | null)[],
+  club: Club,
+  redSet: Set<string>,
+  rng: () => number,
+  isPenalty = false
+): Player | undefined {
+  const candidates: { player: Player; weight: number }[] = [];
+  let totalWeight = 0;
+
+  for (const s of slots) {
+    if (!s || redSet.has(s.player.id)) continue;
+    if (getPositionLine(s.slotPosition) === 'POR') continue;
+    const posWeight = getScorerPositionWeight(s.slotPosition, isPenalty);
+    if (posWeight <= 0) continue;
+    const effAtk =
+      getEffectivePlayerStats(s.player, club.activeConsumableEffects).atk *
+      s.compatibility.multiplier;
+    const atkWeight = 0.55 + (effAtk / 100) * 0.9;
+    const weight = posWeight * atkWeight;
+    candidates.push({ player: s.player, weight });
+    totalWeight += weight;
+  }
+
+  if (candidates.length === 0 || totalWeight <= 0) {
+    const fallback = slots
+      .filter((s): s is StartingXISlot => s !== null && !redSet.has(s.player.id))
+      .map((s) => s.player);
+    return fallback.length > 0 ? fallback[Math.floor(rng() * fallback.length)] : undefined;
+  }
+
+  let roll = rng() * totalWeight;
+  for (const c of candidates) {
+    roll -= c.weight;
+    if (roll <= 0) return c.player;
+  }
+  return candidates[candidates.length - 1].player;
+}
+
 export function computeTeamRatings(
   club: Club,
   clubPlayers: Player[],
@@ -1368,9 +1438,11 @@ export function simulateDeterministicMatch(
     const cardWindow = 0.036 * defCardMult;
     const injuryWindow = 0.0032;
 
+    const atkSlots = homeHasBall ? homeSlots : awaySlots;
+
     if (roll < 0.0022) {
       // Rare Penalty kick (~18-20% of matches)
-      const taker = pickActive(atkR.attackers, atkR.starters);
+      const taker = pickWeightedActiveScorer(atkSlots, atkClub, redSet, rng, true);
       const keeper = defR.keeper && !redSet.has(defR.keeper.id) ? defR.keeper : undefined;
       const takerName = taker?.name ?? atkClub.shortName;
       const keeperName = keeper?.name ?? `Portero ${defClub.shortName}`;
@@ -1426,7 +1498,7 @@ export function simulateDeterministicMatch(
         });
       }
     } else if (roll < chanceProb) {
-      const shooter = pickActive(atkR.attackers, atkR.starters);
+      const shooter = pickWeightedActiveScorer(atkSlots, atkClub, redSet, rng, false);
       const keeper = defR.keeper && !redSet.has(defR.keeper.id) ? defR.keeper : undefined;
       const shooterName = shooter?.name ?? atkClub.shortName;
       const keeperName = keeper?.name ?? `Portero ${defClub.shortName}`;

@@ -62,7 +62,7 @@ interface MatchSimulatorModalProps {
 }
 
 type VisualPause =
-  | { type: 'goal'; event: MatchEvent }
+  | { type: 'goal'; event: VisualMatchEvent }
   | { type: 'halftime'; homeScore: number; awayScore: number };
 
 const GOAL_PAUSE_MS = 4500;
@@ -111,6 +111,12 @@ function getEventBadge(ev: VisualMatchEvent): { icon: string; accent: string; la
   }
   switch (ev.kind) {
     case 'goal':
+      if (ev.setPieceGoalKind === 'corner_goal') {
+        return { icon: '🚩', accent: 'text-[#FDE047] bg-[#FDE047]/15 border-[#FDE047]/40', label: 'GOL · CÓRNER' };
+      }
+      if (ev.setPieceGoalKind === 'free_kick_goal') {
+        return { icon: '🎯', accent: 'text-[#FDE047] bg-[#FDE047]/15 border-[#FDE047]/40', label: 'GOL · FALTA' };
+      }
       return { icon: '⚽', accent: 'text-[#FDE047] bg-[#FDE047]/15 border-[#FDE047]/40', label: 'GOL' };
     case 'penalty_goal':
       return { icon: '🎯', accent: 'text-[#FDE047] bg-[#FDE047]/15 border-[#FDE047]/40', label: 'PENALTI · GOL' };
@@ -258,6 +264,7 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
   const pauseStartedAtRef = useRef<number | null>(null);
   const holdStartedAtRef = useRef<number | null>(null);
   const holdMatchClockRef = useRef(false);
+  const fulltimeOverdueSinceRef = useRef<number | null>(null);
   const pauseTimeoutRef = useRef<number | null>(null);
   const feedScrollRef = useRef<HTMLDivElement | null>(null);
   const prevMatchStatusRef = useRef(match.status);
@@ -296,6 +303,7 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
     pauseStartedAtRef.current = null;
     holdStartedAtRef.current = null;
     holdMatchClockRef.current = false;
+    fulltimeOverdueSinceRef.current = null;
     setVisualPause(null);
     setPostOverlayKickoff(null);
 
@@ -379,6 +387,7 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
       pauseStartedAtRef.current = null;
       holdStartedAtRef.current = null;
       holdMatchClockRef.current = false;
+      fulltimeOverdueSinceRef.current = null;
       triggered2DKeysRef.current = new Set();
       setVisualPause(null);
       setPostOverlayKickoff(null);
@@ -438,24 +447,80 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
     if (viewPhase !== 'live') return;
 
     const timer = window.setInterval(() => {
-      if (visualPauseRef.current !== null || holdMatchClockRef.current) return;
+      if (visualPauseRef.current !== null) return;
 
       const startRefMs = isReplay ? replayStartedAtRef.current : match.scheduledAt;
       const clockNow = isReplay ? Date.now() : getTrustedNow();
+
+      // Safety cap on holdMatchClockRef (<= 4.5s) so a goal buildup can NEVER freeze the match clock forever
+      if (holdMatchClockRef.current) {
+        const heldMs =
+          holdStartedAtRef.current !== null ? Math.max(0, clockNow - holdStartedAtRef.current) : 0;
+        if (heldMs >= 4500) {
+          pausedOffsetMsRef.current += heldMs;
+          holdStartedAtRef.current = null;
+          holdMatchClockRef.current = false;
+        }
+      }
+
       const effectiveNow = clockNow - pausedOffsetMsRef.current;
       const elapsedSec = Math.max(
         0,
         Math.min(matchDurationSec, (effectiveNow - startRefMs) / 1000)
       );
+
+      if (!holdMatchClockRef.current) {
+        const nextMinute = getSynchronizedMatchMinute(
+          startRefMs,
+          effectiveNow,
+          1,
+          matchDurationMs
+        );
+        setTargetMatchSec(elapsedSec);
+        setCurrentMinute((prev) => (nextMinute > prev ? nextMinute : prev));
+      } else if (elapsedSec >= matchDurationSec) {
+        setTargetMatchSec(matchDurationSec);
+      }
+
+      // Independent 2.5D fulltime safety watchdog:
+      // Guarantees transition to post-match summary within <= 1.0s of 90+4'
+      // (or <= 4.0s strict grace if an official goal is actively finishing at 90+3'/90+4').
+      if (!is2D) {
+        if (elapsedSec >= matchDurationSec) {
+          if (fulltimeOverdueSinceRef.current === null) {
+            fulltimeOverdueSinceRef.current = clockNow;
+          }
+          const overdueMs = clockNow - fulltimeOverdueSinceRef.current;
+          const maxGraceMs = holdMatchClockRef.current ? 4000 : 1000;
+          if (overdueMs >= maxGraceMs) {
+            fulltimeOverdueSinceRef.current = null;
+            holdMatchClockRef.current = false;
+            holdStartedAtRef.current = null;
+            setRevealedEventIds((prev) => {
+              const next = new Set(prev);
+              activeTimeline.forEach((ev, i) => {
+                if (!ev.isVisualDerived) next.add(getVisualEventId(ev, i));
+              });
+              return next;
+            });
+            playMatchSfx('whistle-fulltime');
+            setCurrentMinute(TOTAL_MATCH_MINUTES);
+            setFulltimeReached(true);
+          }
+        } else {
+          fulltimeOverdueSinceRef.current = null;
+        }
+        return;
+      }
+
+      if (holdMatchClockRef.current) return;
+
       const nextMinute = getSynchronizedMatchMinute(
         startRefMs,
         effectiveNow,
         1,
         matchDurationMs
       );
-
-      setTargetMatchSec(elapsedSec);
-      setCurrentMinute((prev) => (nextMinute > prev ? nextMinute : prev));
 
       if (is2D) {
         for (let i = 0; i < activeTimeline.length; i++) {
@@ -647,6 +712,7 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
     stopMatchAudio();
     holdMatchClockRef.current = false;
     holdStartedAtRef.current = null;
+    fulltimeOverdueSinceRef.current = null;
     setVisualPause(null);
     setCurrentMinute(TOTAL_MATCH_MINUTES);
     setFulltimeReached(true);
@@ -695,8 +761,8 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
     el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
   }, [feedEvents.length]);
 
-  // Active red cards & live pitch slot states (empty slots, expulsions, and injury substitutions)
-  const { homeRedCards, awayRedCards, homeSlotStates, awaySlotStates } = useMemo(() => {
+  // Active red cards & live pitch slot states + live slot IDs (empty slots, expulsions, and injury substitutions)
+  const { homeRedCards, awayRedCards, homeSlotStates, awaySlotStates, homeLiveSlotIds, awayLiveSlotIds } = useMemo(() => {
     let hRed = 0;
     let aRed = 0;
     const hStates: PitchSlotVisual[] = Array.from({ length: 11 }, (_, idx) => ({
@@ -708,11 +774,11 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
       isSub: false,
     }));
     const hIds: (string | null)[] = match.lineups
-      ? [...match.lineups.home]
-      : Array.from({ length: 11 }, () => 'p');
+      ? Array.from({ length: 11 }, (_, idx) => match.lineups!.home[idx] ?? null)
+      : Array.from({ length: 11 }, (_, idx) => homeClub.tactics.starterIds[idx] ?? null);
     const aIds: (string | null)[] = match.lineups
-      ? [...match.lineups.away]
-      : Array.from({ length: 11 }, () => 'p');
+      ? Array.from({ length: 11 }, (_, idx) => match.lineups!.away[idx] ?? null)
+      : Array.from({ length: 11 }, (_, idx) => awayClub.tactics.starterIds[idx] ?? null);
 
     const findSlotIdx = (
       ids: (string | null)[],
@@ -755,7 +821,7 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
         const idx = findSlotIdx(ids, states, ev);
         if (idx >= 0) {
           states[idx] = { active: true, isSub: true };
-          ids[idx] = ev.subInPlayerId ?? 'sub';
+          ids[idx] = ev.subInPlayerId ?? ids[idx];
         }
       }
     }
@@ -764,8 +830,10 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
       awayRedCards: aRed,
       homeSlotStates: hStates,
       awaySlotStates: aStates,
+      homeLiveSlotIds: hIds,
+      awayLiveSlotIds: aIds,
     };
-  }, [match.lineups, visibleEvents]);
+  }, [awayClub.tactics.starterIds, homeClub.tactics.starterIds, match.lineups, visibleEvents]);
 
   // First-half stats for Halftime overlay
   const halftimeStats = useMemo(
@@ -1042,6 +1110,8 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
                       awayRedCards={awayRedCards}
                       homeSlotStates={homeSlotStates}
                       awaySlotStates={awaySlotStates}
+                      homeLiveSlotIds={homeLiveSlotIds}
+                      awayLiveSlotIds={awayLiveSlotIds}
                       isArcade={isArcade}
                       isPaused={visualPause !== null}
                       postOverlayKickoff={postOverlayKickoff}
@@ -1063,8 +1133,14 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
                       }}
                     >
                       <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-black/45 border border-white/25 text-xs font-mono text-[#FDE047] tracking-widest uppercase">
-                        {goalOverlayData.ev.isPenalty ? '🎯 ¡GOL DE PENALTI!' : '⚽ ¡GOL EN EL ESTADIO!'} ·{' '}
-                        {goalOverlayData.ev.minute}&apos;
+                        {goalOverlayData.ev.isPenalty
+                          ? '🎯 ¡GOL DE PENALTI!'
+                          : goalOverlayData.ev.setPieceGoalKind === 'corner_goal'
+                            ? '🚩 ¡GOL DE CÓRNER!'
+                            : goalOverlayData.ev.setPieceGoalKind === 'free_kick_goal'
+                              ? '🎯 ¡GOLAZO DE FALTA!'
+                              : '⚽ ¡GOL EN EL ESTADIO!'}{' '}
+                        · {goalOverlayData.ev.minute}&apos;
                       </div>
 
                       <div className="mt-2 font-display text-5xl sm:text-6xl font-extrabold tracking-wider text-[#FDE047] drop-shadow-md animate-bounce">
