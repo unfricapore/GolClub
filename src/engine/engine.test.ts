@@ -7610,3 +7610,129 @@ test('2.5D Match Director 30-match stress test: zero deadlocks, strict phase wat
   assert.equal(verifiedMatches, 30, 'All 30/30 stress matches must complete cleanly');
   assert.ok(verifiedLateGoalMatches >= 5, 'Must include late 93\' injury-time goal stress matches');
 });
+
+test('Arcade Mode rotates market exactly once on prep Ready-Check (deterministic across retries) and NEVER rotates on match end', () => {
+  let lg = createNewLeagueLobby({
+    leagueName: 'Liga Single Rotation',
+    gameMode: 'arcade',
+    maxTeams: 4,
+    matchesPerDay: 1,
+    marketSize: 16,
+    adminId: 'u_rot_1',
+    managerName: 'Admin',
+    clubName: 'Rotación FC',
+    primaryColor: '#15803D',
+    secondaryColor: '#FFFFFF',
+  });
+  lg = requestJoinLeague(lg, 'u_rot_2', 'Amigo', 'Espejo CF', '#1D4ED8', '#FDE047');
+  const pending = lg.clubs.find((c) => c.userId === 'u_rot_2')!;
+  lg = approvePendingMember(lg, pending.id);
+  lg = startLeagueSeason(lg);
+
+  const c1 = lg.clubs.find((c) => c.userId === 'u_rot_1')!;
+  const c2 = lg.clubs.find((c) => c.userId === 'u_rot_2')!;
+
+  const marketBeforePrep = lg.players
+    .filter((p) => p.ownerClubId === null)
+    .map((p) => p.id)
+    .sort();
+
+  // First manager readies up -> market must NOT rotate yet
+  lg = toggleArcadeReady(lg, c1.id, 'prep', 1, 10_000);
+  assert.deepEqual(
+    lg.players.filter((p) => p.ownerClubId === null).map((p) => p.id).sort(),
+    marketBeforePrep,
+    'Market must not rotate before all managers confirm Ready'
+  );
+
+  // Determinism across repeated evaluation / Firestore transaction retries on identical state
+  const evalA = toggleArcadeReady(lg, c2.id, 'prep', 1, 10_500);
+  const evalB = toggleArcadeReady(lg, c2.id, 'prep', 1, 12_900);
+  const freeA = evalA.players
+    .filter((p) => p.ownerClubId === null)
+    .map((p) => `${p.id}:${p.name}:${p.ovr}`)
+    .sort();
+  const freeB = evalB.players
+    .filter((p) => p.ownerClubId === null)
+    .map((p) => `${p.id}:${p.name}:${p.ovr}`)
+    .sort();
+  assert.deepEqual(
+    freeA,
+    freeB,
+    'Market rotation on the same state must be deterministic (no preview vs server-commit mismatch)'
+  );
+
+  // Market DID rotate once on prep -> live
+  lg = evalA;
+  assert.equal(getArcadeRoundPhase(lg), 'live');
+  const marketAfterPrep = lg.players
+    .filter((p) => p.ownerClubId === null)
+    .map((p) => `${p.id}:${p.name}:${p.ovr}`)
+    .sort();
+  assert.notDeepEqual(
+    lg.players.filter((p) => p.ownerClubId === null).map((p) => p.id).sort(),
+    marketBeforePrep,
+    'Market must rotate once when all managers confirm Ready'
+  );
+
+  // Match ends and settles (live -> prep, Round 2) -> market MUST stay 100% identical (zero second rotation)
+  lg = toggleArcadeReady(lg, c1.id, 'live', 1, 70_000);
+  lg = toggleArcadeReady(lg, c2.id, 'live', 1, 71_000);
+  assert.equal(lg.currentRound, 2);
+  assert.equal(getArcadeRoundPhase(lg), 'prep');
+  const marketAfterMatchEnd = lg.players
+    .filter((p) => p.ownerClubId === null)
+    .map((p) => `${p.id}:${p.name}:${p.ovr}`)
+    .sort();
+  assert.deepEqual(
+    marketAfterMatchEnd,
+    marketAfterPrep,
+    'Arcade match settlement must NOT rotate the market a second time'
+  );
+
+  // Next round prep Ready-Check produces a fresh distinct market rotation
+  lg = toggleArcadeReady(lg, c1.id, 'prep', 2, 80_000);
+  lg = toggleArcadeReady(lg, c2.id, 'prep', 2, 81_000);
+  const marketAfterRound2Prep = lg.players
+    .filter((p) => p.ownerClubId === null)
+    .map((p) => p.id)
+    .sort();
+  assert.notDeepEqual(
+    marketAfterRound2Prep,
+    evalA.players.filter((p) => p.ownerClubId === null).map((p) => p.id).sort(),
+    'Round 2 Ready-Check must produce a fresh distinct market rotation'
+  );
+
+  // Play to final round -> season close in Arcade Mode also preserves the post-ready market
+  lg = advanceArcadePhase(lg, 'live', 2, 140_000, true);
+  while (lg.currentRound < lg.totalRounds) {
+    lg = advanceArcadePhase(lg, 'prep', lg.currentRound, 200_000 + lg.currentRound * 1000, true);
+    lg = advanceArcadePhase(lg, 'live', lg.currentRound, 260_000 + lg.currentRound * 1000, true);
+  }
+  lg = advanceArcadePhase(lg, 'prep', lg.totalRounds, 500_000, true);
+  const finalRoundMarketAfterPrep = lg.players
+    .filter((p) => p.ownerClubId === null)
+    .map((p) => p.id)
+    .sort();
+  lg = advanceArcadePhase(lg, 'live', lg.totalRounds, 560_000, true);
+  assert.equal(lg.status, 'offseason');
+  assert.deepEqual(
+    lg.players.filter((p) => p.ownerClubId === null).map((p) => p.id).sort(),
+    finalRoundMarketAfterPrep,
+    'Final round season close in Arcade Mode must NOT rotate the market a second time'
+  );
+
+  // Consecutive manual rotations in offseason still produce fresh distinct players each time
+  const manual1 = resolveManualMarketAndRotate(lg);
+  const manual2 = resolveManualMarketAndRotate(manual1);
+  assert.notDeepEqual(
+    manual1.players.filter((p) => p.ownerClubId === null).map((p) => p.id).sort(),
+    finalRoundMarketAfterPrep,
+    'Manual offseason rotation #1 must generate fresh players'
+  );
+  assert.notDeepEqual(
+    manual2.players.filter((p) => p.ownerClubId === null).map((p) => p.id).sort(),
+    manual1.players.filter((p) => p.ownerClubId === null).map((p) => p.id).sort(),
+    'Manual offseason rotation #2 must generate fresh players even at the same timestamp'
+  );
+});

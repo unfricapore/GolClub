@@ -1880,13 +1880,36 @@ function generateBotMarketBids(
   return generatedBids;
 }
 
+/**
+ * Computes a compact, deterministic base36 hash token from a seed string (FNV-1a 32-bit).
+ * Ensures market rotation outputs are identical if the same state is evaluated more than once
+ * (e.g. optimistic preview vs Firestore transaction or transaction retry), while still producing
+ * a fresh rotation whenever the current free-agent pool, round, season, or status changes.
+ */
+function hashRotationSeed(input: string): string {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h.toString(36);
+}
+
 export function resolveDailyMarketAndRotate(league: LeagueState): LeagueState {
   let clubs = [...league.clubs];
   let players = [...league.players];
   const newFeeds: FeedEvent[] = [];
   const newTransfers: TransferHistoryEntry[] = [];
+  const currentFreeIdsSig = players
+    .filter((p) => p.ownerClubId === null)
+    .map((p) => p.id)
+    .sort()
+    .join(',');
+  const rotationToken = hashRotationSeed(
+    `market_rot_${league.id}_s${league.currentSeason}_r${league.currentRound}_${league.status}_${currentFreeIdsSig}`
+  );
   const rng = createSeededRng(
-    `market_close_${league.id}_s${league.currentSeason}_r${league.currentRound}_${Date.now()}`
+    `market_close_${league.id}_s${league.currentSeason}_r${league.currentRound}_${rotationToken}`
   );
 
   // Inject competitive AI Bot bids before resolving blind bids
@@ -2184,7 +2207,7 @@ export function resolveDailyMarketAndRotate(league: LeagueState): LeagueState {
   const usedNames = collectUsedPlayerNames(ownedPlayers);
   const freshMarket = generateDailyMarketPlayers(
     league.marketSize,
-    `${league.id}_${Date.now().toString(36)}`,
+    `${league.id}_s${league.currentSeason}r${league.currentRound}_${rotationToken}`,
     usedNames
   );
 

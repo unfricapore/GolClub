@@ -185,6 +185,7 @@ interface SyncToast {
 
 interface MutateOptions {
   conflictMode?: MutationConflictMode;
+  optimistic?: boolean;
   requireAdmin?: boolean;
   allowMemberInPreseason?: boolean;
   isSelfLeave?: boolean;
@@ -653,8 +654,9 @@ export default function App() {
         setBusyAction(actionKey);
       }
 
-      // Only apply optimistic UI preview for individual mergeable actions; global/admin actions wait for DB confirmation
-      const useOptimistic = conflictMode === 'merge_retry';
+      // Only apply optimistic UI preview for individual mergeable actions unless explicitly disabled
+      // (e.g. Arcade Ready-Check can trigger a global market rotation / kickoff / settlement transition).
+      const useOptimistic = options?.optimistic ?? conflictMode === 'merge_retry';
       if (useOptimistic) {
         const preview = updater(currentLeague);
         setLeagues((prevList) =>
@@ -1802,9 +1804,10 @@ export default function App() {
 
       void (async () => {
         const ok = await mutateActiveLeague(
-          (cur) => toggleArcadeReady(cur, myClub.id, phase, expectedRound, Date.now()),
+          (cur) => toggleArcadeReady(cur, myClub.id, phase, expectedRound, getTrustedNow()),
           {
             conflictMode: 'merge_retry',
+            optimistic: false,
             actionKey: 'arcade_ready',
             actionName: `arcade_ready_${phase}`,
           }
@@ -1837,7 +1840,7 @@ export default function App() {
       );
       void (async () => {
         const ok = await mutateActiveLeague(
-          (cur) => advanceArcadePhase(cur, phase, expectedRound, Date.now(), true),
+          (cur) => advanceArcadePhase(cur, phase, expectedRound, getTrustedNow(), true),
           {
             conflictMode: 'strict_conflict',
             requireAdmin: true,
