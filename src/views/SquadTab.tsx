@@ -10,6 +10,7 @@ import {
   RotateCcw,
   Save,
   Sparkles,
+  Tag,
   Users,
   X,
 } from 'lucide-react';
@@ -1841,7 +1842,7 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                     {renderSortHeader('pas', 'PAS', 'right', 'py-2.5 px-1.5')}
                     {renderSortHeader('dri', 'REG', 'right', 'py-2.5 px-1.5')}
                     {renderSortHeader('marketValue', 'Valor / Salario', 'right', 'py-2.5 px-2')}
-                    <th className="py-2.5 pl-2 pr-3 text-right">Mercado</th>
+                    <th className="py-2.5 pl-2 pr-3 text-right">Acciones</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--border-inner)]">
@@ -2060,12 +2061,23 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                             <button
                               type="button"
                               onClick={() => onToggleForSale(p.id)}
-                              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${p.isForSale
+                              title={
+                                p.isForSale
+                                  ? `En venta · Pulsa para retirar a ${p.name} del mercado`
+                                  : `Poner a ${p.name} en venta`
+                              }
+                              aria-label={
+                                p.isForSale
+                                  ? `Retirar a ${p.name} de la venta`
+                                  : `Poner a ${p.name} en venta`
+                              }
+                              aria-pressed={p.isForSale}
+                              className={`inline-flex items-center justify-center px-2 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${p.isForSale
                                 ? 'tier-ovr-bronze hover:opacity-90'
-                                : 'bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] border border-[var(--border-subtle)]'
+                                : 'bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-[var(--border-subtle)]'
                                 }`}
                             >
-                              {p.isForSale ? 'En Venta' : 'Poner en Venta'}
+                              <Tag className="w-4 h-4 shrink-0" />
                             </button>
                           </div>
                         </td>
