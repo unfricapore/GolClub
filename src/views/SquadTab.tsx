@@ -43,6 +43,7 @@ import {
   hasActiveRoleFit,
   isPlayerAvailableForMatch,
   isPlayerKnocked,
+  isPlayerProtectedRookie,
   POSITION_TACTICAL_ORDER,
 } from '../engine/calculations';
 import { ENERGY_BALANCE, getEnergyBandInfo } from '../config/careerBalance';
@@ -63,6 +64,11 @@ import {
 import { EnergyBar } from '../components/EnergyBar';
 import { PlayerProgressionBadge } from '../components/PlayerProgressionBadge';
 import { PlayerStatusBadges } from '../components/PlayerStatusBadges';
+import {
+  DraftLockBadge,
+  DraftPickBadge,
+  RookieContractBadge,
+} from '../components/draft/DraftBadges';
 import { SquadDetailedView } from '../components/SquadDetailedView';
 import { StarterSubstituteModal } from '../components/StarterSubstituteModal';
 import {
@@ -1778,13 +1784,28 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                     </div>
 
                     <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-[var(--border-inner)]">
-                      <div className="text-[11px] font-mono tabular-nums min-w-0">
+                      <div className="text-[11px] font-mono tabular-nums min-w-0 flex items-center gap-1.5 flex-wrap">
                         <span className="font-semibold text-[var(--text-primary)]">
                           {formatExactMoney(p.marketValue)}
                         </span>
-                        <span className="text-[var(--text-muted)] ml-1.5">
+                        <span
+                          title={
+                            isPlayerProtectedRookie(p)
+                              ? 'Contrato Rookie: salario al 50% durante 1 temporada'
+                              : undefined
+                          }
+                          className={`inline-flex items-center gap-1 ${
+                            isPlayerProtectedRookie(p)
+                              ? 'text-[#15803D] dark:text-[#56D382] font-semibold'
+                              : 'text-[var(--text-muted)]'
+                          }`}
+                        >
+                          {isPlayerProtectedRookie(p) && <RookieContractBadge size={15} />}
                           {formatExactMoney(p.seasonSalary)}/t
                         </span>
+                        {p.draftPickNumber && (
+                          <DraftPickBadge pickNumber={p.draftPickNumber} size={22} />
+                        )}
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
                         {onApplyConsumable && (
@@ -1807,13 +1828,21 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                         <button
                           type="button"
                           onClick={() => onToggleForSale(p.id)}
-                          className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                          title={
+                            isPlayerProtectedRookie(p)
+                              ? 'Protegido Draft: intransferible durante 1 temporada'
+                              : undefined
+                          }
+                          className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap inline-flex items-center gap-1 ${
                             p.isForSale
                               ? 'tier-ovr-bronze'
-                              : 'bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)]'
+                              : isPlayerProtectedRookie(p)
+                                ? 'bg-[var(--bg-elevated)] border border-[#D97706]/50 text-[var(--text-secondary)]'
+                                : 'bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)]'
                           }`}
                         >
-                          {p.isForSale ? 'En Venta' : 'Vender'}
+                          {isPlayerProtectedRookie(p) && <DraftLockBadge size={14} />}
+                          <span>{p.isForSale ? 'En Venta' : 'Vender'}</span>
                         </button>
                       </div>
                     </div>
@@ -2030,11 +2059,26 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                           );
                         })}
                         <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums whitespace-nowrap">
-                          <div className="font-semibold text-[var(--text-primary)]">
-                            {formatExactMoney(p.marketValue)}
+                          <div className="font-semibold text-[var(--text-primary)] flex items-center justify-end gap-1">
+                            {p.draftPickNumber && (
+                              <DraftPickBadge pickNumber={p.draftPickNumber} size={22} />
+                            )}
+                            <span>{formatExactMoney(p.marketValue)}</span>
                           </div>
-                          <div className="text-[var(--text-muted)]">
-                            {formatExactMoney(p.seasonSalary)}/t
+                          <div
+                            title={
+                              isPlayerProtectedRookie(p)
+                                ? 'Contrato Rookie: salario al 50% durante 1 temporada'
+                                : undefined
+                            }
+                            className={`inline-flex items-center justify-end gap-1 ${
+                              isPlayerProtectedRookie(p)
+                                ? 'text-[#15803D] dark:text-[#56D382] font-semibold'
+                                : 'text-[var(--text-muted)]'
+                            }`}
+                          >
+                            {isPlayerProtectedRookie(p) && <RookieContractBadge size={15} />}
+                            <span>{formatExactMoney(p.seasonSalary)}/t</span>
                           </div>
                         </td>
                         <td className="py-2.5 px-4 text-right whitespace-nowrap">
@@ -2066,12 +2110,20 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                             <button
                               type="button"
                               onClick={() => onToggleForSale(p.id)}
-                              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${p.isForSale
+                              title={
+                                isPlayerProtectedRookie(p)
+                                  ? 'Protegido Draft: intransferible durante 1 temporada'
+                                  : undefined
+                              }
+                              className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${p.isForSale
                                 ? 'tier-ovr-bronze hover:opacity-90'
-                                : 'bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] border border-[var(--border-subtle)]'
+                                : isPlayerProtectedRookie(p)
+                                  ? 'bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] border border-[#D97706]/50'
+                                  : 'bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] border border-[var(--border-subtle)]'
                                 }`}
                             >
-                              {p.isForSale ? 'En Venta' : 'Poner en Venta'}
+                              {isPlayerProtectedRookie(p) && <DraftLockBadge size={14} />}
+                              <span>{p.isForSale ? 'En Venta' : 'Poner en Venta'}</span>
                             </button>
                           </div>
                         </td>

@@ -38,6 +38,7 @@ import {
   getPlayerAgeStage,
   getPositionFullName,
   getTierLabel,
+  isPlayerProtectedRookie,
   LINE_SUBPOSITIONS,
   parseFormattedMoneyInput,
 } from '../engine/calculations';
@@ -59,6 +60,8 @@ import { PlayerStatusBadges } from '../components/PlayerStatusBadges';
 import { PriceRangeSlider } from '../components/PriceRangeSlider';
 import { ClosedPackVisual } from '../components/packs/PackVisual';
 import { PACK_DEFINITIONS, PUBLIC_PACK_TYPES } from '../config/packBalance';
+import { DraftLockBadge } from '../components/draft/DraftBadges';
+import { PostDraftMarketBanner } from '../components/draft/PostDraftMarketBanner';
 
 interface MarketTabProps {
   league: LeagueState;
@@ -80,6 +83,8 @@ interface MarketTabProps {
   // TODO: Quitar prop temporal de pruebas de sobres en Modo Demo
   onDemoOpenPack?: (packType: PackType, forceDiamond?: boolean) => void;
   onSignPrivateScout?: () => void;
+  onTogglePostDraftReady?: () => void;
+  onAdminClosePostDraftRotation?: () => void;
   onInspectClub: (clubId: string) => void;
 }
 
@@ -128,6 +133,8 @@ export const MarketTab: React.FC<MarketTabProps> = ({
   onOpenPack,
   onDemoOpenPack,
   onSignPrivateScout,
+  onTogglePostDraftReady,
+  onAdminClosePostDraftRotation,
   onInspectClub,
 }) => {
   const pendingPacks = myClub.pendingPacks ?? [];
@@ -549,6 +556,18 @@ export const MarketTab: React.FC<MarketTabProps> = ({
 
   return (
     <div className="space-y-4 sm:space-y-6">
+      {/* Post-Draft Market Window Banner (Unified Ready-Check + Admin Close/Rotate) */}
+      {league.preseasonMarketState && onTogglePostDraftReady && onAdminClosePostDraftRotation && (
+        <PostDraftMarketBanner
+          league={league}
+          myClub={myClub}
+          isAdmin={isAdmin}
+          busy={Boolean(busyAction)}
+          onToggleReady={onTogglePostDraftReady}
+          onAdminCloseRotation={onAdminClosePostDraftRotation}
+        />
+      )}
+
       {/* Header & Sub-Navigation (Responsive 5-tab switcher) */}
       <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-3.5 sm:p-5 space-y-3 sm:space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
@@ -1647,15 +1666,25 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                             type="button"
                             onClick={() => {
                               onToggleForSale(p.id);
-                              if (!p.retiringAfterSeason && !p.isFranchisePlayer) {
+                              if (!p.retiringAfterSeason && !p.isFranchisePlayer && !isPlayerProtectedRookie(p)) {
                                 setFeedback(
                                   `${p.name} puesto en venta. Ya aparece en el Mercado Diario para otros mánagers y recibirá oferta en el próximo cierre.`
                                 );
                               }
                             }}
-                            className="px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-[#14201A] hover:bg-[#15803D] dark:bg-[#1F3A2B] dark:hover:bg-[#3E8E52] dark:border dark:border-[#4DA864]/70 text-white cursor-pointer"
+                            title={
+                              isPlayerProtectedRookie(p)
+                                ? 'Protegido Draft: intransferible durante 1 temporada'
+                                : undefined
+                            }
+                            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg cursor-pointer ${
+                              isPlayerProtectedRookie(p)
+                                ? 'bg-[var(--bg-elevated)] border border-[#D97706]/55 text-[var(--text-secondary)]'
+                                : 'bg-[#14201A] hover:bg-[#15803D] dark:bg-[#1F3A2B] dark:hover:bg-[#3E8E52] dark:border dark:border-[#4DA864]/70 text-white'
+                            }`}
                           >
-                            Poner en Venta
+                            {isPlayerProtectedRookie(p) && <DraftLockBadge size={14} />}
+                            <span>Poner en Venta</span>
                           </button>
                         )}
                       </div>
@@ -1833,6 +1862,14 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                       {p.isFranchisePlayer ? (
                         <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#FEF3C7] dark:bg-[#2B2210] border border-[#D97706] dark:border-[#7A5B1A] text-[#92400E] dark:text-[#F5C451] text-xs font-bold whitespace-nowrap">
                           ★ Insignia · Intransferible
+                        </span>
+                      ) : isPlayerProtectedRookie(p) ? (
+                        <span
+                          title="Contrato Rookie activo: intransferible durante 1 temporada (incluida la ventana post-Draft)."
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#DCFCE7] dark:bg-[#1A3526] border border-[#15803D]/55 dark:border-[#56D382]/55 text-[#15803D] dark:text-[#56D382] text-xs font-bold whitespace-nowrap"
+                        >
+                          <DraftLockBadge size={16} />
+                          <span>Protegido Draft · Intransferible</span>
                         </span>
                       ) : p.retiringAfterSeason ? (
                         <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#FEF3C7] dark:bg-[#92400E]/25 border border-[#F5C84B] dark:border-[#D97706]/55 text-[#92400E] dark:text-[#FDE68A] text-xs font-semibold whitespace-nowrap">

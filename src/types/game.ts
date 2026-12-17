@@ -177,6 +177,12 @@ export interface Player {
   retiringAfterSeason?: boolean;
   /** True when this player is the club's untradeable Franchise Star ("Jugador Insignia"). */
   isFranchisePlayer?: boolean;
+  /** True when this player is currently under a protected 1-season Draft Rookie contract (50% salary, untradeable). */
+  isRookie?: boolean;
+  /** Seasons remaining on Rookie protection (1 when drafted; decrements to 0 at next offseason). */
+  rookieSeasonsLeft?: number;
+  /** Global pick number (#1, #2, ...) if drafted in an end-of-season Draft. */
+  draftPickNumber?: number;
 }
 
 export type PackType = 'basic' | 'elite' | 'legendary' | 'franchise';
@@ -822,6 +828,87 @@ export interface ChampionRecord {
   topScorerGoals?: number;
 }
 
+export type DraftFormat = 'single_turn' | 'snake_rounds';
+export type DraftTurnDurationHours = 1 | 12 | 24;
+export type PostDraftMarketRotations = 0 | 2 | 3;
+export type DraftLotteryWeightMode = 'equal' | 'soft_weighted';
+export type DraftAutoPickStrategy = 'highest_star' | 'spread_talent' | 'weakest_position';
+
+export interface DraftProspect {
+  id: string;
+  cost: 1 | 2 | 3 | 4 | 5;
+  player: Player;
+  pickedByClubId?: string;
+  pickNumber?: number;
+}
+
+export interface DraftLotteryEntry {
+  clubId: string;
+  finishPos: number;
+  oddsFirstPickPct: number;
+  blockedFirstPick?: boolean;
+  drawnPick: number;
+}
+
+export interface DraftLotteryResult {
+  weightMode: DraftLotteryWeightMode;
+  entries: DraftLotteryEntry[];
+}
+
+export interface DraftPickLogEntry {
+  pickNumber: number;
+  round: number;
+  clubId: string;
+  prospectId: string;
+  playerName: string;
+  position: Position;
+  ovr: number;
+  cost: 1 | 2 | 3 | 4 | 5;
+  isAutoPick?: boolean;
+  unusedStarsCash?: number;
+}
+
+export interface DraftClubQueue {
+  prospectIds: string[];
+  strategy: DraftAutoPickStrategy;
+}
+
+export interface DraftState {
+  status: 'active';
+  season: number;
+  format: DraftFormat;
+  turnDurationHours: DraftTurnDurationHours;
+  round: number;
+  direction: 1 | -1;
+  /** Ordered club IDs for Round 1 (Lottery 6★ result followed by reverse standings 5★ -> 4★ -> 3★). */
+  turnOrder: string[];
+  /** Index inside `turnOrder` (0..N-1) corresponding to `activeClubId`. */
+  turnCursor: number;
+  activeClubId: string;
+  turnDeadline: number;
+  lotteryResult: DraftLotteryResult;
+  pool: DraftProspect[];
+  /** Remaining star budget per clubId (0..6). */
+  clubBudgets: Record<string, number>;
+  /** Initial star budget granted per clubId (3..6) for UI display and audit. */
+  clubInitialBudgets: Record<string, number>;
+  /** Number of prospects already drafted by each clubId (0..MAX_PICKS_PER_CLUB). */
+  clubPickCounts: Record<string, number>;
+  /** Club IDs that have finished their draft (completed single_turn, voluntarily passed, or hit 0★ / max picks). */
+  doneClubIds: string[];
+  /** Human-editable priority queues & auto-pick strategies keyed by clubId. */
+  queues: Record<string, DraftClubQueue>;
+  picksLog: DraftPickLogEntry[];
+  /** Cash already credited to clubs for unused stars during the draft (for consolidated Draft Acta mail). */
+  cashAwardedByClubId?: Record<string, number>;
+}
+
+export interface PreseasonMarketState {
+  totalRotations: PostDraftMarketRotations;
+  currentRotation: number;
+  readyClubIds: string[];
+}
+
 export interface LeagueState {
   id: string;
   name: string;
@@ -837,6 +924,17 @@ export interface LeagueState {
   initialBudget?: number;  // Default €2.500.000
   /** When true, launching Season 1 grants every club an untradeable Franchise Star (82-86 OVR, 19-22y). */
   franchisePlayerEnabled?: boolean;
+  // End-of-season Draft & Post-Draft Market settings (true/single_turn/1h/2rot on new leagues; false/0 on legacy)
+  draftEnabled?: boolean;
+  draftFormat?: DraftFormat;
+  draftTurnDurationHours?: DraftTurnDurationHours;
+  postDraftMarketRotations?: PostDraftMarketRotations;
+  /** Minimal persistent anti-repeat tracker: club ID that won Pick #1 in the most recent Draft. */
+  lastDraftFirstPickClubId?: string;
+  /** Transient active Draft Room state (removed from Firestore upon Draft completion). */
+  draftState?: DraftState;
+  /** Transient Post-Draft Market Window state (removed upon closing rotation K / K). */
+  preseasonMarketState?: PreseasonMarketState;
   // 6 Modular Economy & Club Management flags (editable only in lobby T1; true on new leagues, false on legacy migration)
   dynamicTicketingEnabled?: boolean;
   dynamicSponsorsEnabled?: boolean;

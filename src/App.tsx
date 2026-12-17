@@ -22,6 +22,9 @@ import { useTheme } from './context/ThemeContext';
 import type {
   BankId,
   ClubCrestConfig,
+  DraftAutoPickStrategy,
+  DraftFormat,
+  DraftTurnDurationHours,
   FormationId,
   LeagueEconomyModules,
   LeagueGameMode,
@@ -34,6 +37,7 @@ import type {
   PendingPack,
   Player,
   Position,
+  PostDraftMarketRotations,
   StaffRole,
   TabId,
   TicketPriceLevel,
@@ -44,21 +48,25 @@ import {
   formatExactMoney,
   getClubRecurringPerRoundBreakdown,
   getTrainingRoundKey,
+  isPlayerProtectedRookie,
   shouldShowClubTab,
   sortStandings,
 } from './engine/calculations';
 import { createDemoLeagueState, generatePackRewardPlayer } from './engine/generators';
 import {
   advanceArcadePhase,
+  advanceExpiredDraftTurn,
   applyClubConsumable,
   approvePendingMember,
   cancelDirectTransferOffer,
   cancelMarketBid,
   chooseYouthTrialPlayer,
   claimConsumablePackChoice,
+  closePostDraftMarketRotation,
   completeCurrentRound,
   createNewLeagueLobby,
   discardClubConsumable,
+  forceAdminDraftAutoPick,
   getArcadeRequiredReadyClubs,
   getArcadeRoundPhase,
   isArcadeLeague,
@@ -74,20 +82,26 @@ import {
   respondCpuOffer,
   respondDirectTransferOffer,
   revealPendingConsumablePack,
+  saveDraftPriorityQueue,
   sendDirectTransferOffer,
   setClubTicketPrice,
+  setLeagueDraftSettings,
   setLeagueEconomyModules,
   setLeagueFranchisePlayerEnabled,
   setLeagueGameMode,
   signClubSponsor,
   signDynamicSponsor,
   signPrivateScoutPlayer,
+  simulateRemainingDemoSeason,
   startCurrentRoundMatches,
+  startDemoDraftNow,
   startLeagueSeason,
+  submitDraftTurn,
   takeBankLoan,
   terminateDynamicSponsor,
   toggleArcadeReady,
   togglePlayerForSale,
+  togglePostDraftMarketReady,
   transferLeagueAdmin,
   triggerDemoDilemma,
   triggerDemoScoutPrivateOffer,
@@ -138,6 +152,8 @@ import {
 } from './components/ClubMailboxModal';
 import { RetirementStayModal } from './components/RetirementStayModal';
 import { FranchiseStayModal } from './components/FranchiseStayModal';
+import { RookieStayModal } from './components/draft/RookieStayModal';
+import { DraftRoomView } from './components/draft/DraftRoomView';
 import { PackOpeningModal } from './components/packs/PackOpeningModal';
 import { ConsumablePackModal } from './components/consumables/ConsumablePackModal';
 import { warmupPackAudio } from './utils/packAudio';
@@ -198,6 +214,9 @@ export default function App() {
   const [readMailIds, setReadMailIds] = useState<Set<string>>(() => new Set());
   const [retirementStayPlayer, setRetirementStayPlayer] = useState<Player | null>(null);
   const [franchiseStayPlayer, setFranchiseStayPlayer] = useState<Player | null>(null);
+  const [rookieStayPlayer, setRookieStayPlayer] = useState<Player | null>(null);
+  const [showDraftRoom, setShowDraftRoom] = useState(false);
+  const draftExpiryTriggeredRef = useRef<string | null>(null);
   const [activePackOpening, setActivePackOpening] = useState<{
     pack: PendingPack;
     rewards: PackRewardItem[];
@@ -609,6 +628,10 @@ export default function App() {
     marketSize: number;
     initialBudget: number;
     franchisePlayerEnabled: boolean;
+    draftEnabled: boolean;
+    draftFormat: DraftFormat;
+    draftTurnDurationHours: DraftTurnDurationHours;
+    postDraftMarketRotations: PostDraftMarketRotations;
     economyModules: LeagueEconomyModules;
     clubName: string;
     shortName: string;
@@ -662,6 +685,210 @@ export default function App() {
     },
     [mutateActiveLeague]
   );
+
+  const handleChangeDraftSettings = useCallback(
+    (patch: {
+      draftEnabled?: boolean;
+      draftFormat?: DraftFormat;
+      draftTurnDurationHours?: DraftTurnDurationHours;
+      postDraftMarketRotations?: PostDraftMarketRotations;
+    }) => {
+      const lg = activeLeagueRef.current;
+      if (!lg || lg.status === 'active' || lg.draftState || lg.preseasonMarketState) return;
+      void mutateActiveLeague((cur) => setLeagueDraftSettings(cur, patch), {
+        conflictMode: 'strict_conflict',
+        requireAdmin: true,
+        actionKey: 'update_draft_settings',
+        actionName: 'update_draft_settings',
+      });
+    },
+    [mutateActiveLeague]
+  );
+
+  const handleSubmitDraftTurn = useCallback(
+    (prospectIds: string[], passAndTakeCash = false) => {
+      const lg = activeLeagueRef.current;
+      const uid = user?.uid;
+      if (!lg || !uid || !lg.draftState) return;
+      const myClubObj = lg.clubs.find((c) => c.userId === uid && !c.isBot);
+      if (!myClubObj) return;
+      void (async () => {
+        const ok = await mutateActiveLeague(
+          (cur) =>
+            submitDraftTurn(cur, myClubObj.id, prospectIds, {
+              passAndTakeCash,
+              nowMs: Date.now(),
+            }),
+          {
+            conflictMode: 'strict_conflict',
+            allowMemberInPreseason: true,
+            actionKey: 'submit_draft_turn',
+            actionName: 'submit_draft_turn',
+          }
+        );
+        if (ok) {
+          const latest = activeLeagueRef.current;
+          if (!latest?.draftState) {
+            setShowDraftRoom(false);
+            showToast('info', '¡Draft completado! Revisa el Acta del Draft en tu Correo del Club.');
+          } else {
+            showToast('info', 'Pick confirmado en la Sala del Draft.');
+          }
+        }
+      })();
+    },
+    [mutateActiveLeague, showToast, user?.uid]
+  );
+
+  const handleSaveDraftQueue = useCallback(
+    (prospectIds: string[], strategy: DraftAutoPickStrategy) => {
+      const lg = activeLeagueRef.current;
+      const uid = user?.uid;
+      if (!lg || !uid || !lg.draftState) return;
+      const myClubObj = lg.clubs.find((c) => c.userId === uid && !c.isBot);
+      if (!myClubObj) return;
+      void mutateActiveLeague(
+        (cur) => saveDraftPriorityQueue(cur, myClubObj.id, prospectIds, strategy),
+        {
+          conflictMode: 'merge_retry',
+          allowMemberInPreseason: true,
+          actionName: 'save_draft_queue',
+        }
+      );
+    },
+    [mutateActiveLeague, user?.uid]
+  );
+
+  const handleForceDraftAutoPick = useCallback(() => {
+    const lg = activeLeagueRef.current;
+    const uid = user?.uid;
+    if (!lg || !uid || !lg.draftState) return;
+    void (async () => {
+      const ok = await mutateActiveLeague(
+        (cur) => forceAdminDraftAutoPick(cur, user.isDemo ? cur.adminId : uid, Date.now()),
+        {
+          conflictMode: 'strict_conflict',
+          requireAdmin: true,
+          actionKey: 'force_draft_autopick',
+          actionName: 'force_draft_autopick',
+        }
+      );
+      if (ok && !activeLeagueRef.current?.draftState) {
+        setShowDraftRoom(false);
+        showToast('info', 'Auto-pick aplicado y Draft finalizado.');
+      }
+    })();
+  }, [mutateActiveLeague, showToast, user?.isDemo, user?.uid]);
+
+  const handleTogglePostDraftReady = useCallback(() => {
+    const lg = activeLeagueRef.current;
+    const uid = user?.uid;
+    if (!lg || !uid || !lg.preseasonMarketState) return;
+    const myClubObj = lg.clubs.find((c) => c.userId === uid && !c.isBot);
+    if (!myClubObj) return;
+    void mutateActiveLeague(
+      (cur) => togglePostDraftMarketReady(cur, myClubObj.id),
+      {
+        conflictMode: 'merge_retry',
+        allowMemberInPreseason: true,
+        actionKey: 'toggle_postdraft_ready',
+        actionName: 'toggle_postdraft_ready',
+      }
+    );
+  }, [mutateActiveLeague, user?.uid]);
+
+  const handleAdminClosePostDraftRotation = useCallback(() => {
+    const lg = activeLeagueRef.current;
+    if (!lg || !lg.preseasonMarketState) return;
+    void (async () => {
+      const ok = await mutateActiveLeague(
+        (cur) => closePostDraftMarketRotation(cur, true),
+        {
+          conflictMode: 'strict_conflict',
+          requireAdmin: true,
+          actionKey: 'close_postdraft_rotation',
+          actionName: 'close_postdraft_rotation',
+        }
+      );
+      if (ok) {
+        showToast('info', 'Rotación de Mercado Post-Draft cerrada.');
+      }
+    })();
+  }, [mutateActiveLeague, showToast]);
+
+  const handleStartDemoDraft = useCallback(() => {
+    if (!user?.isDemo) return;
+    void (async () => {
+      const ok = await mutateActiveLeague((cur) => startDemoDraftNow(cur), {
+        actionKey: 'start_demo_draft',
+        actionName: 'start_demo_draft',
+      });
+      if (ok) {
+        setShowDraftRoom(true);
+      }
+    })();
+  }, [mutateActiveLeague, user?.isDemo]);
+
+  const handleSimulateDemoSeason = useCallback(() => {
+    if (!user?.isDemo) return;
+    void (async () => {
+      let simulatedChamp = '';
+      let openedDraft = false;
+      const ok = await mutateActiveLeague(
+        (cur) => {
+          const next = simulateRemainingDemoSeason(cur);
+          simulatedChamp = next.champions[0]?.clubName ?? '';
+          openedDraft = Boolean(next.draftState?.status === 'active');
+          return next;
+        },
+        {
+          actionKey: 'simulate_demo_season',
+          actionName: 'simulate_demo_season',
+        }
+      );
+      if (ok) {
+        if (openedDraft) {
+          setShowDraftRoom(true);
+          showToast(
+            'info',
+            simulatedChamp
+              ? `Temporada simulada (Campeón: ${simulatedChamp}). ¡Sala del Draft abierta!`
+              : 'Temporada simulada. ¡Sala del Draft abierta!'
+          );
+        } else {
+          showToast('info', 'Temporada simulada hasta pretemporada.');
+        }
+      }
+    })();
+  }, [mutateActiveLeague, showToast, user?.isDemo]);
+
+  // Lazy idempotent expiration check whenever league loads or turn countdown hits 0
+  useEffect(() => {
+    const draft = activeLeague?.draftState;
+    if (!activeLeague || !draft || draft.status !== 'active' || !user) {
+      draftExpiryTriggeredRef.current = null;
+      return;
+    }
+    if (nowMs < draft.turnDeadline) return;
+    const key = `${activeLeague.id}_${draft.activeClubId}_${draft.turnDeadline}`;
+    if (draftExpiryTriggeredRef.current === key) return;
+    draftExpiryTriggeredRef.current = key;
+    void mutateActiveLeague(
+      (cur) => advanceExpiredDraftTurn(cur, Date.now(), draft.activeClubId),
+      {
+        conflictMode: 'merge_retry',
+        allowMemberInPreseason: true,
+        actionName: 'advance_expired_draft_turn',
+      }
+    );
+  }, [activeLeague, mutateActiveLeague, nowMs, user]);
+
+  // Close Draft Room automatically if Draft finishes on server
+  useEffect(() => {
+    if (showDraftRoom && !activeLeague?.draftState) {
+      setShowDraftRoom(false);
+    }
+  }, [activeLeague?.draftState, showDraftRoom]);
 
   const handleChangeEconomyModules = useCallback(
     (patch: Partial<LeagueEconomyModules>) => {
@@ -2231,6 +2458,10 @@ export default function App() {
               setShowLeagueModal(true);
             }}
             onInspectClub={handleInspectClub}
+            onOpenDraftRoom={() => setShowDraftRoom(true)}
+            onTogglePostDraftReady={handleTogglePostDraftReady}
+            onAdminClosePostDraftRotation={handleAdminClosePostDraftRotation}
+            onSimulateDemoSeason={user.isDemo ? handleSimulateDemoSeason : undefined}
           />
         )}
 
@@ -2307,6 +2538,7 @@ export default function App() {
                   updateClubTactics(lg, myClub.id, formation, mentality, starterIds, benchIds),
                 {
                   conflictMode: 'merge_retry',
+                  allowMemberInPreseason: true,
                   actionKey: 'save_lineup',
                   actionName: 'save_lineup',
                 }
@@ -2324,8 +2556,13 @@ export default function App() {
                 setRetirementStayPlayer(target);
                 return;
               }
+              if (target && isPlayerProtectedRookie(target)) {
+                setRookieStayPlayer(target);
+                return;
+              }
               void mutateActiveLeague((lg) => togglePlayerForSale(lg, myClub.id, playerId), {
                 conflictMode: 'merge_retry',
+                allowMemberInPreseason: true,
                 actionName: 'toggle_for_sale',
               });
             }}
@@ -2354,12 +2591,14 @@ export default function App() {
             onPlaceBid={(playerId, amount) =>
               void mutateActiveLeague((lg) => placeBlindMarketBid(lg, myClub.id, playerId, amount), {
                 conflictMode: 'merge_retry',
+                allowMemberInPreseason: true,
                 actionName: 'place_bid',
               })
             }
             onCancelBid={(bidId) =>
               void mutateActiveLeague((lg) => cancelMarketBid(lg, bidId, myClub.id), {
                 conflictMode: 'merge_retry',
+                allowMemberInPreseason: true,
                 actionName: 'cancel_bid',
               })
             }
@@ -2383,38 +2622,52 @@ export default function App() {
                 setRetirementStayPlayer(target);
                 return;
               }
+              if (target && isPlayerProtectedRookie(target)) {
+                setRookieStayPlayer(target);
+                return;
+              }
               void mutateActiveLeague((lg) => togglePlayerForSale(lg, myClub.id, playerId), {
                 conflictMode: 'merge_retry',
+                allowMemberInPreseason: true,
                 actionName: 'toggle_for_sale',
               });
             }}
             onRespondCpuOffer={(playerId, accept) =>
               void mutateActiveLeague((lg) => respondCpuOffer(lg, myClub.id, playerId, accept), {
                 conflictMode: 'merge_retry',
+                allowMemberInPreseason: true,
                 actionName: 'respond_cpu_offer',
               })
             }
             onSendDirectOffer={(toClubId, playerId, amount) =>
               void mutateActiveLeague(
                 (lg) => sendDirectTransferOffer(lg, myClub.id, toClubId, playerId, amount),
-                { conflictMode: 'merge_retry', actionName: 'send_direct_offer' }
+                {
+                  conflictMode: 'merge_retry',
+                  allowMemberInPreseason: true,
+                  actionName: 'send_direct_offer',
+                }
               )
             }
             onCancelDirectOffer={(offerId) =>
               void mutateActiveLeague((lg) => cancelDirectTransferOffer(lg, offerId, myClub.id), {
                 conflictMode: 'merge_retry',
+                allowMemberInPreseason: true,
                 actionName: 'cancel_direct_offer',
               })
             }
             onRespondDirectOffer={(offerId, accept) =>
               void mutateActiveLeague((lg) => respondDirectTransferOffer(lg, offerId, accept), {
                 conflictMode: 'merge_retry',
+                allowMemberInPreseason: true,
                 actionName: 'respond_direct_offer',
               })
             }
             onOpenPack={handleOpenPendingPack}
             onDemoOpenPack={user.isDemo ? handleDemoOpenPack : undefined}
             onSignPrivateScout={handleSignPrivateScout}
+            onTogglePostDraftReady={handleTogglePostDraftReady}
+            onAdminClosePostDraftRotation={handleAdminClosePostDraftRotation}
             onInspectClub={handleInspectClub}
           />
         )}
@@ -2496,6 +2749,7 @@ export default function App() {
           onCreateLeague={(params) => void handleCreateLeague(params)}
           onChangeGameMode={handleChangeGameMode}
           onChangeFranchisePlayerEnabled={handleChangeFranchisePlayerEnabled}
+          onChangeDraftSettings={handleChangeDraftSettings}
           onChangeEconomyModules={handleChangeEconomyModules}
           onJoinByCode={handleJoinByCode}
           onUpdateClubIdentity={handleUpdateClubIdentity}
@@ -2551,6 +2805,8 @@ export default function App() {
               : undefined
           }
           onResetDemoLeague={user.isDemo ? handleResetDemoLeague : undefined}
+          onStartDemoDraft={user.isDemo ? handleStartDemoDraft : undefined}
+          onSimulateDemoSeason={user.isDemo ? handleSimulateDemoSeason : undefined}
           onClose={() => setShowLeagueModal(false)}
         />
       )}
@@ -2649,6 +2905,36 @@ export default function App() {
           season={activeLeague.currentSeason}
           round={activeLeague.currentRound}
           onClose={() => setFranchiseStayPlayer(null)}
+        />
+      )}
+
+      {/* Ephemeral Draft Rookie Protection Veto Modal (NEVER persists to Firestore or Mailbox) */}
+      {rookieStayPlayer && (
+        <RookieStayModal
+          player={rookieStayPlayer}
+          club={myClub}
+          season={activeLeague.currentSeason}
+          round={activeLeague.currentRound}
+          onClose={() => setRookieStayPlayer(null)}
+        />
+      )}
+
+      {/* End-of-Season Draft Room Overlay */}
+      {showDraftRoom && activeLeague.draftState?.status === 'active' && (
+        <DraftRoomView
+          league={activeLeague}
+          myClub={myClub}
+          isAdmin={isLeagueAdmin}
+          nowMs={nowMs}
+          busy={Boolean(busyAction)}
+          onSubmitTurn={handleSubmitDraftTurn}
+          onSaveQueue={handleSaveDraftQueue}
+          onForceAutoPick={handleForceDraftAutoPick}
+          onOpenPodiumPacks={() => {
+            setShowDraftRoom(false);
+            setShowMailboxModal(true);
+          }}
+          onClose={() => setShowDraftRoom(false)}
         />
       )}
 

@@ -8,6 +8,9 @@ import type {
   ConsumableResultContext,
   CrestPattern,
   CrestShape,
+  DraftAutoPickStrategy,
+  DraftFormat,
+  DraftTurnDurationHours,
   FeedEvent,
   FormationId,
   LeagueEconomyModules,
@@ -22,6 +25,7 @@ import type {
   PendingPack,
   Player,
   Position,
+  PostDraftMarketRotations,
   SponsorContract,
   StatKey,
   TicketPriceLevel,
@@ -38,6 +42,7 @@ import {
   calculateDailyTrainingRanking,
   calculateMarketValue,
   calculateMaxSponsorSlots,
+  calculatePlayerEffectiveSeasonSalary,
   calculatePlayerOvr,
   calculatePlayerTier,
   calculateProratedSalaryExpense,
@@ -65,6 +70,7 @@ import {
   hasActivePerformanceBoost,
   hasActiveRoleFit,
   isClubCrestConfigEqual,
+  isPlayerProtectedRookie,
   LINE_SUBPOSITIONS,
   MINIGAME_META,
   normalizeClubShortName,
@@ -102,7 +108,30 @@ import {
   upgradeClubStaff,
 } from './economyActions';
 import { DEFAULT_NEW_LEAGUE_ECONOMY_MODULES } from '../config/economyBalance';
+import { DEFAULT_NEW_LEAGUE_DRAFT_SETTINGS } from '../config/draftBalance';
 import { getClubStaffLevel, STAFF_EFFECT_TABLES } from '../config/staffBalance';
+import {
+  advanceExpiredDraftTurn as advanceExpiredDraftTurnRaw,
+  applyBotLowerTableBoost,
+  closePostDraftMarketRotation as closePostDraftMarketRotationRaw,
+  forceAdminDraftAutoPick as forceAdminDraftAutoPickRaw,
+  generateDraftPool,
+  openSeasonDraft as openSeasonDraftRaw,
+  runDraftLottery,
+  saveDraftPriorityQueue,
+  setLeagueDraftSettings,
+  startDemoDraftNow as startDemoDraftNowRaw,
+  submitDraftTurn as submitDraftTurnRaw,
+  togglePostDraftMarketReady as togglePostDraftMarketReadyRaw,
+} from './draftActions';
+
+export {
+  applyBotLowerTableBoost,
+  generateDraftPool,
+  runDraftLottery,
+  saveDraftPriorityQueue,
+  setLeagueDraftSettings,
+};
 
 export {
   applyOffseasonLoanRetention,
@@ -436,7 +465,8 @@ export function processSeasonRolloverCareerCycle(
   players: Player[],
   leagueId: string,
   completedSeason: number,
-  newSeason: number
+  newSeason: number,
+  options?: { skipYouthRefill?: boolean }
 ): {
   clubs: Club[];
   players: Player[];
@@ -487,15 +517,18 @@ export function processSeasonRolloverCareerCycle(
   );
 
   // 3. Refill any club (< 11 players) automatically with Youth Academy graduates
-  const youthResult = ensureMinimumSquadsWithYouth(
-    nextClubs,
-    agedPlayers,
-    leagueId,
-    newSeason,
-    0
-  );
-  nextClubs = youthResult.clubs;
-  agedPlayers = youthResult.players;
+  // (deferred until after Draft + Post-Draft Market Window when Draft is enabled)
+  if (!options?.skipYouthRefill) {
+    const youthResult = ensureMinimumSquadsWithYouth(
+      nextClubs,
+      agedPlayers,
+      leagueId,
+      newSeason,
+      0
+    );
+    nextClubs = youthResult.clubs;
+    agedPlayers = youthResult.players;
+  }
 
   // 4. Evaluate new "Última temporada" retirement notices for the upcoming season
   const retRng = createSeededRng(`ret_notice_${leagueId}_s${newSeason}`);
@@ -563,6 +596,10 @@ export function createNewLeagueLobby(params: {
   marketSize: number;
   initialBudget?: number;
   franchisePlayerEnabled?: boolean;
+  draftEnabled?: boolean;
+  draftFormat?: DraftFormat;
+  draftTurnDurationHours?: DraftTurnDurationHours;
+  postDraftMarketRotations?: PostDraftMarketRotations;
   economyModules?: Partial<LeagueEconomyModules>;
   adminId: string;
   managerName: string;
@@ -582,6 +619,21 @@ export function createNewLeagueLobby(params: {
       ? Math.round(params.initialBudget)
       : DEFAULT_INITIAL_BUDGET;
   const franchisePlayerEnabled = params.franchisePlayerEnabled ?? true;
+  const draftEnabled = params.draftEnabled ?? DEFAULT_NEW_LEAGUE_DRAFT_SETTINGS.draftEnabled;
+  const draftFormat: DraftFormat =
+    params.draftFormat === 'snake_rounds'
+      ? 'snake_rounds'
+      : DEFAULT_NEW_LEAGUE_DRAFT_SETTINGS.draftFormat;
+  const draftTurnDurationHours: DraftTurnDurationHours =
+    params.draftTurnDurationHours === 12 || params.draftTurnDurationHours === 24
+      ? params.draftTurnDurationHours
+      : DEFAULT_NEW_LEAGUE_DRAFT_SETTINGS.draftTurnDurationHours;
+  const postDraftMarketRotations: PostDraftMarketRotations =
+    params.postDraftMarketRotations === 0 ||
+    params.postDraftMarketRotations === 2 ||
+    params.postDraftMarketRotations === 3
+      ? params.postDraftMarketRotations
+      : DEFAULT_NEW_LEAGUE_DRAFT_SETTINGS.postDraftMarketRotations;
   const economyModules: LeagueEconomyModules = {
     ...DEFAULT_NEW_LEAGUE_ECONOMY_MODULES,
     ...(params.economyModules ?? {}),
@@ -644,6 +696,10 @@ export function createNewLeagueLobby(params: {
     marketSize,
     initialBudget,
     franchisePlayerEnabled,
+    draftEnabled,
+    draftFormat,
+    draftTurnDurationHours,
+    postDraftMarketRotations,
     ...economyModules,
     stateVersion: 1,
     currentSeason: 1,
@@ -1030,6 +1086,16 @@ export function leaveLeague(
       arcadeReadyClubIds: (workingLeague.arcadeReadyClubIds ?? []).filter(
         (id) => id !== userClub.id
       ),
+      ...(workingLeague.preseasonMarketState
+        ? {
+            preseasonMarketState: {
+              ...workingLeague.preseasonMarketState,
+              readyClubIds: workingLeague.preseasonMarketState.readyClubIds.filter(
+                (id) => id !== userClub.id
+              ),
+            },
+          }
+        : {}),
       marketBids: workingLeague.marketBids.filter((b) => b.clubId !== userClub.id),
       transferOffers: workingLeague.transferOffers.filter(
         (o) => o.fromClubId !== userClub.id && o.toClubId !== userClub.id
@@ -1057,6 +1123,16 @@ export function leaveLeague(
       arcadeReadyClubIds: (workingLeague.arcadeReadyClubIds ?? []).filter(
         (id) => id !== userClub.id
       ),
+      ...(workingLeague.preseasonMarketState
+        ? {
+            preseasonMarketState: {
+              ...workingLeague.preseasonMarketState,
+              readyClubIds: workingLeague.preseasonMarketState.readyClubIds.filter(
+                (id) => id !== userClub.id
+              ),
+            },
+          }
+        : {}),
       transferOffers: workingLeague.transferOffers.map((o) =>
         o.status === 'pending' && (o.fromClubId === userClub.id || o.toClubId === userClub.id)
           ? { ...o, status: 'rejected' as const }
@@ -1089,6 +1165,10 @@ export function leaveLeague(
  * - Generates double round-robin calendar & fresh daily market
  */
 export function startLeagueSeason(league: LeagueState): LeagueState {
+  // Block launching the next season while Draft Room or Post-Draft Market Window is still open
+  if (league.draftState || league.preseasonMarketState) {
+    return league;
+  }
   const approved = league.clubs
     .filter((c) => c.status === 'approved')
     .map((c) => ({
@@ -1701,6 +1781,9 @@ export function resolveDailyTrainingCutoff(league: LeagueState): LeagueState {
  */
 export function resolveManualMarketAndRotate(league: LeagueState): LeagueState {
   if (league.status === 'active') return league;
+  if (league.preseasonMarketState) {
+    return closePostDraftMarketRotation(league, true);
+  }
   return resolveDailyMarketAndRotate(league);
 }
 
@@ -1870,7 +1953,10 @@ function generateBotMarketBids(
   return generatedBids;
 }
 
-export function resolveDailyMarketAndRotate(league: LeagueState): LeagueState {
+export function resolveDailyMarketAndRotate(
+  league: LeagueState,
+  options?: { skipFreshMarket?: boolean; rotationLabel?: string }
+): LeagueState {
   let clubs = [...league.clubs];
   let players = [...league.players];
   const newFeeds: FeedEvent[] = [];
@@ -1996,7 +2082,13 @@ export function resolveDailyMarketAndRotate(league: LeagueState): LeagueState {
     while (botSquad.length > 18) {
       const starterSet = new Set(bot.tactics.starterIds);
       const benchCandidates = botSquad
-        .filter((p) => !starterSet.has(p.id))
+        .filter(
+          (p) =>
+            !starterSet.has(p.id) &&
+            !p.isFranchisePlayer &&
+            !p.retiringAfterSeason &&
+            !isPlayerProtectedRookie(p)
+        )
         .sort((a, b) => a.ovr - b.ovr || a.marketValue - b.marketValue);
       const discard = benchCandidates[0];
       if (!discard) break;
@@ -2067,7 +2159,12 @@ export function resolveDailyMarketAndRotate(league: LeagueState): LeagueState {
       continue;
     }
 
-    const canSell = sellerSquad.length > 11 && fromClub.budget >= offer.amount;
+    const canSell =
+      sellerSquad.length > 11 &&
+      fromClub.budget >= offer.amount &&
+      !player.isFranchisePlayer &&
+      !player.retiringAfterSeason &&
+      !isPlayerProtectedRookie(player);
     // Smart Bot valuation threshold: higher for irreplaceable starters, fairer for bench/surplus
     const isStarter = toClub.tactics.starterIds.includes(player.id);
     const samePosCount = sellerSquad.filter((p) => p.position === player.position).length;
@@ -2163,32 +2260,50 @@ export function resolveDailyMarketAndRotate(league: LeagueState): LeagueState {
 
   // 3. Generate deferred CPU offers for owned players marked isForSale without an active offer
   players = players.map((p) => {
-    if (p.ownerClubId && p.isForSale && p.cpuOfferAmount === null) {
+    if (
+      p.ownerClubId &&
+      p.isForSale &&
+      p.cpuOfferAmount === null &&
+      !p.isFranchisePlayer &&
+      !p.retiringAfterSeason &&
+      !isPlayerProtectedRookie(p)
+    ) {
       return { ...p, cpuOfferAmount: generateCpuOffer(p.marketValue, rng(), p) };
     }
     return p;
   });
 
-  // 4. Remove unsold free agents and spawn fresh market rotation
+  // 4. Remove unsold free agents and spawn fresh market rotation (skipped after final Post-Draft rotation K/K)
   const ownedPlayers = players.filter((p) => p.ownerClubId !== null);
-  const usedNames = collectUsedPlayerNames(ownedPlayers);
-  const freshMarket = generateDailyMarketPlayers(
-    league.marketSize,
-    `${league.id}_${Date.now().toString(36)}`,
-    usedNames
-  );
-
-  newFeeds.push(
-    makeFeed(
-      'transfer',
-      `Cierre y rotación de mercado completados: ${freshMarket.length} nuevos futbolistas disponibles.`
-    )
-  );
+  let nextPlayers: Player[];
+  if (options?.skipFreshMarket) {
+    nextPlayers = ownedPlayers;
+    newFeeds.push(
+      makeFeed(
+        'transfer',
+        `${options.rotationLabel ?? 'Cierre de mercado'} completado: pujas y ofertas liquidadas.`
+      )
+    );
+  } else {
+    const usedNames = collectUsedPlayerNames(ownedPlayers);
+    const freshMarket = generateDailyMarketPlayers(
+      league.marketSize,
+      `${league.id}_${Date.now().toString(36)}`,
+      usedNames
+    );
+    nextPlayers = [...ownedPlayers, ...freshMarket];
+    newFeeds.push(
+      makeFeed(
+        'transfer',
+        `${options?.rotationLabel ? `${options.rotationLabel} · ` : ''}Cierre y rotación de mercado completados: ${freshMarket.length} nuevos futbolistas disponibles.`
+      )
+    );
+  }
 
   return {
     ...league,
     clubs,
-    players: [...ownedPlayers, ...freshMarket],
+    players: nextPlayers,
     marketBids: [],
     transferOffers: updatedOffers,
     transferHistory: [...newTransfers, ...(league.transferHistory ?? [])].slice(0, 250),
@@ -2209,8 +2324,10 @@ export function togglePlayerForSale(
   const clubPlayers = league.players.filter((p) => p.ownerClubId === clubId);
   const target = clubPlayers.find((p) => p.id === playerId);
   if (!target) return league;
-  // Players in their final season or Franchise Stars cannot be listed for sale (handled by ephemeral UI modals)
-  if (target.retiringAfterSeason || target.isFranchisePlayer) return league;
+  // Players in their final season, Franchise Stars, or protected Draft Rookies cannot be listed for sale
+  if (target.retiringAfterSeason || target.isFranchisePlayer || isPlayerProtectedRookie(target)) {
+    return league;
+  }
 
   const nextForSale = !target.isForSale;
 
@@ -2243,8 +2360,15 @@ export function respondCpuOffer(
     };
   }
 
-  // Must maintain minimum 11 players in squad; Franchise / retiring players can never be sold to CPU
-  if (clubPlayers.length <= 11 || player.isFranchisePlayer || player.retiringAfterSeason) return league;
+  // Must maintain minimum 11 players in squad; Franchise / retiring / protected Rookie players can never be sold to CPU
+  if (
+    clubPlayers.length <= 11 ||
+    player.isFranchisePlayer ||
+    player.retiringAfterSeason ||
+    isPlayerProtectedRookie(player)
+  ) {
+    return league;
+  }
 
   const salePrice = player.cpuOfferAmount;
   const remainingPlayers = clubPlayers.filter((p) => p.id !== playerId);
@@ -2312,8 +2436,10 @@ export function sendDirectTransferOffer(
   const toClub = league.clubs.find((c) => c.id === toClubId);
   const player = league.players.find((p) => p.id === playerId && p.ownerClubId === toClubId);
   if (!fromClub || !toClub || !player || fromClub.budget < 0) return league;
-  // Players retiring at season end or Franchise Stars cannot receive direct transfer offers
-  if (player.retiringAfterSeason || player.isFranchisePlayer) return league;
+  // Players retiring at season end, Franchise Stars, or protected Draft Rookies cannot receive direct transfer offers
+  if (player.retiringAfterSeason || player.isFranchisePlayer || isPlayerProtectedRookie(player)) {
+    return league;
+  }
 
   const cleanAmount = Math.round(amount);
   const availableBudget = getClubAvailableBidBudget(
@@ -2409,6 +2535,7 @@ export function respondDirectTransferOffer(
     !player ||
     player.isFranchisePlayer ||
     player.retiringAfterSeason ||
+    isPlayerProtectedRookie(player) ||
     fromClub.budget < offer.amount ||
     sellerSquad.length <= 11
   ) {
@@ -2995,16 +3122,19 @@ export function completeCurrentRound(leagueInput: LeagueState): LeagueState {
       : league.champions;
 
     const nextSeasonNumber = league.currentSeason + 1;
+    const draftActiveForOffseason = Boolean(league.draftEnabled);
 
     // Season rollover career lifecycle:
-    // 1) Execute pending retirements, 2) Age + steep veteran decline + clear medical/discipline,
-    // 3) Auto-promote Youth Academy (<11) + mails, 4) Roll new 'Última temporada' notices + mails
+    // 1) Execute pending retirements, 2) Age + steep veteran decline + Rookie expiry + clear medical/discipline,
+    // 3) Auto-promote Youth Academy (<11) (deferred until post-Draft/Market when Draft is enabled),
+    // 4) Roll new 'Última temporada' notices + mails
     const rollover = processSeasonRolloverCareerCycle(
       clubs,
       players,
       league.id,
       league.currentSeason,
-      nextSeasonNumber
+      nextSeasonNumber,
+      { skipYouthRefill: draftActiveForOffseason }
     );
     clubs = rollover.clubs;
     players = rollover.players;
@@ -3098,7 +3228,19 @@ export function completeCurrentRound(leagueInput: LeagueState): LeagueState {
       feed: seasonEndFeed,
     };
     // Classic Mode: 1 round settled = 1 market close & rotation in the same atomic transaction
-    return arcadeMode ? seasonClosedState : resolveDailyMarketAndRotate(seasonClosedState);
+    const settledOffseason = arcadeMode
+      ? seasonClosedState
+      : resolveDailyMarketAndRotate(seasonClosedState);
+
+    if (draftActiveForOffseason) {
+      return openSeasonDraftRaw({
+        league: settledOffseason,
+        finalStandings: standings,
+        nextSeason: nextSeasonNumber,
+        hooks: { ensureYouthRefill: ensureMinimumSquadsWithYouth },
+      });
+    }
+    return settledOffseason;
   }
 
   const upcomingRound = round + 1;
@@ -3882,7 +4024,7 @@ export function applyClubConsumable(
           ovr,
           tier: calculatePlayerTier(ovr),
           marketValue: calculateMarketValue(ovr),
-          seasonSalary: calculateSeasonSalary(ovr),
+          seasonSalary: calculatePlayerEffectiveSeasonSalary(ovr, player),
         };
         const upgraded = recordPlayerProgression(player, upgradedRaw, {
           season: league.currentSeason,
@@ -3902,7 +4044,7 @@ export function applyClubConsumable(
           ovr: jump.ovrAfter,
           tier: calculatePlayerTier(jump.ovrAfter),
           marketValue: calculateMarketValue(jump.ovrAfter),
-          seasonSalary: calculateSeasonSalary(jump.ovrAfter),
+          seasonSalary: calculatePlayerEffectiveSeasonSalary(jump.ovrAfter, player),
         };
         const upgraded = recordPlayerProgression(player, upgradedRaw, {
           season: league.currentSeason,
@@ -4008,7 +4150,7 @@ export function applyClubConsumable(
                 ovr: nextOvr,
                 tier: calculatePlayerTier(nextOvr),
                 marketValue: calculateMarketValue(nextOvr),
-                seasonSalary: calculateSeasonSalary(nextOvr),
+                seasonSalary: calculatePlayerEffectiveSeasonSalary(nextOvr, p),
               }
             : p
         );
@@ -4037,4 +4179,114 @@ export function applyClubConsumable(
       players: nextPlayers,
     },
   };
+}
+
+// ============================================================================
+// END-OF-SEASON DRAFT & POST-DRAFT MARKET BOUND WRAPPERS
+// ============================================================================
+
+const DRAFT_FINALIZE_HOOKS = {
+  ensureYouthRefill: ensureMinimumSquadsWithYouth,
+};
+
+const POST_DRAFT_MARKET_HOOKS = {
+  ensureYouthRefill: ensureMinimumSquadsWithYouth,
+  resolveMarketRotation: (
+    league: LeagueState,
+    options?: { skipFreshMarket?: boolean; rotationLabel?: string }
+  ) => resolveDailyMarketAndRotate(league, options),
+  getRequiredReadyClubs: getArcadeRequiredReadyClubs,
+};
+
+export function openSeasonDraft(
+  league: LeagueState,
+  finalStandings: Club[],
+  nextSeason: number,
+  options?: { nowMs?: number }
+): LeagueState {
+  return openSeasonDraftRaw({
+    league,
+    finalStandings,
+    nextSeason,
+    hooks: DRAFT_FINALIZE_HOOKS,
+    nowMs: options?.nowMs,
+  });
+}
+
+export function submitDraftTurn(
+  league: LeagueState,
+  clubId: string,
+  prospectIds: string[],
+  options?: { passAndTakeCash?: boolean; nowMs?: number }
+): LeagueState {
+  return submitDraftTurnRaw(league, clubId, prospectIds, DRAFT_FINALIZE_HOOKS, options);
+}
+
+export function advanceExpiredDraftTurn(
+  league: LeagueState,
+  nowMs = Date.now(),
+  expectedActiveClubId?: string
+): LeagueState {
+  return advanceExpiredDraftTurnRaw(league, DRAFT_FINALIZE_HOOKS, nowMs, expectedActiveClubId);
+}
+
+export function forceAdminDraftAutoPick(
+  league: LeagueState,
+  actorUserId: string,
+  nowMs = Date.now()
+): LeagueState {
+  return forceAdminDraftAutoPickRaw(league, actorUserId, DRAFT_FINALIZE_HOOKS, nowMs);
+}
+
+export function togglePostDraftMarketReady(league: LeagueState, clubId: string): LeagueState {
+  return togglePostDraftMarketReadyRaw(league, clubId, POST_DRAFT_MARKET_HOOKS);
+}
+
+export function closePostDraftMarketRotation(
+  league: LeagueState,
+  forcedByAdmin = false
+): LeagueState {
+  return closePostDraftMarketRotationRaw(league, POST_DRAFT_MARKET_HOOKS, forcedByAdmin);
+}
+
+export function startDemoDraftNow(league: LeagueState): LeagueState {
+  return startDemoDraftNowRaw(league, DRAFT_FINALIZE_HOOKS);
+}
+
+/**
+ * Demo-mode fast-forward helper: simulates all remaining rounds of the active season
+ * cleanly through the real match, standings, podium-pack, retirement & aging pipeline
+ * so the league reaches end-of-season closure and opens the Draft Room immediately.
+ */
+export function simulateRemainingDemoSeason(league: LeagueState): LeagueState {
+  let working: LeagueState = {
+    ...league,
+    draftEnabled: true,
+    draftFormat: league.draftFormat ?? DEFAULT_NEW_LEAGUE_DRAFT_SETTINGS.draftFormat,
+    draftTurnDurationHours:
+      league.draftTurnDurationHours ?? DEFAULT_NEW_LEAGUE_DRAFT_SETTINGS.draftTurnDurationHours,
+    postDraftMarketRotations:
+      league.draftEnabled
+        ? (league.postDraftMarketRotations ?? DEFAULT_NEW_LEAGUE_DRAFT_SETTINGS.postDraftMarketRotations)
+        : DEFAULT_NEW_LEAGUE_DRAFT_SETTINGS.postDraftMarketRotations,
+  };
+
+  if (working.status === 'lobby') {
+    working = startLeagueSeason(working);
+  }
+  if (working.status !== 'active') {
+    return working;
+  }
+
+  const maxRounds = Math.max(40, (working.totalRounds || 18) + 2);
+  let guard = 0;
+  let now = Date.now();
+  while (working.status === 'active' && guard < maxRounds) {
+    guard += 1;
+    now += 1000;
+    working = startCurrentRoundMatches(working, now);
+    working = completeCurrentRound(working);
+  }
+
+  return working;
 }

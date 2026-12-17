@@ -57,6 +57,22 @@ import {
 import { MatchSummaryView } from '../views/MatchSummaryView';
 import { ClubTab } from '../views/ClubTab';
 import { StadiumTab } from '../views/StadiumTab';
+import { DraftRoomView } from '../components/draft/DraftRoomView';
+import { PostDraftMarketBanner } from '../components/draft/PostDraftMarketBanner';
+import { RookieStayModal } from '../components/draft/RookieStayModal';
+import {
+  CASH_PER_UNUSED_STAR,
+  DEFAULT_NEW_LEAGUE_DRAFT_SETTINGS,
+  DRAFT_PROSPECT_MAX_AGE,
+  DRAFT_PROSPECT_MAX_OVR,
+  DRAFT_PROSPECT_MIN_AGE,
+  DRAFT_PROSPECT_MIN_OVR,
+  DRAFT_SPRITES,
+  getDraftBudgetForPosition,
+  getGenerationalFiveStarCount,
+  LEGACY_MIGRATED_DRAFT_SETTINGS,
+  MAX_PICKS_PER_CLUB,
+} from '../config/draftBalance';
 import {
   BANK_CATALOG,
   BANK_CONSTRAINTS,
@@ -102,6 +118,7 @@ import {
   calculatePlayerTier,
   calculateProratedSalaryExpense,
   calculateProratedSponsorIncome,
+  calculateRookieSeasonSalary,
   calculateSeasonSalary,
   calculateSponsorTerminationPenalty,
   calculateStadiumUpgradeCost,
@@ -152,7 +169,9 @@ import {
   resolveLeagueEconomyModules,
   sanitizeClubCrestConfig,
   selectFeaturedMatchId,
+  isPlayerProtectedRookie,
   shouldShowClubTab,
+  sortStandings,
 } from './calculations';
 import {
   ALL_COUNTRY_CODES,
@@ -173,6 +192,8 @@ import {
 } from './generators';
 import {
   advanceArcadePhase,
+  advanceExpiredDraftTurn,
+  applyBotLowerTableBoost,
   applyClubConsumable,
   applyOffseasonLoanRetention,
   approvePendingMember,
@@ -180,17 +201,21 @@ import {
   cancelDirectTransferOffer,
   chooseYouthTrialPlayer,
   claimConsumablePackChoice,
+  closePostDraftMarketRotation,
   completeCurrentRound,
   countHumanManagers,
   createNewLeagueLobby,
   deliverDilemmaToClub,
   discardClubConsumable,
+  forceAdminDraftAutoPick,
+  generateDraftPool,
   getArcadeRequiredReadyClubs,
   getArcadeRoundPhase,
   getEligibleConsumablesForPlayer,
   getEligiblePlayersForConsumable,
   leaveLeague,
   openPendingClubPack,
+  openSeasonDraft,
   placeBlindMarketBid,
   processRoundDynamicSponsors,
   processSeasonRolloverCareerCycle,
@@ -203,20 +228,28 @@ import {
   resolveManualMarketAndRotate,
   resolveRoundTraining,
   respondCpuOffer,
+  respondDirectTransferOffer,
   revealPendingConsumablePack,
+  runDraftLottery,
+  saveDraftPriorityQueue,
   sendDirectTransferOffer,
+  setLeagueDraftSettings,
   setLeagueEconomyModules,
   setLeagueFranchisePlayerEnabled,
   setLeagueGameMode,
   settleDilemmaBetsAndTickEffects,
   signDynamicSponsor,
   signPrivateScoutPlayer,
+  simulateRemainingDemoSeason,
   startCurrentRoundMatches,
+  startDemoDraftNow,
   startLeagueSeason,
+  submitDraftTurn,
   takeBankLoan,
   terminateDynamicSponsor,
   toggleArcadeReady,
   togglePlayerForSale,
+  togglePostDraftMarketReady,
   transferLeagueAdmin,
   triggerDemoDilemma,
   triggerDemoScoutPrivateOffer,
@@ -834,6 +867,7 @@ test('Stress test: 20-team × 38-round season (380 matches) + market rotations +
     matchesPerDay: 1,
     matchHours: ['20:00'],
     marketSize: 50,
+    draftEnabled: false,
     adminId: 'u_admin_20',
     managerName: 'Rubén',
     clubName: 'Real Stress FC',
@@ -5736,4 +5770,644 @@ test('getEnergyBandInfo and EnergyBar map exactly to the 4 ENERGY_BALANCE bands 
   assert.equal(sampleProg.ovrDelta, 2);
   assert.equal(sampleProg.statChips.length, 2);
   assert.equal(sampleProg.statChips[0].label, 'ATQ');
+});
+
+// ============================================================================
+// END-OF-SEASON DRAFT & POST-DRAFT MARKET WINDOW — FULL TEST SUITE (1..9)
+// ============================================================================
+
+test('Draft 1: Budgets (6★->5★->4★->3★), lottery group for N=10..20 & <10, OVR 61-85 (17-20y) & 2★-5★ mathematical guarantee', () => {
+  const sizes = [6, 8, 10, 12, 14, 16, 18, 20];
+  for (const n of sizes) {
+    const lotteryPositions: number[] = [];
+    let totalStars = 0;
+    for (let pos = 1; pos <= n; pos++) {
+      const { stars, inLottery } = getDraftBudgetForPosition(pos, n);
+      totalStars += stars;
+      if (pos <= 3) {
+        assert.equal(stars, 3, `Podium pos ${pos} in N=${n} must get 3★`);
+        assert.equal(inLottery, false);
+      }
+      if (inLottery) {
+        assert.equal(stars, 6, `Lottery pos ${pos} in N=${n} must get 6★`);
+        lotteryPositions.push(pos);
+      }
+    }
+    const expectedLotteryCount = n <= 12 ? Math.min(3, Math.max(0, n - 3)) : 4;
+    assert.equal(
+      lotteryPositions.length,
+      expectedLotteryCount,
+      `N=${n} must have exactly ${expectedLotteryCount} clubs in 6★ lottery`
+    );
+
+    const rng = createSeededRng(`pool_check_${n}`);
+    const pool = generateDraftPool({
+      totalTeams: n,
+      totalLeagueStars: totalStars,
+      season: 2,
+      leagueId: `lg_pool_${n}`,
+      usedNames: new Set(),
+      rng,
+    });
+
+    // Strict age (17-20) & OVR (61-85) invariants + exact 5★ count
+    const fiveStarCount = pool.filter((p) => p.cost === 5).length;
+    assert.equal(fiveStarCount, getGenerationalFiveStarCount(n));
+    for (const pr of pool) {
+      assert.ok(
+        pr.player.age >= DRAFT_PROSPECT_MIN_AGE && pr.player.age <= DRAFT_PROSPECT_MAX_AGE,
+        `Prospect age ${pr.player.age} out of 17..20`
+      );
+      assert.ok(
+        pr.player.ovr >= DRAFT_PROSPECT_MIN_OVR && pr.player.ovr <= DRAFT_PROSPECT_MAX_OVR,
+        `Prospect OVR ${pr.player.ovr} out of 61..85`
+      );
+      assert.equal(pr.player.seasonSalary, calculateRookieSeasonSalary(pr.player.ovr));
+      assert.equal(isPlayerProtectedRookie(pr.player), true);
+    }
+
+    // Strict mathematical anti-shortage guarantee: sum(cost of 2★..5★) >= totalLeagueStars
+    const stars2to5 = pool.filter((p) => p.cost >= 2).reduce((acc, p) => acc + p.cost, 0);
+    assert.ok(
+      stars2to5 >= totalStars,
+      `N=${n}: 2★..5★ star supply (${stars2to5}) must be >= total league stars (${totalStars})`
+    );
+    const oneStarCount = pool.filter((p) => p.cost === 1).length;
+    assert.ok(oneStarCount >= 4, `N=${n}: must include 1★ cushion prospects`);
+  }
+});
+
+test('Draft 2: 6★ Lottery (equal & soft_weighted), intact 5★->4★->3★ order, AI Bots included & anti-repeat Pick #1', () => {
+  let league = createNewLeagueLobby({
+    leagueName: 'Liga Loteria',
+    maxTeams: 14,
+    matchesPerDay: 1,
+    marketSize: 20,
+    adminId: 'u_lot',
+    managerName: 'Admin',
+    clubName: 'Club Uno',
+    primaryColor: '#15803D',
+    secondaryColor: '#FFFFFF',
+  });
+  league = startLeagueSeason(league);
+  const standings = sortStandings(league.clubs);
+  assert.equal(standings.length, 14);
+
+  // Lottery tail for N=14 is positions 11..14 (4 clubs, includes AI Bots)
+  const tailClubs = standings.slice(10);
+  const blockedId = tailClubs[3].id; // 14th place club won #1 last season
+
+  for (const mode of ['equal', 'soft_weighted'] as const) {
+    for (let trial = 0; trial < 20; trial++) {
+      const res = runDraftLottery({
+        standings,
+        lastDraftFirstPickClubId: blockedId,
+        weightMode: mode,
+        preventConsecutiveFirstPick: true,
+        rng: createSeededRng(`lot_${mode}_${trial}`),
+      });
+      assert.equal(res.lotteryResult.entries.length, 4);
+      const pick1 = res.lotteryResult.entries.find((e) => e.drawnPick === 1)!;
+      assert.notEqual(
+        pick1.clubId,
+        blockedId,
+        `Club ${blockedId} must have 0% chance for Pick #1 on repeat (${mode})`
+      );
+      const blockedEntry = res.lotteryResult.entries.find((e) => e.clubId === blockedId)!;
+      assert.equal(blockedEntry.blockedFirstPick, true);
+      assert.equal(blockedEntry.oddsFirstPickPct, 0);
+      assert.ok(blockedEntry.drawnPick >= 2 && blockedEntry.drawnPick <= 4);
+
+      // Non-lottery clubs (positions 10 down to 1) MUST preserve strict reverse standings order
+      const expectedNonLotteryOrder = standings
+        .slice(0, 10)
+        .reverse()
+        .map((c) => c.id);
+      assert.deepEqual(res.turnOrder.slice(4), expectedNonLotteryOrder);
+    }
+  }
+});
+
+test('Draft 3 & 4: single_turn and snake_rounds respect MAX_PICKS_PER_CLUB=3, snake bounce, pass & CASH_PER_UNUSED_STAR', () => {
+  // Build a 10-team league with 2 human managers
+  let base = createNewLeagueLobby({
+    leagueName: 'Liga Formatos',
+    maxTeams: 10,
+    matchesPerDay: 1,
+    marketSize: 16,
+    draftEnabled: true,
+    draftFormat: 'single_turn',
+    postDraftMarketRotations: 0,
+    adminId: 'u_h1',
+    managerName: 'Human1',
+    clubName: 'Alpha FC',
+    primaryColor: '#15803D',
+    secondaryColor: '#FFFFFF',
+  });
+  base = requestJoinLeague(base, 'u_h2', 'Human2', 'Beta FC', '#1D4ED8', '#FEF08A');
+  const h2Pending = base.clubs.find((c) => c.userId === 'u_h2')!;
+  base = approvePendingMember(base, h2Pending.id);
+  base = startLeagueSeason(base);
+
+  const h1 = base.clubs.find((c) => c.userId === 'u_h1')!;
+  const h2 = base.clubs.find((c) => c.userId === 'u_h2')!;
+  const bots = base.clubs.filter((c) => c.isBot);
+  // Put both humans in the middle/tail so they definitely get turns with >= 5★
+  const orderedStandings = [...bots.slice(0, 5), h1, h2, ...bots.slice(5)];
+
+  // A) single_turn: test MAX_PICKS_PER_CLUB=3 guard + exact CASH_PER_UNUSED_STAR payout
+  let single = openSeasonDraft(
+    { ...base, status: 'offseason', currentSeason: 2, draftFormat: 'single_turn' },
+    orderedStandings,
+    2,
+    { nowMs: 1_700_000_000_000 }
+  );
+  assert.ok(single.draftState);
+  const active1Id = single.draftState.activeClubId;
+  assert.ok(active1Id === h1.id || active1Id === h2.id, 'Leading Bots must auto-resolve in bulk to first human');
+
+  // Attempt to pick 4 × 1★ prospects -> MUST be rejected (MAX_PICKS_PER_CLUB = 3)
+  const fourOneStars = single.draftState.pool
+    .filter((p) => !p.pickedByClubId && p.cost === 1)
+    .slice(0, 4)
+    .map((p) => p.id);
+  if (fourOneStars.length === 4) {
+    const rejected = submitDraftTurn(single, active1Id, fourOneStars);
+    assert.equal(rejected, single, 'Submitting > MAX_PICKS_PER_CLUB (3) must be rejected');
+  }
+
+  // Pick 1 × 3★ prospect when holding 5★ -> leftover 2★ MUST pay 2 * CASH_PER_UNUSED_STAR immediately
+  const budgetBefore = single.clubs.find((c) => c.id === active1Id)!.budget;
+  const starsBefore = single.draftState.clubBudgets[active1Id];
+  const threeStar = single.draftState.pool.find((p) => !p.pickedByClubId && p.cost === 3)!;
+  single = submitDraftTurn(single, active1Id, [threeStar.id], { nowMs: 1_700_000_010_000 });
+  const budgetAfter = single.clubs.find((c) => c.id === active1Id)!.budget;
+  const expectedCash = (starsBefore - 3) * CASH_PER_UNUSED_STAR;
+  assert.equal(budgetAfter - budgetBefore, expectedCash, 'Unused stars must credit CASH_PER_UNUSED_STAR immediately');
+
+  // Second human passes voluntarily -> receives full stars * CASH_PER_UNUSED_STAR
+  assert.ok(single.draftState);
+  const active2Id = single.draftState.activeClubId;
+  const b2Before = single.clubs.find((c) => c.id === active2Id)!.budget;
+  const s2Before = single.draftState.clubBudgets[active2Id];
+  single = submitDraftTurn(single, active2Id, [], { passAndTakeCash: true, nowMs: 1_700_000_020_000 });
+  assert.equal(single.draftState, undefined, 'Remaining Bots must resolve in bulk and close Draft');
+  assert.equal(
+    single.clubs.find((c) => c.id === active2Id)!.budget - b2Before,
+    s2Before * CASH_PER_UNUSED_STAR
+  );
+
+  // B) snake_rounds: 1 pick per turn, alternating direction R1 (+1) -> R2 (-1), skip 0★ / passed clubs
+  let snake = openSeasonDraft(
+    { ...base, status: 'offseason', currentSeason: 2, draftFormat: 'snake_rounds' },
+    orderedStandings,
+    2,
+    { nowMs: 1_700_000_000_000 }
+  );
+  assert.ok(snake.draftState);
+  assert.equal(snake.draftState.round, 1);
+  assert.equal(snake.draftState.direction, 1);
+  const firstSnakeHuman = snake.draftState.activeClubId;
+  const twoPicksAttempt = snake.draftState.pool
+    .filter((p) => !p.pickedByClubId && p.cost === 1)
+    .slice(0, 2)
+    .map((p) => p.id);
+  assert.equal(
+    submitDraftTurn(snake, firstSnakeHuman, twoPicksAttempt),
+    snake,
+    'snake_rounds must reject selecting > 1 prospect per turn'
+  );
+
+  let seenReverseRound = false;
+  let guard = 0;
+  while (snake.draftState && guard < 20) {
+    guard++;
+    if (snake.draftState.round >= 2 && snake.draftState.direction === -1) {
+      seenReverseRound = true;
+    }
+    const curId = snake.draftState.activeClubId;
+    const rem = snake.draftState.clubBudgets[curId];
+    const cheap = snake.draftState.pool.find((p) => !p.pickedByClubId && p.cost <= Math.min(2, rem));
+    if (cheap && (snake.draftState.clubPickCounts[curId] ?? 0) < MAX_PICKS_PER_CLUB) {
+      snake = submitDraftTurn(snake, curId, [cheap.id], { nowMs: 1_700_000_000_000 + guard * 1000 });
+    } else {
+      snake = submitDraftTurn(snake, curId, [], { passAndTakeCash: true });
+    }
+  }
+  assert.equal(snake.draftState, undefined, 'snake_rounds draft must finish cleanly');
+  assert.equal(seenReverseRound, true, 'snake_rounds must alternate to direction -1 in Round 2');
+  for (const club of snake.clubs) {
+    const clubRookies = snake.players.filter((p) => p.ownerClubId === club.id && isPlayerProtectedRookie(p));
+    assert.ok(clubRookies.length <= MAX_PICKS_PER_CLUB, `Club ${club.id} exceeded MAX_PICKS_PER_CLUB`);
+  }
+});
+
+test('Draft 5: Priority Queue, bulk AI Bot resolution, Admin Force Auto-pick & idempotent advanceExpiredDraftTurn', () => {
+  let league = createNewLeagueLobby({
+    leagueName: 'Liga AutoPick',
+    maxTeams: 10,
+    matchesPerDay: 1,
+    marketSize: 16,
+    draftEnabled: true,
+    draftFormat: 'single_turn',
+    draftTurnDurationHours: 1,
+    postDraftMarketRotations: 2,
+    adminId: 'u_ap',
+    managerName: 'Ruben',
+    clubName: 'Auto FC',
+    primaryColor: '#15803D',
+    secondaryColor: '#FFFFFF',
+  });
+  league = startLeagueSeason(league);
+  const human = league.clubs.find((c) => !c.isBot)!;
+  const bots = league.clubs.filter((c) => c.isBot);
+  // Place human 6th (5★ budget) so leading Bots pick first in bulk, then stop on human
+  const standings = [...bots.slice(0, 5), human, ...bots.slice(5)];
+  const t0 = 1_700_000_000_000;
+
+  let draftLg = openSeasonDraft(
+    { ...league, status: 'offseason', currentSeason: 2 },
+    standings,
+    2,
+    { nowMs: t0 }
+  );
+  assert.ok(draftLg.draftState);
+  assert.equal(draftLg.draftState.activeClubId, human.id);
+  assert.ok(draftLg.draftState.picksLog.length > 0, 'Leading AI Bots must resolve immediately in bulk');
+
+  // Set human Priority Queue to a specific 4★ prospect
+  const target4Star = draftLg.draftState.pool.find((p) => !p.pickedByClubId && p.cost === 4)!;
+  draftLg = saveDraftPriorityQueue(draftLg, human.id, [target4Star.id], 'highest_star');
+  assert.deepEqual(draftLg.draftState!.queues[human.id].prospectIds, [target4Star.id]);
+
+  // Calling advanceExpiredDraftTurn BEFORE deadline must be strict no-op (same ref, 0 writes)
+  const beforeDeadline = advanceExpiredDraftTurn(draftLg, t0 + 1000, human.id);
+  assert.equal(beforeDeadline, draftLg);
+
+  // Calling advanceExpiredDraftTurn AT/AFTER deadline must pick queued prospect, cash remaining 1★, resolve remaining Bots & finalize!
+  const humanBudgetBefore = draftLg.clubs.find((c) => c.id === human.id)!.budget;
+  const expired = advanceExpiredDraftTurn(draftLg, draftLg.draftState!.turnDeadline + 500, human.id);
+  assert.equal(expired.draftState, undefined, 'Draft must finalize after last human auto-picks and trailing Bots resolve');
+  assert.ok(
+    expired.players.some((p) => p.id === target4Star.id && p.ownerClubId === human.id && isPlayerProtectedRookie(p)),
+    'Auto-pick must honor Priority Queue top prospect'
+  );
+  // Concurrent duplicate call on already-resolved state MUST be strict no-op
+  const duplicateCall = advanceExpiredDraftTurn(expired, t0 + 10_000_000, human.id);
+  assert.equal(duplicateCall, expired);
+  // Also verify leftover budget cashed if 1★ remained
+  const myRookies = expired.players.filter((p) => p.ownerClubId === human.id && isPlayerProtectedRookie(p));
+  assert.ok(myRookies.length >= 1 && myRookies.length <= MAX_PICKS_PER_CLUB);
+  assert.ok(expired.clubs.find((c) => c.id === human.id)!.budget >= humanBudgetBefore);
+});
+
+test('Draft 6 & 7: Rookie Contract (50% wage, untradeable 1 season, no double offseason gain, Podium Packs pre-Draft, next-season expiry) & BOT_LOWER_TABLE_BOOST', () => {
+  // 10-team Classic league, play a full Season 1 -> complete final round with Draft ON
+  let league = createNewLeagueLobby({
+    leagueName: 'Liga Rookie Ciclo',
+    maxTeams: 10,
+    matchesPerDay: 1,
+    marketSize: 16,
+    draftEnabled: true,
+    draftFormat: 'single_turn',
+    postDraftMarketRotations: 2,
+    adminId: 'u_rk',
+    managerName: 'Ruben',
+    clubName: 'Champions FC',
+    primaryColor: '#15803D',
+    secondaryColor: '#FFFFFF',
+  });
+  league = startLeagueSeason(league);
+  const humanId = league.clubs.find((c) => !c.isBot)!.id;
+
+  // Boost human squad strongly so human finishes Top 3 (gets Podium Pack!) and Bots lag behind human XI
+  league = {
+    ...league,
+    players: league.players.map((p) =>
+      p.ownerClubId === humanId
+        ? {
+            ...p,
+            stats: { atk: 88, def: 88, gk: 88, pas: 88, dri: 88 },
+            ovr: 88,
+            tier: 'gold',
+            marketValue: calculateMarketValue(88),
+            seasonSalary: calculateSeasonSalary(88),
+          }
+        : p
+    ),
+  };
+
+  for (let r = 1; r <= league.totalRounds; r++) {
+    league = startCurrentRoundMatches(league);
+    league = completeCurrentRound(league);
+  }
+
+  // After Season 1 closes: status='offseason', currentSeason=2, Draft OPEN, Podium Pack ALREADY delivered before picking!
+  assert.equal(league.status, 'offseason');
+  assert.equal(league.currentSeason, 2);
+  assert.ok(league.draftState && league.draftState.status === 'active');
+
+  const humanPrePick = league.clubs.find((c) => c.id === humanId)!;
+  assert.ok(
+    (humanPrePick.pendingPacks?.length ?? 0) >= 1,
+    'Podium pack must be available BEFORE making Draft pick'
+  );
+  // Human can open their Podium Pack while Draft is open!
+  const podiumPackId = humanPrePick.pendingPacks![0].id;
+  const openedPackRes = openPendingClubPack(league, humanId, podiumPackId);
+  assert.ok(openedPackRes.pack && openedPackRes.rewards.length > 0);
+  league = openedPackRes.league;
+
+  // Human drafts a Rookie and remembers its exact Draft OVR (must NOT receive double offseason progression)
+  const chosenProspect = league.draftState!.pool.find(
+    (p) => !p.pickedByClubId && p.cost <= (league.draftState!.clubBudgets[humanId] ?? 0)
+  )!;
+  const draftOvr = chosenProspect.player.ovr;
+  const draftAge = chosenProspect.player.age;
+
+  league = submitDraftTurn(league, humanId, [chosenProspect.id]);
+  assert.equal(league.draftState, undefined, 'Draft closed cleanly');
+  assert.ok(league.preseasonMarketState, 'Post-Draft Market Window opened (rotation 1/2)');
+
+  const draftedRookie = league.players.find((p) => p.id === chosenProspect.id)!;
+  assert.equal(draftedRookie.ownerClubId, humanId);
+  assert.equal(draftedRookie.ovr, draftOvr, 'Rookie must debut at exact Draft OVR (no double offseason bump)');
+  assert.equal(draftedRookie.age, draftAge);
+  assert.equal(isPlayerProtectedRookie(draftedRookie), true);
+  assert.equal(draftedRookie.seasonSalary, calculateRookieSeasonSalary(draftOvr));
+
+  // Rookie is strictly untradeable during Post-Draft Window & Season 2
+  assert.equal(togglePlayerForSale(league, humanId, draftedRookie.id), league);
+  const botRival = league.clubs.find((c) => c.isBot)!;
+  assert.equal(
+    sendDirectTransferOffer(league, botRival.id, humanId, draftedRookie.id, draftedRookie.marketValue * 2),
+    league
+  );
+
+  // Verify BOT_LOWER_TABLE_BOOST excluded newly drafted Bot Rookies AND stayed below best human XI
+  const botRookies = league.players.filter((p) => p.ownerClubId && p.ownerClubId !== humanId && isPlayerProtectedRookie(p));
+  for (const br of botRookies) {
+    assert.ok(br.ovr <= DRAFT_PROSPECT_MAX_OVR, 'Bot lower-table boost must never dope newly drafted Rookies');
+  }
+  const boostDirect = applyBotLowerTableBoost(
+    league.clubs,
+    league.players,
+    league.clubs.map((c) => c.id),
+    'ceiling_check'
+  );
+  // Check every Bot XI avg stays strictly below human's 88 OVR XI
+  for (const c of boostDirect.clubs.filter((cl) => cl.isBot)) {
+    const sq = boostDirect.players.filter((p) => p.ownerClubId === c.id);
+    const avg = sq.slice(0, 11).reduce((a, p) => a + p.ovr, 0) / Math.max(1, Math.min(11, sq.length));
+    assert.ok(avg < 88, `Boosted Bot XI (${avg.toFixed(1)}) must remain below best human XI (88)`);
+  }
+
+  // Next offseason rollover: Rookie expires (transferable + 100% recalculated salary!)
+  const agedAfterS2 = processSeasonRolloverCareerCycle(
+    league.clubs,
+    league.players,
+    league.id,
+    2,
+    3
+  );
+  const graduated = agedAfterS2.players.find((p) => p.id === draftedRookie.id)!;
+  assert.equal(isPlayerProtectedRookie(graduated), false, 'Rookie protection must expire after 1 season');
+  assert.equal(graduated.seasonSalary, calculateSeasonSalary(graduated.ovr), 'Salary must restore to 100% on expiry');
+  // Now transferable!
+  const afterS2League = { ...league, clubs: agedAfterS2.clubs, players: agedAfterS2.players };
+  const listed = togglePlayerForSale(afterS2League, humanId, graduated.id);
+  assert.equal(listed.players.find((p) => p.id === graduated.id)!.isForSale, true);
+});
+
+test('Draft 8: Post-Draft Market Window (2 rotations + Ready-Check + 0/3 support), ZERO matchday side-effects, youth <11 only after K/K', () => {
+  let league = createNewLeagueLobby({
+    leagueName: 'Liga PostDraft',
+    maxTeams: 10,
+    matchesPerDay: 1,
+    marketSize: 16,
+    draftEnabled: true,
+    draftFormat: 'single_turn',
+    postDraftMarketRotations: 2,
+    adminId: 'u_pd',
+    managerName: 'Ruben',
+    clubName: 'PostDraft FC',
+    primaryColor: '#15803D',
+    secondaryColor: '#FFFFFF',
+  });
+  league = startLeagueSeason(league);
+  const humanId = league.clubs.find((c) => !c.isBot)!.id;
+
+  // Trim human squad to 9 players (< 11) and attach active consumable + stamina=77 to verify isolation!
+  const mySquad = league.players.filter((p) => p.ownerClubId === humanId);
+  const droppedIds = new Set(mySquad.slice(9).map((p) => p.id));
+  league = {
+    ...league,
+    status: 'offseason',
+    currentSeason: 2,
+    players: league.players
+      .filter((p) => !droppedIds.has(p.id))
+      .map((p) => (p.ownerClubId === humanId ? { ...p, stamina: 77 } : p)),
+    clubs: league.clubs.map((c) =>
+      c.id === humanId
+        ? {
+            ...c,
+            budget: 5_000_000,
+            activeConsumableEffects: [
+              { id: 'ce_test', defId: 'spec_tactic_silver', kind: 'master_plan', remainingMatches: 2 },
+            ],
+          }
+        : c
+    ),
+  };
+
+  // Open Draft -> human passes voluntarily -> enters Post-Draft Market Rotation 1/2 (NO youth refill yet!)
+  league = openSeasonDraft(league, sortStandings(league.clubs), 2);
+  league = submitDraftTurn(league, humanId, [], { passAndTakeCash: true });
+
+  assert.equal(league.draftState, undefined);
+  assert.deepEqual(league.preseasonMarketState, {
+    totalRotations: 2,
+    currentRotation: 1,
+    readyClubIds: [],
+  });
+  assert.equal(
+    league.players.filter((p) => p.ownerClubId === humanId).length,
+    9,
+    'Youth <11 refill must wait until AFTER Post-Draft Rotation K/K'
+  );
+
+  // Place a blind bid & mark a non-rookie player for sale during Rotation 1/2
+  const freeAgent = league.players.find((p) => p.ownerClubId === null && p.marketValue <= 1_000_000)!;
+  const sellable = league.players.find(
+    (p) => p.ownerClubId === humanId && !p.isFranchisePlayer && !isPlayerProtectedRookie(p)
+  )!;
+  league = placeBlindMarketBid(league, humanId, freeAgent.id, freeAgent.marketValue + 200_000);
+  league = togglePlayerForSale(league, humanId, sellable.id);
+  const budgetBeforeRot1 = league.clubs.find((c) => c.id === humanId)!.budget;
+
+  // 1-human Ready-Check advances Rotation 1/2 -> 2/2 instantaneously!
+  league = togglePostDraftMarketReady(league, humanId);
+  assert.equal(league.preseasonMarketState?.currentRotation, 2);
+  // Deferred CPU offer generated, NO salary/stamina/consumable side-effects
+  const sellableAfterRot1 = league.players.find((p) => p.id === sellable.id)!;
+  assert.ok(sellableAfterRot1.cpuOfferAmount && sellableAfterRot1.cpuOfferAmount > 0);
+  assert.equal(sellableAfterRot1.stamina, 77, 'Post-Draft rotation must NOT touch stamina');
+  assert.equal(
+    league.clubs.find((c) => c.id === humanId)!.activeConsumableEffects?.[0].remainingMatches,
+    2,
+    'Post-Draft rotation must NOT decrement activeConsumableEffects'
+  );
+  // Transfer history entry attributed to Season 2 (T+1)
+  const myHistoryT2 = league.transferHistory.filter((h) => h.season === 2 && h.toClubId === humanId);
+  assert.ok(myHistoryT2.length >= 1, 'Post-Draft signing must be recorded in T+1 Transfer History');
+  const paid = myHistoryT2[0].amount;
+  assert.equal(
+    league.clubs.find((c) => c.id === humanId)!.budget,
+    budgetBeforeRot1 - paid,
+    'Post-Draft rotation must deduct ONLY transfer fee (zero salaries/sponsors/gate)'
+  );
+
+  // Close Rotation 2/2 -> preseasonMarketState deleted AND Youth Academy refills <11 -> 11!
+  league = togglePostDraftMarketReady(league, humanId);
+  assert.equal(league.preseasonMarketState, undefined, 'preseasonMarketState must be deleted after K/K');
+  assert.ok(
+    league.players.filter((p) => p.ownerClubId === humanId).length >= 11,
+    'Youth Academy emergency refill (<11) must execute right after Rotation K/K'
+  );
+
+  // Verify 3 rotations option is supported via setLeagueDraftSettings
+  const with3 = setLeagueDraftSettings(
+    { ...league, status: 'lobby', draftState: undefined, preseasonMarketState: undefined },
+    { postDraftMarketRotations: 3 }
+  );
+  assert.equal(with3.postDraftMarketRotations, 3);
+});
+
+test('Draft 9: Legacy migration (draftEnabled=false, postDraft=0), syncCodec round-trip, 1 consolidated Draft Acta mail & SSR UI verification', () => {
+  // A) Legacy league without Draft fields migrates safely to draftEnabled=false & postDraftMarketRotations=0
+  const base = createNewLeagueLobby({
+    leagueName: 'Legacy Liga',
+    maxTeams: 10,
+    matchesPerDay: 1,
+    marketSize: 16,
+    adminId: 'u_leg',
+    managerName: 'Ruben',
+    clubName: 'Legacy FC',
+    primaryColor: '#15803D',
+    secondaryColor: '#FFFFFF',
+  });
+  assert.equal(base.draftEnabled, DEFAULT_NEW_LEAGUE_DRAFT_SETTINGS.draftEnabled);
+  assert.equal(base.postDraftMarketRotations, DEFAULT_NEW_LEAGUE_DRAFT_SETTINGS.postDraftMarketRotations);
+
+  const legacyRaw = { ...base } as Record<string, unknown>;
+  delete legacyRaw.draftEnabled;
+  delete legacyRaw.draftFormat;
+  delete legacyRaw.draftTurnDurationHours;
+  delete legacyRaw.postDraftMarketRotations;
+  const migrated = migrateLeagueState(legacyRaw as unknown as typeof base);
+  assert.equal(migrated.draftEnabled, LEGACY_MIGRATED_DRAFT_SETTINGS.draftEnabled);
+  assert.equal(migrated.postDraftMarketRotations, LEGACY_MIGRATED_DRAFT_SETTINGS.postDraftMarketRotations);
+  assert.equal(migrated.draftState, undefined);
+  assert.equal(migrated.preseasonMarketState, undefined);
+
+  // B) Active Draft + Rookie syncCodec pack/unpack round-trip fidelity
+  let active = startDemoDraftNow(startLeagueSeason(base));
+  assert.ok(active.draftState);
+  const packedOpen = packStateSnapshot(active);
+  const unpackedOpen = unpackStateSnapshot(packedOpen)!;
+  assert.ok(unpackedOpen.draftState);
+  assert.equal(unpackedOpen.draftState!.pool.length, active.draftState!.pool.length);
+  assert.equal(unpackedOpen.draftState!.activeClubId, active.draftState!.activeClubId);
+
+  // Complete Draft -> check 1 single consolidated mail ("Acta del Draft · Temporada T{X}") & zero draftState on wire
+  const myClub = unpackedOpen.clubs.find((c) => !c.isBot)!;
+  const mailCountBefore = (myClub.mailbox ?? []).length;
+  const firstProspect = unpackedOpen.draftState!.pool.find(
+    (p) => !p.pickedByClubId && p.cost <= (unpackedOpen.draftState!.clubBudgets[myClub.id] ?? 0)
+  )!;
+  const finished = submitDraftTurn(unpackedOpen, myClub.id, [firstProspect.id]);
+  assert.equal(finished.draftState, undefined);
+  assert.ok(finished.lastDraftFirstPickClubId);
+
+  const myClubAfter = finished.clubs.find((c) => c.id === myClub.id)!;
+  const actaMails = (myClubAfter.mailbox ?? []).filter((m) =>
+    m.subject.startsWith(`Acta del Draft · Temporada T${finished.currentSeason}`)
+  );
+  assert.equal(actaMails.length, 1, 'Exactly 1 consolidated Draft Acta mail must be delivered');
+  assert.equal((myClubAfter.mailbox ?? []).length, mailCountBefore + 1);
+
+  // Round-trip Rookie metadata (`isRookie`, `rookieSeasonsLeft`, `draftPickNumber`, 50% wage) through syncCodec
+  const packedClosed = packStateSnapshot(finished);
+  assert.equal(packedClosed.json.includes('"_dr":'), false, 'Closed draftState must be omitted from wire');
+  const unpackedClosed = unpackStateSnapshot(packedClosed)!;
+  const restoredRookie = unpackedClosed.players.find((p) => p.id === firstProspect.id)!;
+  assert.equal(isPlayerProtectedRookie(restoredRookie), true);
+  assert.equal(restoredRookie.draftPickNumber, finished.players.find((p) => p.id === firstProspect.id)!.draftPickNumber);
+  assert.equal(restoredRookie.seasonSalary, calculateRookieSeasonSalary(restoredRookie.ovr));
+
+  // C) SSR verification of Draft Room, Rookie Card Opción C, PostDraftMarketBanner, RookieStayModal & all 8 sprites
+  const draftRoomHtml = renderToStaticMarkup(
+    React.createElement(DraftRoomView, {
+      league: active,
+      myClub: active.clubs.find((c) => !c.isBot)!,
+      isAdmin: true,
+      nowMs: Date.now(),
+      onSubmitTurn: () => {},
+      onSaveQueue: () => {},
+      onForceAutoPick: () => {},
+      onClose: () => {},
+    })
+  );
+  assert.ok(draftRoomHtml.includes(DRAFT_SPRITES.headerBg));
+  assert.ok(draftRoomHtml.includes(DRAFT_SPRITES.roomEmblem));
+  assert.ok(draftRoomHtml.includes(DRAFT_SPRITES.rookieCornerRibbon));
+  assert.ok(draftRoomHtml.includes(DRAFT_SPRITES.badgeDraftStar));
+  assert.ok(draftRoomHtml.includes(DRAFT_SPRITES.badgeDraftPick));
+  assert.ok(draftRoomHtml.includes('ROOKIE'));
+  assert.ok(draftRoomHtml.includes('Resultado del Sorteo'));
+  assert.ok(draftRoomHtml.includes('Mi Plantilla'));
+  assert.ok(draftRoomHtml.includes('Masa salarial'));
+
+  const bannerHtml = renderToStaticMarkup(
+    React.createElement(PostDraftMarketBanner, {
+      league: unpackedClosed,
+      myClub: myClubAfter,
+      isAdmin: true,
+      onToggleReady: () => {},
+      onAdminCloseRotation: () => {},
+    })
+  );
+  assert.ok(bannerHtml.includes('Mercado Post-Draft'));
+  assert.ok(bannerHtml.includes('Rotación 1 / 2'));
+
+  const stayHtml = renderToStaticMarkup(
+    React.createElement(RookieStayModal, {
+      player: restoredRookie,
+      club: myClubAfter,
+      season: unpackedClosed.currentSeason,
+      round: 0,
+      onClose: () => {},
+    })
+  );
+  assert.ok(stayHtml.includes(DRAFT_SPRITES.badgeDraftLock));
+  assert.ok(stayHtml.includes(DRAFT_SPRITES.badgeRookieSeal));
+  assert.ok(stayHtml.includes(DRAFT_SPRITES.badgeRookieContract));
+});
+
+test('Demo fast-forward: simulateRemainingDemoSeason completes all rounds and opens Draft Room directly', () => {
+  const demo = createDemoLeagueState('demo_u1', 'Míster Demo', 'sim_demo_season_seed');
+  assert.equal(demo.status, 'active');
+  assert.equal(demo.draftEnabled, true);
+
+  const afterSim = simulateRemainingDemoSeason(demo);
+  assert.equal(afterSim.status, 'offseason');
+  assert.equal(afterSim.currentSeason, 2);
+  assert.equal(afterSim.champions.length, 1);
+  assert.ok(afterSim.draftState && afterSim.draftState.status === 'active');
+  const myClub = afterSim.clubs.find((c) => c.userId === 'demo_u1')!;
+  assert.equal(
+    afterSim.draftState.activeClubId,
+    myClub.id,
+    'Simulated friends and AI Bots ahead of the demo user must auto-resolve cleanly'
+  );
 });

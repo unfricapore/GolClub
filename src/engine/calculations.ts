@@ -8,6 +8,8 @@ import type {
   ClubMailMessage,
   ConsumableItem,
   CountryCode,
+  DraftFormat,
+  DraftTurnDurationHours,
   DynamicSponsorContract,
   FormationId,
   LeagueEconomyModules,
@@ -30,6 +32,7 @@ import type {
   PlayerTier,
   Position,
   PositionLine,
+  PostDraftMarketRotations,
   SponsorContract,
   SponsorDurationTier,
   StatKey,
@@ -45,6 +48,10 @@ import {
   isClubCrestConfigEqual,
   sanitizeClubCrestConfig,
 } from './crestCatalog';
+import {
+  LEGACY_MIGRATED_DRAFT_SETTINGS,
+  ROOKIE_SALARY_MULTIPLIER,
+} from '../config/draftBalance';
 import {
   CLUB_MAILBOX_MAX_MESSAGES,
   getEnergyFatiguePenaltyPct,
@@ -1456,7 +1463,7 @@ export function applyMatchPerformanceDeltaToPlayer(
     ovr,
     tier: calculatePlayerTier(ovr),
     marketValue: calculateMarketValue(ovr),
-    seasonSalary: calculateSeasonSalary(ovr),
+    seasonSalary: calculatePlayerEffectiveSeasonSalary(ovr, player),
   };
 }
 
@@ -1464,11 +1471,33 @@ export function applyMatchPerformanceDeltaToPlayer(
  * Advances a player by +1 year at season end with career curves from `careerBalance.ts`:
  * - Prospects (new age <= 21): +1 natural development in primary stat (spilling over by position weight if at 99).
  * - Veterans (steep decline curve): -1 / -2 / -3 in their 2 most relevant position attributes (floor 40).
+ * - Draft Rookies: decrements `rookieSeasonsLeft` (at 0 they lose Rookie status, become transferable, and their salary recalculates to 100%).
  */
 export function agePlayerForNewSeason(player: Player, season = 1): Player {
   const nextAge = clampPlayerAge((player.age || 24) + 1);
   const priorityStats = getStatPriorityForPosition(player.position);
   const primaryKey = priorityStats[0];
+
+  // Handle Draft Rookie contract expiration/decrement at season rollover
+  const wasRookie = isPlayerProtectedRookie(player);
+  const nextRookieSeasonsLeft = wasRookie
+    ? Math.max(0, (player.rookieSeasonsLeft ?? 1) - 1)
+    : 0;
+  const stillRookie = nextRookieSeasonsLeft > 0;
+
+  const finalizeRookieFields = (candidate: Player): Player => {
+    const out: Player = { ...candidate };
+    if (stillRookie) {
+      out.isRookie = true;
+      out.rookieSeasonsLeft = nextRookieSeasonsLeft;
+      out.seasonSalary = calculateRookieSeasonSalary(out.ovr);
+    } else if (wasRookie || out.isRookie || out.rookieSeasonsLeft !== undefined) {
+      delete out.isRookie;
+      delete out.rookieSeasonsLeft;
+      out.seasonSalary = calculateSeasonSalary(out.ovr);
+    }
+    return out;
+  };
 
   if (nextAge <= SEASON_AGE_PROGRESSION.prospectMaxAge) {
     const { updatedStats, appliedChanges } = applyStatDeltaWithSpillover(
@@ -1479,10 +1508,10 @@ export function agePlayerForNewSeason(player: Player, season = 1): Player {
       SEASON_AGE_PROGRESSION.declineFloor
     );
     if (appliedChanges.length === 0) {
-      return { ...player, age: nextAge };
+      return finalizeRookieFields({ ...player, age: nextAge });
     }
     const ovr = calculatePlayerOvr(player.position, updatedStats);
-    const agedPlayer: Player = {
+    const agedPlayer = finalizeRookieFields({
       ...player,
       age: nextAge,
       stats: updatedStats,
@@ -1490,7 +1519,7 @@ export function agePlayerForNewSeason(player: Player, season = 1): Player {
       tier: calculatePlayerTier(ovr),
       marketValue: calculateMarketValue(ovr),
       seasonSalary: calculateSeasonSalary(ovr),
-    };
+    });
     return recordPlayerProgression(player, agedPlayer, {
       season,
       round: 0,
@@ -1501,7 +1530,7 @@ export function agePlayerForNewSeason(player: Player, season = 1): Player {
 
   const declineDelta = getSeasonNaturalDecline(nextAge, player.position);
   if (declineDelta === 0) {
-    return { ...player, age: nextAge };
+    return finalizeRookieFields({ ...player, age: nextAge });
   }
 
   // Apply steep veteran decline to the 2 most relevant attributes for this position (floor 40)
@@ -1518,11 +1547,11 @@ export function agePlayerForNewSeason(player: Player, season = 1): Player {
   }
 
   if (!anyChanged) {
-    return { ...player, age: nextAge };
+    return finalizeRookieFields({ ...player, age: nextAge });
   }
 
   const ovr = calculatePlayerOvr(player.position, updatedStats);
-  const agedPlayer: Player = {
+  const agedPlayer = finalizeRookieFields({
     ...player,
     age: nextAge,
     stats: updatedStats,
@@ -1530,7 +1559,7 @@ export function agePlayerForNewSeason(player: Player, season = 1): Player {
     tier: calculatePlayerTier(ovr),
     marketValue: calculateMarketValue(ovr),
     seasonSalary: calculateSeasonSalary(ovr),
-  };
+  });
 
   return recordPlayerProgression(player, agedPlayer, {
     season,
@@ -1658,6 +1687,28 @@ export function calculateSeasonSalary(ovr: number): number {
     tier === 'diamond' ? 0.25 : tier === 'gold' ? 0.22 : tier === 'silver' ? 0.18 : 0.15;
   const step = value >= 3_000_000 ? 50_000 : 10_000;
   return Math.max(20_000, roundToStep(value * rate, step));
+}
+
+export function isPlayerProtectedRookie(
+  player?: Pick<Player, 'isRookie' | 'rookieSeasonsLeft'> | null
+): boolean {
+  if (!player) return false;
+  if (!player.isRookie) return false;
+  return typeof player.rookieSeasonsLeft === 'number' ? player.rookieSeasonsLeft > 0 : true;
+}
+
+export function calculateRookieSeasonSalary(ovr: number): number {
+  const full = calculateSeasonSalary(ovr);
+  return Math.max(10_000, Math.round((full * ROOKIE_SALARY_MULTIPLIER) / 1_000) * 1_000);
+}
+
+export function calculatePlayerEffectiveSeasonSalary(
+  ovr: number,
+  player?: Pick<Player, 'isRookie' | 'rookieSeasonsLeft'> | null
+): number {
+  return isPlayerProtectedRookie(player)
+    ? calculateRookieSeasonSalary(ovr)
+    : calculateSeasonSalary(ovr);
 }
 
 export function calculateProratedSponsorIncome(
@@ -1857,7 +1908,7 @@ export function applyTrainingDeltaToPlayer(
     ovr,
     tier: calculatePlayerTier(ovr),
     marketValue: calculateMarketValue(ovr),
-    seasonSalary: calculateSeasonSalary(ovr),
+    seasonSalary: calculatePlayerEffectiveSeasonSalary(ovr, player),
   };
 }
 
@@ -2496,6 +2547,15 @@ export function migrateLeagueState(league: LeagueState): LeagueState {
   const hasOffers = Array.isArray(league.transferOffers);
   const hasInitialBudget = typeof league.initialBudget === 'number' && league.initialBudget > 0;
   const hasFranchiseFlag = typeof league.franchisePlayerEnabled === 'boolean';
+  const hasDraftSettings =
+    typeof league.draftEnabled === 'boolean' &&
+    (league.draftFormat === 'single_turn' || league.draftFormat === 'snake_rounds') &&
+    (league.draftTurnDurationHours === 1 ||
+      league.draftTurnDurationHours === 12 ||
+      league.draftTurnDurationHours === 24) &&
+    (league.postDraftMarketRotations === 0 ||
+      league.postDraftMarketRotations === 2 ||
+      league.postDraftMarketRotations === 3);
   const hasEconomyFlags =
     typeof league.dynamicTicketingEnabled === 'boolean' &&
     typeof league.dynamicSponsorsEnabled === 'boolean' &&
@@ -2565,6 +2625,7 @@ export function migrateLeagueState(league: LeagueState): LeagueState {
     hasOffers &&
     hasInitialBudget &&
     hasFranchiseFlag &&
+    hasDraftSettings &&
     hasEconomyFlags &&
     hasStateVersion &&
     hasGameMode &&
@@ -2573,12 +2634,32 @@ export function migrateLeagueState(league: LeagueState): LeagueState {
     return league;
   }
 
-  return {
+  const normalizedDraftFormat: DraftFormat =
+    league.draftFormat === 'snake_rounds' ? 'snake_rounds' : LEGACY_MIGRATED_DRAFT_SETTINGS.draftFormat;
+  const normalizedDraftHours: DraftTurnDurationHours =
+    league.draftTurnDurationHours === 12 || league.draftTurnDurationHours === 24
+      ? league.draftTurnDurationHours
+      : LEGACY_MIGRATED_DRAFT_SETTINGS.draftTurnDurationHours;
+  const normalizedPostDraftRotations: PostDraftMarketRotations =
+    league.postDraftMarketRotations === 2 || league.postDraftMarketRotations === 3
+      ? league.postDraftMarketRotations
+      : league.postDraftMarketRotations === 0
+        ? 0
+        : LEGACY_MIGRATED_DRAFT_SETTINGS.postDraftMarketRotations;
+
+  const migrated: LeagueState = {
     ...league,
     gameMode: league.gameMode === 'arcade' ? 'arcade' : 'classic',
     arcadeReadyClubIds: hasReadyIds ? league.arcadeReadyClubIds : [],
     initialBudget: hasInitialBudget ? league.initialBudget : DEFAULT_INITIAL_BUDGET,
     franchisePlayerEnabled: hasFranchiseFlag ? league.franchisePlayerEnabled : false,
+    draftEnabled:
+      typeof league.draftEnabled === 'boolean'
+        ? league.draftEnabled
+        : LEGACY_MIGRATED_DRAFT_SETTINGS.draftEnabled,
+    draftFormat: normalizedDraftFormat,
+    draftTurnDurationHours: normalizedDraftHours,
+    postDraftMarketRotations: normalizedPostDraftRotations,
     dynamicTicketingEnabled: typeof league.dynamicTicketingEnabled === 'boolean' ? league.dynamicTicketingEnabled : false,
     dynamicSponsorsEnabled: typeof league.dynamicSponsorsEnabled === 'boolean' ? league.dynamicSponsorsEnabled : false,
     extraRevenueEnabled: typeof league.extraRevenueEnabled === 'boolean' ? league.extraRevenueEnabled : false,
@@ -2592,6 +2673,16 @@ export function migrateLeagueState(league: LeagueState): LeagueState {
     transferOffers: hasOffers ? league.transferOffers : [],
     transferHistory: hasHistory ? league.transferHistory : [],
   };
+  if (!migrated.lastDraftFirstPickClubId) {
+    delete migrated.lastDraftFirstPickClubId;
+  }
+  if (!migrated.draftState) {
+    delete migrated.draftState;
+  }
+  if (!migrated.preseasonMarketState) {
+    delete migrated.preseasonMarketState;
+  }
+  return migrated;
 }
 
 export function sortStandings(clubs: Club[]): Club[] {

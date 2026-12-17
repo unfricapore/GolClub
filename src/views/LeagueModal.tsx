@@ -20,11 +20,20 @@ import {
 import type {
   Club,
   ClubCrestConfig,
+  DraftFormat,
+  DraftTurnDurationHours,
   LeagueEconomyModules,
   LeagueGameMode,
   LeagueState,
+  PostDraftMarketRotations,
   UserProfile,
 } from '../types/game';
+import {
+  DEFAULT_NEW_LEAGUE_DRAFT_SETTINGS,
+  DRAFT_FORMAT_OPTIONS,
+  DRAFT_TURN_DURATION_OPTIONS,
+  POST_DRAFT_MARKET_ROTATION_OPTIONS,
+} from '../config/draftBalance';
 import {
   BASIC_ECONOMY_MODULES,
   DEFAULT_NEW_LEAGUE_ECONOMY_MODULES,
@@ -62,6 +71,10 @@ interface LeagueModalProps {
     marketSize: number;
     initialBudget: number;
     franchisePlayerEnabled: boolean;
+    draftEnabled: boolean;
+    draftFormat: DraftFormat;
+    draftTurnDurationHours: DraftTurnDurationHours;
+    postDraftMarketRotations: PostDraftMarketRotations;
     economyModules: LeagueEconomyModules;
     clubName: string;
     shortName: string;
@@ -71,6 +84,12 @@ interface LeagueModalProps {
   }) => void;
   onChangeGameMode?: (mode: LeagueGameMode) => void;
   onChangeFranchisePlayerEnabled?: (enabled: boolean) => void;
+  onChangeDraftSettings?: (patch: {
+    draftEnabled?: boolean;
+    draftFormat?: DraftFormat;
+    draftTurnDurationHours?: DraftTurnDurationHours;
+    postDraftMarketRotations?: PostDraftMarketRotations;
+  }) => void;
   onChangeEconomyModules?: (patch: Partial<LeagueEconomyModules>) => void;
   onJoinByCode: (
     code: string,
@@ -97,6 +116,8 @@ interface LeagueModalProps {
   onStartSeason: () => void;
   onSimulateJoinRequestDemo?: () => void;
   onResetDemoLeague?: () => void;
+  onStartDemoDraft?: () => void;
+  onSimulateDemoSeason?: () => void;
   onClose: () => void;
 }
 
@@ -158,6 +179,7 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
   onCreateLeague,
   onChangeGameMode,
   onChangeFranchisePlayerEnabled,
+  onChangeDraftSettings,
   onChangeEconomyModules,
   onJoinByCode,
   onUpdateClubIdentity,
@@ -169,6 +191,8 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
   onStartSeason,
   onSimulateJoinRequestDemo,
   onResetDemoLeague,
+  onStartDemoDraft,
+  onSimulateDemoSeason,
   onClose,
 }) => {
   const myClubInLeague = useMemo(
@@ -203,6 +227,17 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
   const [marketSize, setMarketSize] = useState(20);
   const [initialBudget, setInitialBudget] = useState<number>(DEFAULT_INITIAL_BUDGET);
   const [franchisePlayerEnabled, setFranchisePlayerEnabled] = useState<boolean>(true);
+  const [draftEnabled, setDraftEnabled] = useState<boolean>(
+    DEFAULT_NEW_LEAGUE_DRAFT_SETTINGS.draftEnabled
+  );
+  const [draftFormat, setDraftFormat] = useState<DraftFormat>(
+    DEFAULT_NEW_LEAGUE_DRAFT_SETTINGS.draftFormat
+  );
+  const [draftTurnDurationHours, setDraftTurnDurationHours] = useState<DraftTurnDurationHours>(
+    DEFAULT_NEW_LEAGUE_DRAFT_SETTINGS.draftTurnDurationHours
+  );
+  const [postDraftMarketRotations, setPostDraftMarketRotations] =
+    useState<PostDraftMarketRotations>(DEFAULT_NEW_LEAGUE_DRAFT_SETTINGS.postDraftMarketRotations);
   const [economyModules, setEconomyModules] = useState<LeagueEconomyModules>({
     ...DEFAULT_NEW_LEAGUE_ECONOMY_MODULES,
   });
@@ -342,6 +377,10 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
       marketSize,
       initialBudget,
       franchisePlayerEnabled,
+      draftEnabled,
+      draftFormat,
+      draftTurnDurationHours,
+      postDraftMarketRotations,
       economyModules,
       clubName: createClubDraft.clubName.trim(),
       shortName,
@@ -717,6 +756,102 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                       </div>
                     );
                   })()}
+                  {isAdmin && onChangeDraftSettings && (() => {
+                    const canEditDraft =
+                      activeLeague.status !== 'active' &&
+                      !activeLeague.draftState &&
+                      !activeLeague.preseasonMarketState;
+                    const enabled = Boolean(activeLeague.draftEnabled);
+                    const curFmt: DraftFormat =
+                      activeLeague.draftFormat === 'snake_rounds' ? 'snake_rounds' : 'single_turn';
+                    const curHrs: DraftTurnDurationHours =
+                      activeLeague.draftTurnDurationHours === 12 ||
+                      activeLeague.draftTurnDurationHours === 24
+                        ? activeLeague.draftTurnDurationHours
+                        : 1;
+                    const curRot: PostDraftMarketRotations =
+                      activeLeague.postDraftMarketRotations === 2 ||
+                      activeLeague.postDraftMarketRotations === 3
+                        ? activeLeague.postDraftMarketRotations
+                        : 0;
+                    return (
+                      <div className="mt-2.5 pt-2 border-t border-[var(--border-inner)] space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-[11px] font-semibold text-[var(--text-secondary)]">
+                            Draft Fin de Temporada:
+                          </span>
+                          <button
+                            type="button"
+                            disabled={!canEditDraft}
+                            onClick={() => onChangeDraftSettings({ draftEnabled: !enabled })}
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-semibold transition-colors ${
+                              !canEditDraft ? 'opacity-65 cursor-not-allowed' : 'cursor-pointer'
+                            } ${
+                              enabled
+                                ? 'bg-[#DCFCE7] dark:bg-[#1A3526] border-[#15803D]/60 dark:border-[#56D382]/60 text-[#15803D] dark:text-[#56D382]'
+                                : 'bg-[var(--bg-card)] border-[var(--border-subtle)] text-[var(--text-secondary)]'
+                            }`}
+                          >
+                            <span>{enabled ? 'Activo' : 'Desactivado'}</span>
+                          </button>
+                          {enabled && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={!canEditDraft}
+                                onClick={() =>
+                                  onChangeDraftSettings({
+                                    draftFormat:
+                                      curFmt === 'single_turn' ? 'snake_rounds' : 'single_turn',
+                                  })
+                                }
+                                className={`px-2 py-1 rounded-md border text-[11px] font-semibold bg-[var(--bg-card)] border-[var(--border-subtle)] text-[var(--text-primary)] ${
+                                  !canEditDraft ? 'opacity-65 cursor-not-allowed' : 'cursor-pointer'
+                                }`}
+                              >
+                                {curFmt === 'single_turn' ? 'Turno único' : 'Rondas serpiente'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={!canEditDraft}
+                                onClick={() =>
+                                  onChangeDraftSettings({
+                                    draftTurnDurationHours:
+                                      curHrs === 1 ? 12 : curHrs === 12 ? 24 : 1,
+                                  })
+                                }
+                                className={`px-2 py-1 rounded-md border text-[11px] font-mono font-semibold bg-[var(--bg-card)] border-[var(--border-subtle)] text-[var(--text-primary)] ${
+                                  !canEditDraft ? 'opacity-65 cursor-not-allowed' : 'cursor-pointer'
+                                }`}
+                              >
+                                {curHrs}h/turno
+                              </button>
+                              <button
+                                type="button"
+                                disabled={!canEditDraft}
+                                onClick={() =>
+                                  onChangeDraftSettings({
+                                    postDraftMarketRotations:
+                                      curRot === 0 ? 2 : curRot === 2 ? 3 : 0,
+                                  })
+                                }
+                                className={`px-2 py-1 rounded-md border text-[11px] font-semibold bg-[var(--bg-card)] border-[var(--border-subtle)] text-[var(--text-primary)] ${
+                                  !canEditDraft ? 'opacity-65 cursor-not-allowed' : 'cursor-pointer'
+                                }`}
+                              >
+                                Post-Draft: {curRot} rot.
+                              </button>
+                            </>
+                          )}
+                          {!canEditDraft && (
+                            <span className="text-[10px] text-[var(--text-muted)]">
+                              Bloqueado en temporada o Draft activo
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <button
@@ -745,19 +880,63 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                       Reiniciar Demo
                     </button>
                   )}
-                  {isAdmin && activeLeague.status !== 'active' && (
+                  {onSimulateDemoSeason && activeLeague.status === 'active' && (
                     <button
                       type="button"
                       onClick={() => {
-                        onStartSeason();
+                        onSimulateDemoSeason();
                         onClose();
                       }}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white text-xs font-semibold rounded-lg cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-3 py-2 bg-[#FEF3C7] dark:bg-[#2B2210] border border-[#D97706]/60 text-xs font-bold text-[#92400E] dark:text-[#FACC15] rounded-lg cursor-pointer"
+                      title="Simula todas las jornadas restantes de la temporada y abre el Draft de fin de temporada"
                     >
-                      <Play className="w-3.5 h-3.5" />
-                      Iniciar Temporada {activeLeague.currentSeason}
+                      <span>Simular Temporada (Demo)</span>
                     </button>
                   )}
+                  {onStartDemoDraft && !activeLeague.draftState && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onStartDemoDraft();
+                        onClose();
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 bg-[#FEF3C7] dark:bg-[#2B2210] border border-[#D97706]/60 text-xs font-bold text-[#92400E] dark:text-[#FACC15] rounded-lg cursor-pointer"
+                      title="Abre la Sala del Draft en la Liga Demo para probar el flujo completo"
+                    >
+                      <span>Probar Draft (Demo)</span>
+                    </button>
+                  )}
+                  {isAdmin && activeLeague.status !== 'active' && (() => {
+                    const blockedByOffseasonPhase = Boolean(
+                      activeLeague.draftState || activeLeague.preseasonMarketState
+                    );
+                    return (
+                      <button
+                        type="button"
+                        disabled={blockedByOffseasonPhase}
+                        title={
+                          activeLeague.draftState
+                            ? 'Completa primero la Sala del Draft para arrancar la nueva temporada.'
+                            : activeLeague.preseasonMarketState
+                              ? 'Cierra las rotaciones del Mercado Post-Draft antes de arrancar la J1.'
+                              : undefined
+                        }
+                        onClick={() => {
+                          if (blockedByOffseasonPhase) return;
+                          onStartSeason();
+                          onClose();
+                        }}
+                        className={`inline-flex items-center gap-1.5 px-4 py-2 text-white text-xs font-semibold rounded-lg ${
+                          blockedByOffseasonPhase
+                            ? 'bg-[var(--accent-primary)]/50 cursor-not-allowed'
+                            : 'bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] cursor-pointer'
+                        }`}
+                      >
+                        <Play className="w-3.5 h-3.5" />
+                        Iniciar Temporada {activeLeague.currentSeason}
+                      </button>
+                    );
+                  })()}
                 </div>
               </div>
 
@@ -1309,6 +1488,121 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                     }`}
                   />
                 </button>
+              </div>
+
+              {/* End-of-Season Draft & Post-Draft Market Settings */}
+              <div className="p-3.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-inner)] space-y-3">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-[var(--text-primary)]">
+                      Draft de Final de Temporada + Mercado Post-Draft
+                    </div>
+                    <p className="text-[11px] text-[var(--text-secondary)] mt-0.5 leading-snug">
+                      Lotería anti-tanking 6★, pool joven 61–85 OVR, contratos Rookie al 50% y ventana de mercado previa a la J1.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={draftEnabled}
+                    aria-label="Activar Draft de Final de Temporada"
+                    onClick={() => setDraftEnabled((v) => !v)}
+                    className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors cursor-pointer mt-0.5 ${
+                      draftEnabled
+                        ? 'bg-[var(--accent-primary)] border-[var(--accent-primary)]'
+                        : 'bg-[var(--bg-card)] border-[var(--border-strong)]'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+                        draftEnabled ? 'translate-x-5' : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                {draftEnabled && (
+                  <div className="space-y-2.5 pt-2 border-t border-[var(--border-inner)]">
+                    {/* Draft Format */}
+                    <div>
+                      <span className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1">
+                        Formato del Draft
+                      </span>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {DRAFT_FORMAT_OPTIONS.map((opt) => {
+                          const active = draftFormat === opt.value;
+                          return (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              onClick={() => setDraftFormat(opt.value)}
+                              className={`p-2 rounded-lg border text-left transition-colors cursor-pointer ${
+                                active
+                                  ? 'bg-[var(--bg-highlight)] border-[var(--accent-primary)] text-[var(--text-primary)]'
+                                  : 'bg-[var(--bg-card)] border-[var(--border-subtle)] text-[var(--text-secondary)]'
+                              }`}
+                            >
+                              <div className="text-xs font-bold text-[var(--text-primary)]">
+                                {opt.label}
+                              </div>
+                              <div className="text-[10.5px] text-[var(--text-secondary)] mt-0.5 leading-snug">
+                                {opt.description}
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Turn Duration & Post-Draft Rotations */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <span className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1">
+                          Duración por turno (auto-pick)
+                        </span>
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {DRAFT_TURN_DURATION_OPTIONS.map((opt) => (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              onClick={() => setDraftTurnDurationHours(opt.value)}
+                              className={`py-1.5 px-2 rounded-lg border text-xs font-bold transition-colors cursor-pointer ${
+                                draftTurnDurationHours === opt.value
+                                  ? 'bg-[var(--bg-highlight)] border-[var(--accent-primary)] text-[var(--accent-bright)]'
+                                  : 'bg-[var(--bg-card)] border-[var(--border-subtle)] text-[var(--text-secondary)]'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div>
+                        <span className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1">
+                          Rotaciones Mercado Post-Draft
+                        </span>
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {POST_DRAFT_MARKET_ROTATION_OPTIONS.map((opt) => (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              onClick={() => setPostDraftMarketRotations(opt.value)}
+                              title={opt.description}
+                              className={`py-1.5 px-2 rounded-lg border text-xs font-bold transition-colors cursor-pointer ${
+                                postDraftMarketRotations === opt.value
+                                  ? 'bg-[var(--bg-highlight)] border-[var(--accent-primary)] text-[var(--accent-bright)]'
+                                  : 'bg-[var(--bg-card)] border-[var(--border-subtle)] text-[var(--text-secondary)]'
+                              }`}
+                            >
+                              {opt.value === 0 ? '0 (Off)' : `${opt.value} rot.`}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* 6 Configurable Economy & Management Modules */}

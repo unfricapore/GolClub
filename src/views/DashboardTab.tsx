@@ -11,6 +11,9 @@ import {
 } from '../engine/calculations';
 import { ClubCrest } from '../components/ClubCrest';
 import { MATCH_PERFORMANCE_THRESHOLDS } from '../config/careerBalance';
+import { DRAFT_SPRITES } from '../config/draftBalance';
+import { DraftStarBadge } from '../components/draft/DraftBadges';
+import { PostDraftMarketBanner } from '../components/draft/PostDraftMarketBanner';
 import type { ArcadeReadyControlProps } from './MatchPreviewView';
 
 interface DashboardTabProps {
@@ -25,6 +28,10 @@ interface DashboardTabProps {
   onOpenLeagueAdmin: () => void;
   onCustomizeClub?: () => void;
   onInspectClub?: (clubId: string) => void;
+  onOpenDraftRoom?: () => void;
+  onTogglePostDraftReady?: () => void;
+  onAdminClosePostDraftRotation?: () => void;
+  onSimulateDemoSeason?: () => void;
 }
 
 function formatCountdown(targetMs: number, nowMs: number): string {
@@ -49,6 +56,10 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
   onOpenLeagueAdmin,
   onCustomizeClub,
   onInspectClub,
+  onOpenDraftRoom,
+  onTogglePostDraftReady,
+  onAdminClosePostDraftRotation,
+  onSimulateDemoSeason,
 }) => {
   const isArcade = league.gameMode === 'arcade';
   const arcadeReadySet = useMemo(
@@ -139,6 +150,93 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
 
   return (
     <div className="space-y-4 sm:space-y-6">
+      {/* Persistent Draft Room Banner when Draft is active (0 per-pick mail spam) */}
+      {league.draftState?.status === 'active' && (() => {
+        const draft = league.draftState;
+        const activeDraftClub = clubMap.get(draft.activeClubId);
+        const isMyDraftTurn = draft.activeClubId === myClub.id;
+        const myDraftStars = draft.clubBudgets[myClub.id] ?? 0;
+        return (
+          <section className="relative rounded-xl overflow-hidden bg-[#0B140F] border-2 border-[#56D382]/75 text-[#EDF5F0] shadow-lg">
+            <img
+              src={DRAFT_SPRITES.headerBg}
+              alt=""
+              aria-hidden="true"
+              className="absolute inset-0 w-full h-full object-cover object-center opacity-45 pointer-events-none"
+            />
+            <div
+              aria-hidden="true"
+              style={{
+                background:
+                  'linear-gradient(90deg, rgba(11,20,15,0.92) 0%, rgba(11,20,15,0.78) 65%, rgba(11,20,15,0.92) 100%)',
+              }}
+              className="absolute inset-0 pointer-events-none"
+            />
+            <div className="relative z-10 p-3.5 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <img
+                  src={DRAFT_SPRITES.roomEmblem}
+                  alt="Sala del Draft"
+                  style={{ imageRendering: 'pixelated' }}
+                  className="w-12 h-12 sm:w-14 sm:h-14 object-contain shrink-0 drop-shadow-[0_4px_10px_rgba(0,0,0,0.65)]"
+                />
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#111E17] border border-[#56D382] text-[11px] font-card font-bold uppercase tracking-wider text-[#56D382]">
+                      <span className="w-1.5 h-1.5 rounded-full bg-[#56D382] animate-pulse" />
+                      {isMyDraftTurn ? 'TU TURNO EN EL DRAFT' : 'DRAFT EN DIRECTO'}
+                    </span>
+                    <span className="font-mono text-xs text-[#FEF9C3] tabular-nums">
+                      ⏱ {formatCountdown(draft.turnDeadline, nowMs)}
+                    </span>
+                  </div>
+                  <h2 className="font-display text-xl sm:text-2xl font-extrabold text-[#FEF9C3] leading-tight mt-1">
+                    Sala del Draft · Temporada {draft.season}
+                  </h2>
+                  <p className="text-xs text-[#9AB3A3] mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                    <span>
+                      Turno actual:{' '}
+                      <strong className="text-[#EDF5F0]">
+                        {activeDraftClub?.clubName ?? '—'}
+                      </strong>
+                    </span>
+                    <span className="inline-flex items-center gap-1 font-mono text-[#FEF9C3]">
+                      · Tu presupuesto: {myDraftStars}
+                      <DraftStarBadge size={14} />
+                    </span>
+                  </p>
+                </div>
+              </div>
+
+              {onOpenDraftRoom && (
+                <button
+                  type="button"
+                  onClick={onOpenDraftRoom}
+                  className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#56D382] hover:bg-[#6EE798] text-[#0B140F] text-xs sm:text-sm font-bold shadow cursor-pointer transition-colors shrink-0"
+                >
+                  <span>Entrar a la Sala del Draft</span>
+                  <ArrowRight className="w-4 h-4 shrink-0" />
+                </button>
+              )}
+            </div>
+          </section>
+        );
+      })()}
+
+      {/* Post-Draft Market Window Banner (2 rotations default + Unified Ready-Check) */}
+      {league.preseasonMarketState && onTogglePostDraftReady && onAdminClosePostDraftRotation && (
+        <PostDraftMarketBanner
+          league={league}
+          myClub={myClub}
+          isAdmin={isAdmin}
+          busy={Boolean(busyAction)}
+          showMarketLink
+          onToggleReady={onTogglePostDraftReady}
+          onAdminCloseRotation={onAdminClosePostDraftRotation}
+          onGoToMarket={() => onNavigate('market')}
+        />
+      )}
+
       {/* League Lobby / Offseason Notice Banner */}
       {league.status !== 'active' && (
         <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-3.5 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-3 sm:gap-4 overflow-hidden">
@@ -384,6 +482,22 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                     >
                       <FastForward className="w-3.5 h-3.5" />
                       {busyAction === 'advance_round' ? 'Adelantando...' : 'Adelantar jornada (Test)'}
+                    </button>
+                  )}
+
+                  {isDemo && league.status === 'active' && onSimulateDemoSeason && (
+                    <button
+                      type="button"
+                      disabled={Boolean(busyAction)}
+                      onClick={onSimulateDemoSeason}
+                      className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-2 min-h-[42px] sm:min-h-0 border border-[#F5C84B] dark:border-[#F5C542]/55 text-[#854D0E] dark:text-[#FDE047] text-xs font-bold rounded-lg transition-colors whitespace-nowrap ${busyAction
+                        ? 'bg-[#FEF3C7]/60 dark:bg-[#EAB308]/10 opacity-65 cursor-not-allowed'
+                        : 'bg-[#FEF3C7] hover:bg-[#FDE68A] dark:bg-[#EAB308]/20 dark:hover:bg-[#EAB308]/30 cursor-pointer'
+                        }`}
+                      title="Simula todas las jornadas restantes en Modo Demo para llegar directamente al cierre de temporada y al Draft"
+                    >
+                      <FastForward className="w-3.5 h-3.5 shrink-0" />
+                      <span>Simular Temporada (Demo)</span>
                     </button>
                   )}
                 </div>

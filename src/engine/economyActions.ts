@@ -27,6 +27,7 @@ import {
   calculateMaxSponsorSlots,
   calculatePlayerOvr,
   calculatePlayerTier,
+  calculatePlayerEffectiveSeasonSalary,
   calculateSeasonSalary,
   calculateSponsorTerminationPenalty,
   evaluateLoanOffer,
@@ -1413,7 +1414,7 @@ function applyDilemmaEffectBundle(
           ovr,
           tier: calculatePlayerTier(ovr),
           marketValue: calculateMarketValue(ovr),
-          seasonSalary: calculateSeasonSalary(ovr),
+          seasonSalary: calculatePlayerEffectiveSeasonSalary(ovr, p),
         };
         return recordPlayerProgression(p, upgraded, {
           season: league.currentSeason,
