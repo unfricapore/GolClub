@@ -7,6 +7,10 @@ interface PriceRangeSliderProps {
   minValue: number;
   maxValue: number;
   onChange: (nextMin: number, nextMax: number) => void;
+  label?: string;
+  formatRange?: (minValue: number, maxValue: number) => string;
+  minAriaLabel?: string;
+  maxAriaLabel?: string;
   className?: string;
 }
 
@@ -35,7 +39,11 @@ export const PriceRangeSlider: React.FC<PriceRangeSliderProps> = ({
   minValue,
   maxValue,
   onChange,
-  className = '',
+  label = 'Rango de precio',
+  formatRange = (minVal, maxVal) => `${formatCompactPrice(minVal)} – ${formatCompactPrice(maxVal)}`,
+  minAriaLabel = 'Precio mínimo',
+  maxAriaLabel = 'Precio máximo',
+  className = 'min-w-[210px] sm:min-w-[260px]',
 }) => {
   const safeMaxBound = Math.max(minBound + step, maxBound);
   const clampedMin = Math.max(minBound, Math.min(minValue, maxValue));
@@ -60,15 +68,15 @@ export const PriceRangeSlider: React.FC<PriceRangeSliderProps> = ({
   };
 
   return (
-    <div className={`flex flex-col justify-center gap-1.5 min-w-[210px] sm:min-w-[260px] ${className}`}>
+    <div className={`flex flex-col justify-center gap-1.5 ${className}`}>
       <div className="flex items-center justify-between gap-2 text-[11px] leading-none">
-        <span className="font-semibold text-[var(--text-muted)]">Rango de precio</span>
+        <span className="font-semibold text-[var(--text-muted)]">{label}</span>
         <span
           className={`font-mono tabular-nums font-semibold ${
             isFiltered ? 'text-[var(--accent-bright)]' : 'text-[var(--text-primary)]'
           }`}
         >
-          {formatCompactPrice(clampedMin)} – {formatCompactPrice(clampedMax)}
+          {formatRange(clampedMin, clampedMax)}
         </span>
       </div>
 
@@ -88,7 +96,7 @@ export const PriceRangeSlider: React.FC<PriceRangeSliderProps> = ({
         {/* Min thumb */}
         <input
           type="range"
-          aria-label="Precio mínimo"
+          aria-label={minAriaLabel}
           min={minBound}
           max={safeMaxBound}
           step={step}
@@ -100,7 +108,7 @@ export const PriceRangeSlider: React.FC<PriceRangeSliderProps> = ({
         {/* Max thumb */}
         <input
           type="range"
-          aria-label="Precio máximo"
+          aria-label={maxAriaLabel}
           min={minBound}
           max={safeMaxBound}
           step={step}

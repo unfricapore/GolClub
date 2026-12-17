@@ -2014,6 +2014,8 @@ export interface MarketFilterCriteria {
   availableBudget: number;
   minPrice?: number | null;
   maxPrice: number | null;
+  minAge?: number | null;
+  maxAge?: number | null;
   /** When true, includes club players marked as `isForSale` alongside free agents. */
   includeClubListed?: boolean;
   /** Optional pool filter when club-listed players are included. */
@@ -2024,7 +2026,8 @@ export interface MarketFilterCriteria {
 
 /**
  * Pure filter for Mercado Diario players (free agents and optionally club-listed players)
- * supporting line, specific 12-position, player tier, available budget, and min–max price range.
+ * supporting line, specific 12-position, player tier, available budget, min–max price range,
+ * and min–max age range.
  */
 export function filterMarketPlayers(
   players: Player[],
@@ -2033,6 +2036,8 @@ export function filterMarketPlayers(
   const includeClubListed = Boolean(criteria.includeClubListed);
   const source = criteria.source ?? 'all';
   const minPrice = criteria.minPrice ?? null;
+  const minAge = criteria.minAge ?? null;
+  const maxAge = criteria.maxAge ?? null;
 
   return players
     .filter((p) => {
@@ -2058,6 +2063,8 @@ export function filterMarketPlayers(
     })
     .filter((p) => (minPrice !== null ? p.marketValue >= minPrice : true))
     .filter((p) => (criteria.maxPrice !== null ? p.marketValue <= criteria.maxPrice : true))
+    .filter((p) => (minAge !== null ? p.age >= minAge : true))
+    .filter((p) => (maxAge !== null ? p.age <= maxAge : true))
     .sort((a, b) => b.ovr - a.ovr || b.marketValue - a.marketValue);
 }
 

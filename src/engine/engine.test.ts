@@ -7736,3 +7736,52 @@ test('Arcade Mode rotates market exactly once on prep Ready-Check (deterministic
     'Manual offseason rotation #2 must generate fresh players even at the same timestamp'
   );
 });
+
+test('filterMarketPlayers filters accurately by minAge, maxAge, and combined age range', () => {
+  const baseMarket = generateDailyMarketPlayers(24, 'age_filter_seed');
+  // Assign known ages spanning prospects, prime, and veterans
+  const sampleAges = [18, 20, 22, 24, 27, 30, 33, 36];
+  const players = baseMarket.map((p, idx) => ({
+    ...p,
+    age: sampleAges[idx % sampleAges.length],
+  }));
+
+  const youngOnly = filterMarketPlayers(players, {
+    line: 'ALL',
+    position: 'ALL',
+    tier: 'ALL',
+    withinBudgetOnly: false,
+    availableBudget: 99_000_000,
+    maxPrice: null,
+    minAge: null,
+    maxAge: 22,
+  });
+  assert.equal(youngOnly.length, 9);
+  assert.ok(youngOnly.every((p) => p.age <= 22));
+
+  const primeOnly = filterMarketPlayers(players, {
+    line: 'ALL',
+    position: 'ALL',
+    tier: 'ALL',
+    withinBudgetOnly: false,
+    availableBudget: 99_000_000,
+    maxPrice: null,
+    minAge: 24,
+    maxAge: 30,
+  });
+  assert.equal(primeOnly.length, 9);
+  assert.ok(primeOnly.every((p) => p.age >= 24 && p.age <= 30));
+
+  const veteransOnly = filterMarketPlayers(players, {
+    line: 'ALL',
+    position: 'ALL',
+    tier: 'ALL',
+    withinBudgetOnly: false,
+    availableBudget: 99_000_000,
+    maxPrice: null,
+    minAge: 33,
+    maxAge: null,
+  });
+  assert.equal(veteransOnly.length, 6);
+  assert.ok(veteransOnly.every((p) => p.age >= 33));
+});
