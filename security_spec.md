@@ -1,4 +1,4 @@
-# Security Specification — GolClub Social Football Manager
+# Security Specification — Footbito Social Football Manager
 
 ## 1. Data Invariants
 1. **PII Isolation**: User email addresses reside exclusively under `/users/{userId}/private/{docId}` and are readable/writable only by `request.auth.uid == userId`.

@@ -1,5 +1,22 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, ArrowRight, Check, Eye, FastForward, FileText, Pencil, Play, Sparkles, TrendingUp, Trophy, Tv, Zap } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowRight,
+  Check,
+  Eye,
+  EyeOff,
+  FastForward,
+  FileText,
+  Pencil,
+  Play,
+  RotateCcw,
+  Shield,
+  Sparkles,
+  TrendingUp,
+  Trophy,
+  Tv,
+  Zap,
+} from 'lucide-react';
 import type { Club, LeagueState, MatchRecord, TabId } from '../types/game';
 import {
   formatExactMoney,
@@ -9,6 +26,9 @@ import {
   MINIGAME_META,
   sortStandings,
 } from '../engine/calculations';
+import type { ClassicRoundWindowInfo } from '../engine/leagueActions';
+import { getMatchDurationMinutesLabel } from '../engine/matchSimulator';
+import { isFeedEventSpoiler } from '../utils/spoilerShield';
 import { ClubCrest } from '../components/ClubCrest';
 import { MATCH_PERFORMANCE_THRESHOLDS } from '../config/careerBalance';
 import { DRAFT_SPRITES } from '../config/draftBalance';
@@ -21,10 +41,17 @@ interface DashboardTabProps {
   myClub: Club;
   isDemo: boolean;
   isAdmin: boolean;
+  nowMs: number;
+  classicWindow?: ClassicRoundWindowInfo | null;
+  spoilerFreeEnabled?: boolean;
+  unseenMatches?: MatchRecord[];
+  spoilerProtectedRounds?: ReadonlySet<number>;
+  onToggleSpoilerFree?: () => void;
+  onRevealAllSpoilers?: () => void;
   arcadeReady?: ArcadeReadyControlProps;
   busyAction?: string | null;
   onNavigate: (tab: TabId) => void;
-  onOpenMatch: (match: MatchRecord, forceStart?: boolean) => void;
+  onOpenMatch: (match: MatchRecord, forceStart?: boolean, mode?: 'default' | 'replay') => void;
   onOpenLeagueAdmin: () => void;
   onCustomizeClub?: () => void;
   onInspectClub?: (clubId: string) => void;
@@ -49,6 +76,13 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
   myClub,
   isDemo,
   isAdmin,
+  nowMs,
+  classicWindow,
+  spoilerFreeEnabled = false,
+  unseenMatches = [],
+  spoilerProtectedRounds,
+  onToggleSpoilerFree,
+  onRevealAllSpoilers,
   arcadeReady,
   busyAction,
   onNavigate,
@@ -62,6 +96,9 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
   onSimulateDemoSeason,
 }) => {
   const isArcade = league.gameMode === 'arcade';
+  const protectedRounds = spoilerProtectedRounds ?? new Set<number>();
+  const hasUnseenSpoilers = spoilerFreeEnabled && unseenMatches.length > 0;
+  const oldestUnseenMatch = unseenMatches[0] ?? null;
   const arcadeReadySet = useMemo(
     () => new Set(arcadeReady?.readyClubIds ?? []),
     [arcadeReady?.readyClubIds]
@@ -71,13 +108,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
     : 0;
   const arcadeTotalRequired = arcadeReady?.requiredClubs.length ?? 0;
   const amIReady = arcadeReadySet.has(myClub.id);
-  const [nowMs, setNowMs] = useState(Date.now());
   const [showFullTable, setShowFullTable] = useState(false);
-
-  useEffect(() => {
-    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
-    return () => window.clearInterval(id);
-  }, []);
 
   const standings = useMemo(() => sortStandings(league.clubs), [league.clubs]);
   const myPosition = standings.findIndex((c) => c.id === myClub.id) + 1;
@@ -292,6 +323,49 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
         </section>
       )}
 
+      {/* Anti-Spoiler Banner when user has unseen finished matches */}
+      {hasUnseenSpoilers && oldestUnseenMatch && (
+        <section
+          data-testid="anti-spoiler-banner"
+          className="bg-[#EEF7F0] dark:bg-[#13291E] border border-[#15803D]/50 dark:border-[#56D382]/50 rounded-xl px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+        >
+          <div className="flex items-start sm:items-center gap-2.5 min-w-0">
+            <Shield className="w-5 h-5 text-[#15803D] dark:text-[#56D382] shrink-0 mt-0.5 sm:mt-0" />
+            <div className="min-w-0">
+              <div className="text-sm font-bold text-[var(--text-primary)]">
+                Tienes {unseenMatches.length}{' '}
+                {unseenMatches.length === 1
+                  ? 'partido disputado sin ver'
+                  : 'partidos disputados sin ver'}
+              </div>
+              <p className="text-xs text-[var(--text-secondary)]">
+                Modo Sin Spoilers activo: tus resultados, la clasificación y el muro están protegidos hasta que los veas.
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => onOpenMatch(oldestUnseenMatch, false, 'replay')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              Ver en diferido (J{oldestUnseenMatch.round})
+            </button>
+            {onRevealAllSpoilers && (
+              <button
+                type="button"
+                onClick={onRevealAllSpoilers}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--text-primary)] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Eye className="w-3.5 h-3.5" />
+                Revelar resultados
+              </button>
+            )}
+          </div>
+        </section>
+      )}
+
       {/* Primary Focal Anchor: Next Match + Quick Action Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6 items-stretch">
         {/* Next Match Hero Card (7 cols) */}
@@ -309,31 +383,75 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                   </span>
                 )}
               </div>
-              {nextMatch && (
-                <span
-                  className={`inline-flex items-center gap-1.5 font-mono font-semibold tabular-nums ${nextMatch.status === 'live'
-                    ? 'text-[var(--accent-bright)]'
-                    : nextMatch.status === 'finished'
-                      ? 'text-[var(--text-muted)]'
-                      : 'text-[#B45309] dark:text-[#FBBF24]'
+              <div className="flex items-center gap-2">
+                {onToggleSpoilerFree && (
+                  <button
+                    type="button"
+                    onClick={onToggleSpoilerFree}
+                    data-testid="dashboard-spoiler-toggle"
+                    title={
+                      spoilerFreeEnabled
+                        ? 'Modo Sin Spoilers activado (pulsa para desactivar)'
+                        : 'Activar Modo Sin Spoilers para ocultar resultados no vistos'
+                    }
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                      spoilerFreeEnabled
+                        ? 'bg-[#EEF7F0] dark:bg-[#183024] border-[#15803D] dark:border-[#56D382] text-[#15803D] dark:text-[#56D382]'
+                        : 'bg-[var(--bg-elevated)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                     }`}
-                >
-                  {nextMatch.status === 'live' ? (
-                    <>
-                      <span className="w-2 h-2 rounded-full bg-[#16A34A] dark:bg-[#56D382] animate-pulse" />
-                      {isArcade ? 'En juego · 1 min' : 'En juego'}
-                    </>
-                  ) : nextMatch.status === 'finished' ? (
-                    'Finalizado'
-                  ) : isArcade ? (
-                    `Ready-Check · ${arcadeReadyCount}/${arcadeTotalRequired} listos`
-                  ) : nowMs < nextMatch.scheduledAt ? (
-                    `Próximo · ${formatCountdown(nextMatch.scheduledAt, nowMs)}`
-                  ) : (
-                    'Próximo · Listo'
-                  )}
-                </span>
-              )}
+                  >
+                    {spoilerFreeEnabled ? (
+                      <EyeOff className="w-3 h-3" />
+                    ) : (
+                      <Eye className="w-3 h-3" />
+                    )}
+                    Sin spoilers
+                  </button>
+                )}
+                {nextMatch && (() => {
+                  const isClassicLiveNow =
+                    !isDemo &&
+                    !isArcade &&
+                    classicWindow?.window === 'live' &&
+                    nextMatch.round === league.currentRound;
+                  const liveMinText = classicWindow
+                    ? classicWindow.liveMinute > 90
+                      ? `90+${classicWindow.liveMinute - 90}'`
+                      : `${classicWindow.liveMinute}'`
+                    : '';
+                  return (
+                    <span
+                      className={`inline-flex items-center gap-1.5 font-mono font-semibold tabular-nums ${
+                        nextMatch.status === 'live' || isClassicLiveNow
+                          ? 'text-[#DC2626] dark:text-[#F87171]'
+                          : nextMatch.status === 'finished'
+                            ? 'text-[var(--text-muted)]'
+                            : 'text-[#B45309] dark:text-[#FBBF24]'
+                      }`}
+                    >
+                      {isClassicLiveNow ? (
+                        <>
+                          <span className="w-2 h-2 rounded-full bg-[#DC2626] dark:bg-[#F87171] animate-pulse" />
+                          EN DIRECTO · {liveMinText}
+                        </>
+                      ) : nextMatch.status === 'live' ? (
+                        <>
+                          <span className="w-2 h-2 rounded-full bg-[#16A34A] dark:bg-[#56D382] animate-pulse" />
+                          {isArcade ? `En juego · ${getMatchDurationMinutesLabel(league)}` : 'EN DIRECTO'}
+                        </>
+                      ) : nextMatch.status === 'finished' ? (
+                        'Finalizado'
+                      ) : isArcade ? (
+                        `Ready-Check · ${arcadeReadyCount}/${arcadeTotalRequired} listos`
+                      ) : nowMs < nextMatch.scheduledAt ? (
+                        `Próximo · ${formatCountdown(nextMatch.scheduledAt, nowMs)}`
+                      ) : (
+                        isDemo ? 'Próximo · Listo' : 'EN DIRECTO'
+                      )}
+                    </span>
+                  );
+                })()}
+              </div>
             </div>
 
             {nextMatch && homeClub && awayClub ? (
@@ -361,7 +479,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                 <div className="text-center px-1 sm:px-2 shrink-0">
                   <div className="font-display text-xl sm:text-3xl font-bold text-[var(--text-primary)]">VS</div>
                   <div className="text-[10px] sm:text-[11px] font-mono text-[var(--text-muted)] whitespace-nowrap">
-                    {isArcade ? '1 min · Arcade' : '6 min reales'}
+                    {isArcade ? `${getMatchDurationMinutesLabel(league)} · Arcade` : '6 min reales'}
                   </div>
                 </div>
 
@@ -433,10 +551,21 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
             </button>
 
             {nextMatch && (() => {
-              const isLive = nextMatch.status === 'live';
+              const isClassicLiveNow =
+                !isDemo &&
+                !isArcade &&
+                classicWindow?.window === 'live' &&
+                nextMatch.round === league.currentRound;
+              const isLive = nextMatch.status === 'live' || isClassicLiveNow;
               const isFinished = nextMatch.status === 'finished';
               const timeReached = nowMs >= nextMatch.scheduledAt;
-              const canAdminForce = !isArcade && !isDemo && isAdmin && nextMatch.status === 'scheduled' && !timeReached;
+              const canAdminForce =
+                !isArcade &&
+                !isDemo &&
+                isAdmin &&
+                nextMatch.status === 'scheduled' &&
+                !timeReached &&
+                !isClassicLiveNow;
 
               return (
                 <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
@@ -522,17 +651,15 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                 )}
               </div>
               <p className="text-xs text-[var(--text-secondary)] mt-1 leading-relaxed">
-                {arcadeReady?.phase === 'live'
-                  ? arcadeReady.isFinalRound
-                    ? arcadeTotalRequired > 0 && arcadeReadyCount >= arcadeTotalRequired
+                {arcadeReady?.phase === 'prep'
+                  ? arcadeReady.isFinalRound && arcadeTotalRequired > 1
+                    ? arcadeReadyCount >= arcadeTotalRequired
                       ? isAdmin
-                        ? `¡Todos los mánagers confirmaron el cierre! Pulsa Cerrar Temporada ${league.currentSeason} para repartir premios y abrir pretemporada.`
+                        ? `¡Todos listos! Pulsa Cerrar Temporada ${league.currentSeason} para jugar la última jornada, repartir premios y abrir pretemporada.`
                         : `¡Todos listos! Esperando a que el administrador cierre la Temporada ${league.currentSeason}.`
-                      : `Última jornada en juego (1 min). Cuando todos confirmen, el administrador cerrará la Temporada ${league.currentSeason}.`
-                    : `Jornada ${league.currentRound} en juego (1 min). Cuando todos confirmen, se liquidarán puntos, economía y cambios de stats.`
-                  : arcadeReady?.phase === 'prep'
-                    ? `Prepara tu alineación y tus pujas. Cuando los ${arcadeTotalRequired} mánagers marquen Listo, rotará el mercado y empezará la Jornada ${league.currentRound}.`
-                    : 'Inicia la temporada desde el panel de Liga para activar el Ready-Check entre amigos.'}
+                      : `Última jornada (${getMatchDurationMinutesLabel(league)}). Cuando todos confirmen Listo, el administrador cerrará la Temporada ${league.currentSeason}.`
+                    : `Prepara tu alineación, consumibles y pujas. Con 1 solo Listo de los ${arcadeTotalRequired} mánagers se juega la Jornada ${league.currentRound}, se liquidan puntos y stats, y rota el mercado para la siguiente.`
+                  : 'Inicia la temporada desde el panel de Liga para activar el Ready-Check entre amigos.'}
               </p>
 
               {arcadeReady && arcadeReady.requiredClubs.length > 0 && (
@@ -564,17 +691,16 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                 </div>
               )}
 
-              {arcadeReady && (arcadeReady.phase === 'prep' || arcadeReady.phase === 'live') && (() => {
-                const activePhase = arcadeReady.phase;
-                const isFinalClose = activePhase === 'live' && arcadeReady.isFinalRound;
+              {arcadeReady && arcadeReady.phase === 'prep' && (() => {
+                const isFinalClose = arcadeReady.isFinalRound && arcadeTotalRequired > 1;
                 const allReadyForClose =
-                  isFinalClose && arcadeTotalRequired > 0 && arcadeReadyCount >= arcadeTotalRequired;
+                  isFinalClose && arcadeReadyCount >= arcadeTotalRequired;
                 return (
                   <div className="mt-4 flex flex-wrap items-center gap-2">
                     <button
                       type="button"
                       disabled={Boolean(busyAction)}
-                      onClick={() => arcadeReady.onToggleReady(activePhase)}
+                      onClick={() => arcadeReady.onToggleReady('prep')}
                       className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs sm:text-sm font-semibold rounded-lg transition-colors ${busyAction
                         ? 'opacity-65 cursor-not-allowed bg-[var(--bg-elevated)] text-[var(--text-muted)]'
                         : amIReady
@@ -585,17 +711,15 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                       <Check className="w-4 h-4" />
                       {amIReady
                         ? 'Listo · Cancelar'
-                        : activePhase === 'prep'
-                          ? 'Estoy Listo (Mercado + Partido)'
-                          : isFinalClose
-                            ? `Confirmar cierre T${league.currentSeason}`
-                            : `Listo para Liquidar J${league.currentRound}`}
+                        : isFinalClose
+                          ? `Confirmar última jornada T${league.currentSeason}`
+                          : `Estoy Listo · Jugar J${league.currentRound}`}
                     </button>
                     {isAdmin && allReadyForClose && (
                       <button
                         type="button"
                         disabled={Boolean(busyAction)}
-                        onClick={() => arcadeReady.onAdminForce('live')}
+                        onClick={() => arcadeReady.onAdminForce('prep')}
                         className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold bg-[#CA8A04] hover:bg-[#A16207] dark:bg-[#EAB308] dark:hover:bg-[#FACC15] text-white dark:text-[#14201A] cursor-pointer"
                       >
                         <Trophy className="w-4 h-4" />
@@ -606,9 +730,9 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                       <button
                         type="button"
                         disabled={Boolean(busyAction)}
-                        onClick={() => arcadeReady.onAdminForce(activePhase)}
+                        onClick={() => arcadeReady.onAdminForce('prep')}
                         className="inline-flex items-center gap-1 px-3 py-2 rounded-lg text-xs font-semibold border border-[#F5C84B] dark:border-[#F5C542]/55 bg-[#FEF3C7] hover:bg-[#FDE68A] dark:bg-[#EAB308]/20 dark:hover:bg-[#EAB308]/30 text-[#854D0E] dark:text-[#FDE047] cursor-pointer"
-                        title="Forzar avance sin esperar al resto (Admin)"
+                        title="Forzar avance de jornada sin esperar al resto (Admin)"
                       >
                         <FastForward className="w-3.5 h-3.5" />
                         Forzar
@@ -726,7 +850,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
             <div className="min-w-0">
               <h2 className="font-display text-2xl font-bold text-[var(--text-primary)]">Clasificación</h2>
               <p className="text-xs text-[var(--text-secondary)] truncate">
-                Tu posición: {myPosition}º de {standings.length} · Temporada {league.currentSeason}
+                Tu posición: {protectedRounds.size > 0 ? '?' : `${myPosition}º`} de {standings.length} · Temporada {league.currentSeason}
               </p>
             </div>
             <div className="flex items-center gap-2.5 sm:gap-3 shrink-0">
@@ -747,7 +871,38 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
             </div>
           </div>
 
-          <div className="overflow-hidden">
+          <div className="relative overflow-hidden">
+            {protectedRounds.size > 0 && oldestUnseenMatch && (
+              <div
+                data-testid="dashboard-standings-spoiler-veil"
+                className="absolute inset-0 z-10 backdrop-blur-md bg-[var(--bg-card)]/80 flex flex-col items-center justify-center p-4 text-center gap-2.5"
+              >
+                <Shield className="w-6 h-6 text-[#15803D] dark:text-[#56D382]" />
+                <div className="text-xs sm:text-sm font-bold text-[var(--text-primary)]">
+                  Clasificación oculta · Modo Sin Spoilers
+                </div>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onOpenMatch(oldestUnseenMatch, false, 'replay')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white text-xs font-semibold cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    Ver en diferido (J{oldestUnseenMatch.round})
+                  </button>
+                  {onRevealAllSpoilers && (
+                    <button
+                      type="button"
+                      onClick={onRevealAllSpoilers}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--text-primary)] text-xs font-semibold cursor-pointer"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      Revelar igual
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
             <table className="w-full table-fixed text-left border-collapse text-xs sm:text-sm">
               <thead>
                 <tr className="border-b border-[var(--border-inner)] text-[11px] font-semibold text-[var(--text-muted)] bg-[var(--bg-elevated)]">
@@ -847,21 +1002,40 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                 Aún no hay actividad registrada en la liga.
               </li>
             ) : (
-              league.feed.slice(0, 14).map((ev) => (
-                <li key={ev.id} className="px-3.5 sm:px-5 py-3 sm:py-3.5 hover:bg-[var(--bg-hover)]/50 transition-colors">
-                  <div className="flex items-center gap-2 text-[11px] text-[var(--text-muted)]">
-                    <span className="font-semibold text-[var(--accent-bright)]">{feedLabel(ev.category)}</span>
-                    <span aria-hidden="true">·</span>
-                    <span className="font-mono tabular-nums">
-                      {new Date(ev.createdAt).toLocaleTimeString('es-ES', {
-                        hour: '2-digit',
-                        minute: '2-digit',
-                      })}
-                    </span>
-                  </div>
-                  <p className="mt-1 text-sm text-[var(--text-primary)] leading-snug">{ev.message}</p>
-                </li>
-              ))
+              league.feed.slice(0, 14).map((ev) => {
+                const hideFeed =
+                  protectedRounds.size > 0 &&
+                  isFeedEventSpoiler(ev, protectedRounds, myClub.clubName);
+                return (
+                  <li key={ev.id} className="px-3.5 sm:px-5 py-3 sm:py-3.5 hover:bg-[var(--bg-hover)]/50 transition-colors">
+                    <div className="flex items-center gap-2 text-[11px] text-[var(--text-muted)]">
+                      <span className="font-semibold text-[var(--accent-bright)]">{feedLabel(ev.category)}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono tabular-nums">
+                        {new Date(ev.createdAt).toLocaleTimeString('es-ES', {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
+                      </span>
+                    </div>
+                    {hideFeed ? (
+                      <div className="relative mt-1">
+                        <p className="text-sm text-[var(--text-primary)] leading-snug blur-sm select-none pointer-events-none">
+                          {ev.message}
+                        </p>
+                        <div className="absolute inset-0 flex items-center">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[var(--bg-elevated)]/95 border border-[var(--border-subtle)] text-[11px] font-semibold text-[var(--text-secondary)]">
+                            <EyeOff className="w-3 h-3 text-[#15803D] dark:text-[#56D382]" />
+                            Oculto · Modo Sin Spoilers
+                          </span>
+                        </div>
+                      </div>
+                    ) : (
+                      <p className="mt-1 text-sm text-[var(--text-primary)] leading-snug">{ev.message}</p>
+                    )}
+                  </li>
+                );
+              })
             )}
           </ul>
         </section>

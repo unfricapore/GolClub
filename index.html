@@ -3,20 +3,22 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <title>GolClub — Social Football Manager</title>
+    <title>Footbito — Social Football Manager</title>
     <meta
       name="description"
-      content="Juego multijugador de gestión de fútbol en ligas privadas entre amigos con minijuegos diarios, mercado de fichajes, tácticas y simulador 2D en vivo."
+      content="Juego multijugador de gestión de fútbol en ligas privadas entre amigos con minijuegos diarios, mercado de fichajes, tácticas y simulador 2.5D en vivo."
     />
-    <meta property="og:title" content="GolClub — Social Football Manager" />
+    <meta property="og:site_name" content="Footbito" />
+    <meta property="og:title" content="Footbito — Social Football Manager" />
     <meta
       property="og:description"
       content="Compite con tus amigos en ligas privadas de fútbol: entrena en 5 minijuegos arcade, ficha en el mercado diario y vive los partidos en tiempo real."
     />
-    <meta property="og:image" content="/brand/golclub-logo-full.png" />
+    <meta property="og:image" content="/brand/footbito-logo-full-dark.png" />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:image" content="/brand/golclub-logo-full.png" />
+    <meta name="twitter:title" content="Footbito — Social Football Manager" />
+    <meta name="twitter:image" content="/brand/footbito-logo-full-dark.png" />
     <meta name="theme-color" content="#0B140F" media="(prefers-color-scheme: dark)" />
     <meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme: light)" />
     <link rel="icon" href="/favicon.ico" sizes="any" />
@@ -33,7 +35,14 @@
     <script>
       (function () {
         try {
-          var saved = localStorage.getItem('golclub-theme');
+          var saved = localStorage.getItem('footbito-theme');
+          if (!saved) {
+            var legacy = localStorage.getItem('golclub-theme');
+            if (legacy === 'dark' || legacy === 'light') {
+              saved = legacy;
+              localStorage.setItem('footbito-theme', legacy);
+            }
+          }
           var dark =
             saved === 'dark' ||
             (!saved && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);

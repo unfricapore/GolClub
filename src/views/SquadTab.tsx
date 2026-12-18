@@ -10,6 +10,7 @@ import {
   RotateCcw,
   Save,
   Sparkles,
+  Tag,
   Users,
   X,
 } from 'lucide-react';
@@ -90,6 +91,7 @@ interface SquadTabProps {
   league: LeagueState;
   myClub: Club;
   busyAction?: string | null;
+  classicLiveLocked?: boolean;
   onUpdateTactics: (
     formation: FormationId,
     mentality: Mentality,
@@ -109,13 +111,6 @@ const MENTALITIES: { id: Mentality; label: string }[] = [
   { id: 'balanced', label: 'Equilibrada' },
   { id: 'offensive', label: 'Ofensiva' },
 ];
-
-const TIER_RANK: Record<PlayerTier, number> = {
-  bronze: 0,
-  silver: 1,
-  gold: 2,
-  diamond: 3,
-};
 
 const TIER_GUIDE_ITEMS: {
   tier: PlayerTier;
@@ -154,7 +149,6 @@ type RosterSortKey =
   | 'position'
   | 'stamina'
   | 'age'
-  | 'tier'
   | 'ovr'
   | 'atk'
   | 'def'
@@ -232,6 +226,7 @@ export const SquadTab: React.FC<SquadTabProps> = ({
   league,
   myClub,
   busyAction,
+  classicLiveLocked = false,
   onUpdateTactics,
   onToggleForSale,
   onApplyConsumable,
@@ -727,7 +722,7 @@ export const SquadTab: React.FC<SquadTabProps> = ({
   const isSavingLineup = busyAction === 'save_lineup';
 
   const handleSaveLineup = async () => {
-    if (!hasUnsavedChanges || isSavingLineup) return;
+    if (classicLiveLocked || !hasUnsavedChanges || isSavingLineup) return;
     const benchIds = myPlayers
       .map((p) => p.id)
       .filter((id) => !draftTactics.starterIds.includes(id));
@@ -800,12 +795,6 @@ export const SquadTab: React.FC<SquadTabProps> = ({
           return (a.stamina - b.stamina) * dir || b.ovr - a.ovr;
         case 'age':
           return ((a.age ?? 24) - (b.age ?? 24)) * dir || b.ovr - a.ovr;
-        case 'tier': {
-          const tierA = TIER_RANK[getTierFromOvr(a.ovr)];
-          const tierB = TIER_RANK[getTierFromOvr(b.ovr)];
-          if (tierA !== tierB) return (tierA - tierB) * dir;
-          return (a.ovr - b.ovr) * dir || a.name.localeCompare(b.name, 'es');
-        }
         case 'ovr':
           return (a.ovr - b.ovr) * dir || a.name.localeCompare(b.name, 'es');
         case 'atk':
@@ -863,6 +852,18 @@ export const SquadTab: React.FC<SquadTabProps> = ({
 
   return (
     <div className="space-y-3.5 sm:space-y-6">
+      {classicLiveLocked && (
+        <div
+          data-testid="classic-live-lock-banner"
+          className="px-4 py-3 rounded-xl bg-[#FEE2E2]/85 dark:bg-[#7F1D1D]/35 border border-[#EF4444]/60 flex items-center gap-2.5 text-xs sm:text-sm font-semibold text-[#991B1B] dark:text-[#FECACA]"
+        >
+          <AlertTriangle className="w-4 h-4 shrink-0" />
+          <span>
+            Partido en curso · Cambios bloqueados hasta el final (alineación, mentalidad y consumibles).
+          </span>
+        </div>
+      )}
+
       {/* Unified 3-sibling sub-navigation bar: Alineación | Vista Detallada | Consumibles (zero truncation at 375px) */}
       <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3">
         <div
@@ -1043,9 +1044,9 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                   <button
                     type="button"
                     data-testid="save-lineup-btn"
-                    disabled={!hasUnsavedChanges || isSavingLineup}
+                    disabled={classicLiveLocked || !hasUnsavedChanges || isSavingLineup}
                     onClick={() => void handleSaveLineup()}
-                    className={`inline-flex items-center justify-center gap-1.5 px-3 sm:px-3.5 py-1.5 min-h-[36px] sm:min-h-0 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${hasUnsavedChanges && !isSavingLineup
+                    className={`inline-flex items-center justify-center gap-1.5 px-3 sm:px-3.5 py-1.5 min-h-[36px] sm:min-h-0 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${!classicLiveLocked && hasUnsavedChanges && !isSavingLineup
                       ? 'bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white shadow-sm cursor-pointer'
                       : 'bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-muted)] opacity-65 cursor-not-allowed'
                       }`}
@@ -1365,11 +1366,13 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                       <button
                         key={m.id}
                         type="button"
+                        disabled={classicLiveLocked}
                         onClick={() => {
+                          if (classicLiveLocked) return;
                           setDraftTactics((prev) => ({ ...prev, mentality: m.id }));
                           setJustSaved(false);
                         }}
-                        className={`py-2.5 px-2 rounded-lg border text-center transition-colors cursor-pointer ${active
+                        className={`py-2.5 px-2 rounded-lg border text-center transition-colors ${classicLiveLocked ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'} ${active
                           ? 'bg-[var(--bg-highlight)] border-[var(--accent-primary)] text-[var(--accent-bright)] shadow-2xs'
                           : 'bg-[var(--bg-elevated)] border-[var(--border-inner)] text-[var(--text-secondary)] hover:border-[var(--accent-primary)]/60 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
                           }`}
@@ -1851,25 +1854,24 @@ export const SquadTab: React.FC<SquadTabProps> = ({
               })}
             </div>
 
-            {/* Desktop Full 14-Column Table (md+ intact) */}
+            {/* Desktop Full 13-Column Table (md+ intact) */}
             <div className="hidden md:block overflow-x-auto app-scrollbar">
               <table className="w-full text-left border-collapse text-sm">
                 <thead>
                   <tr className="border-b border-[var(--border-inner)] bg-[var(--bg-elevated)] text-[11px] font-semibold text-[var(--text-muted)]">
                     <th className="py-2.5 pl-3 sm:pl-4 pr-1 w-1" aria-label="Avatar" />
                     {renderSortHeader('ovr', 'OVR', 'left', 'py-2.5 px-1.5 sm:px-2')}
-                    {renderSortHeader('name', 'Jugador', 'left', 'py-2.5 pl-1.5 sm:pl-2 pr-3 sm:pr-4')}
+                    {renderSortHeader('name', 'Jugador', 'left', 'py-2.5 pl-1.5 sm:pl-2 pr-2 sm:pr-3')}
                     {renderSortHeader('position', 'Posición', 'left', 'py-2.5 px-2')}
                     {renderSortHeader('stamina', 'Energía', 'right', 'py-2.5 px-2')}
                     {renderSortHeader('age', 'Edad', 'right', 'py-2.5 px-2')}
-                    {renderSortHeader('tier', 'Rango', 'left', 'py-2.5 px-2')}
                     {renderSortHeader('atk', 'ATQ', 'right', 'py-2.5 px-1.5')}
                     {renderSortHeader('def', 'DEF', 'right', 'py-2.5 px-1.5')}
                     {renderSortHeader('gk', 'POR', 'right', 'py-2.5 px-1.5')}
                     {renderSortHeader('pas', 'PAS', 'right', 'py-2.5 px-1.5')}
                     {renderSortHeader('dri', 'REG', 'right', 'py-2.5 px-1.5')}
                     {renderSortHeader('marketValue', 'Valor / Salario', 'right', 'py-2.5 px-2')}
-                    <th className="py-2.5 px-4 text-right">Mercado</th>
+                    <th className="py-2.5 pl-2 pr-3 text-right">Acciones</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--border-inner)]">
@@ -1930,7 +1932,7 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                             <PlayerProgressionBadge player={p} compact />
                           </div>
                         </td>
-                        <td className="py-2 pl-1.5 sm:py-2.5 sm:pl-2 pr-3 sm:pr-4">
+                        <td className="py-2 pl-1.5 sm:py-2.5 sm:pl-2 pr-2 sm:pr-3">
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5 font-semibold text-xs sm:text-sm text-[var(--text-primary)] whitespace-nowrap">
                               <span className="hidden sm:inline-flex shrink-0">
@@ -2011,13 +2013,6 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                             {p.age}
                           </span>
                         </td>
-                        <td className="py-2.5 px-2 whitespace-nowrap">
-                          <span
-                            className={`inline-block px-2 py-0.5 rounded-md text-xs font-semibold ${tierTheme.ovrBadge}`}
-                          >
-                            {getTierLabel(tier)}
-                          </span>
-                        </td>
                         {(
                           [
                             ['atk', p.stats.atk],
@@ -2081,7 +2076,7 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                             <span>{formatExactMoney(p.seasonSalary)}/t</span>
                           </div>
                         </td>
-                        <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                        <td className="py-2.5 pl-2 pr-3 text-right whitespace-nowrap">
                           <div className="inline-flex items-center justify-end gap-1.5">
                             {onApplyConsumable && (
                               <button
@@ -2113,17 +2108,33 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                               title={
                                 isPlayerProtectedRookie(p)
                                   ? 'Protegido Draft: intransferible durante 1 temporada'
-                                  : undefined
+                                  : p.isForSale
+                                    ? `En venta · Pulsa para retirar a ${p.name} del mercado`
+                                    : `Poner a ${p.name} en venta`
                               }
-                              className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${p.isForSale
+                              aria-label={
+                                isPlayerProtectedRookie(p)
+                                  ? `${p.name} protegido por Contrato Rookie`
+                                  : p.isForSale
+                                    ? `Retirar a ${p.name} de la venta`
+                                    : `Poner a ${p.name} en venta`
+                              }
+                              aria-pressed={p.isForSale}
+                              className={`inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${p.isForSale
                                 ? 'tier-ovr-bronze hover:opacity-90'
                                 : isPlayerProtectedRookie(p)
                                   ? 'bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] border border-[#D97706]/50'
-                                  : 'bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] border border-[var(--border-subtle)]'
+                                  : 'bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-[var(--border-subtle)]'
                                 }`}
                             >
-                              {isPlayerProtectedRookie(p) && <DraftLockBadge size={14} />}
-                              <span>{p.isForSale ? 'En Venta' : 'Poner en Venta'}</span>
+                              {isPlayerProtectedRookie(p) ? (
+                                <DraftLockBadge size={14} />
+                              ) : (
+                                <Tag className="w-3.5 h-3.5 shrink-0" />
+                              )}
+                              {p.isForSale && (
+                                <span className="text-[11px] font-bold leading-none">En venta</span>
+                              )}
                             </button>
                           </div>
                         </td>

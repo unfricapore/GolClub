@@ -11,7 +11,7 @@ import { ENERGY_BALANCE } from './careerBalance';
 
 /**
  * ============================================================================
- * GOLCLUB — CENTRALIZED POST-MATCH CONSUMABLES CATALOG, ODDS & VISUAL BALANCE
+ * FOOTBITO — CENTRALIZED POST-MATCH CONSUMABLES CATALOG, ODDS & VISUAL BALANCE
  * ============================================================================
  * - 1-of-3 Pick format (each pack rolls 3 distinct defIds; user keeps 1, discards 2)
  * - Strictly NO money/economic consumables

@@ -2,6 +2,7 @@ import type {
   ActiveConsumableEffect,
   Club,
   ClubLoan,
+  LeagueGameMode,
   LeagueState,
   MatchAnalytics,
   MatchEconomicsBreakdown,
@@ -10,6 +11,7 @@ import type {
   MatchPlayerRating,
   MatchRecord,
   MatchTeamStats,
+  MatchVisualMode,
   Mentality,
   Player,
   PlayerStats,
@@ -57,8 +59,52 @@ import {
 } from '../config/careerBalance';
 import { getClubStaffLevel, STAFF_EFFECT_TABLES } from '../config/staffBalance';
 
-export const REAL_MATCH_DURATION_MS = 6 * 60 * 1000; // 6 real minutes (360s) = 94 match minutes (~3.83s/match min)
-export const ARCADE_MATCH_DURATION_MS = 60 * 1000; // 1 real minute (60s) = 94 match minutes (~0.64s/match min)
+export const CLASSIC_MATCH_DURATION_SEC = 360; // 6 real minutes = 94 match minutes (~3.83s/match min)
+export const ARCADE_2D_MATCH_DURATION_SEC = 60; // 1 real minute in classic 2D tokens mode
+export const ARCADE_25D_MATCH_DURATION_SEC = 120; // 2 real minutes in 2.5D pixel-art mode
+export const ARCADE_MATCH_DURATION_SEC = ARCADE_25D_MATCH_DURATION_SEC;
+export const REAL_MATCH_DURATION_MS = CLASSIC_MATCH_DURATION_SEC * 1000;
+export const ARCADE_MATCH_DURATION_MS = ARCADE_MATCH_DURATION_SEC * 1000;
+
+export type MatchDurationConfigLike =
+  | Pick<LeagueState, 'gameMode' | 'matchVisualMode'>
+  | {
+      gameMode?: LeagueGameMode;
+      matchVisualMode?: MatchVisualMode;
+    }
+  | null
+  | undefined;
+
+/**
+ * Resolves the effective match visual simulation mode (`'2d'` or `'25d'`).
+ * Legacy leagues without the field resolve cleanly to `'2d'`.
+ */
+export function getMatchVisualMode(config?: MatchDurationConfigLike): MatchVisualMode {
+  return config?.matchVisualMode === '25d' ? '25d' : '2d';
+}
+
+/**
+ * Returns the real-world broadcast duration in seconds for a league configuration:
+ * - Classic mode: always 360s (6 min) in both '2d' and '25d'.
+ * - Arcade mode: 60s (1 min) in '2d', 120s (2 min) in '25d'.
+ */
+export function getMatchDurationSec(config?: MatchDurationConfigLike): number {
+  if (config?.gameMode !== 'arcade') {
+    return CLASSIC_MATCH_DURATION_SEC;
+  }
+  return getMatchVisualMode(config) === '25d'
+    ? ARCADE_25D_MATCH_DURATION_SEC
+    : ARCADE_2D_MATCH_DURATION_SEC;
+}
+
+export function getMatchDurationMs(config?: MatchDurationConfigLike): number {
+  return getMatchDurationSec(config) * 1000;
+}
+
+export function getMatchDurationMinutesLabel(config?: MatchDurationConfigLike): string {
+  const mins = Math.round(getMatchDurationSec(config) / 60);
+  return `${mins} min`;
+}
 export const TOTAL_MATCH_MINUTES = 94;
 export const MAX_INJURY_SUBS_PER_TEAM = 5;
 export const MIN_PLAYERS_TO_START_MATCH = 7;
@@ -461,6 +507,76 @@ function computeRatingsFromSlots(
     keeper: gkSlot?.player ?? active[0] ?? null,
     slotMultiplierByPlayerId,
   };
+}
+
+/**
+ * Positional base weights for selecting who takes a shot / scores a goal within a team.
+ * Ensures realistic football goal distribution (DC > EI/ED > MCO > MI/MD > MC > MCD/DEF)
+ * without altering team strength, chance creation, or total goals per match.
+ */
+export function getScorerPositionWeight(position: Position, isPenalty = false): number {
+  switch (position) {
+    case 'DC':
+      return isPenalty ? 6.0 : 4.6;
+    case 'EI':
+    case 'ED':
+      return isPenalty ? 3.2 : 3.0;
+    case 'MCO':
+      return isPenalty ? 2.4 : 1.85;
+    case 'MI':
+    case 'MD':
+      return isPenalty ? 1.1 : 1.25;
+    case 'MC':
+      return isPenalty ? 0.65 : 0.52;
+    case 'MCD':
+      return isPenalty ? 0.25 : 0.26;
+    case 'DFC':
+      return isPenalty ? 0.15 : 0.28;
+    case 'LI':
+    case 'LD':
+      return isPenalty ? 0.12 : 0.2;
+    case 'POR':
+      return 0;
+  }
+}
+
+function pickWeightedActiveScorer(
+  slots: (StartingXISlot | null)[],
+  club: Club,
+  redSet: Set<string>,
+  rng: () => number,
+  isPenalty = false
+): Player | undefined {
+  const candidates: { player: Player; weight: number }[] = [];
+  let totalWeight = 0;
+
+  for (const s of slots) {
+    if (!s || redSet.has(s.player.id)) continue;
+    if (getPositionLine(s.slotPosition) === 'POR') continue;
+    const posWeight = getScorerPositionWeight(s.slotPosition, isPenalty);
+    if (posWeight <= 0) continue;
+    const effAtk =
+      getEffectivePlayerStats(s.player, club.activeConsumableEffects).atk *
+      s.compatibility.multiplier;
+    const atkWeight = 0.55 + (effAtk / 100) * 0.9;
+    const weight = posWeight * atkWeight;
+    candidates.push({ player: s.player, weight });
+    totalWeight += weight;
+  }
+
+  if (candidates.length === 0 || totalWeight <= 0) {
+    const fallback = slots
+      .filter((s): s is StartingXISlot => s !== null && !redSet.has(s.player.id))
+      .map((s) => s.player);
+    return fallback.length > 0 ? fallback[Math.floor(rng() * fallback.length)] : undefined;
+  }
+
+  let roll = rng() * totalWeight;
+  for (const c of candidates) {
+    roll -= c.weight;
+    if (roll <= 0) return c.player;
+  }
+  return candidates[candidates.length - 1].player;
 }
 
 export function computeTeamRatings(
@@ -1322,9 +1438,11 @@ export function simulateDeterministicMatch(
     const cardWindow = 0.036 * defCardMult;
     const injuryWindow = 0.0032;
 
+    const atkSlots = homeHasBall ? homeSlots : awaySlots;
+
     if (roll < 0.0022) {
       // Rare Penalty kick (~18-20% of matches)
-      const taker = pickActive(atkR.attackers, atkR.starters);
+      const taker = pickWeightedActiveScorer(atkSlots, atkClub, redSet, rng, true);
       const keeper = defR.keeper && !redSet.has(defR.keeper.id) ? defR.keeper : undefined;
       const takerName = taker?.name ?? atkClub.shortName;
       const keeperName = keeper?.name ?? `Portero ${defClub.shortName}`;
@@ -1380,7 +1498,7 @@ export function simulateDeterministicMatch(
         });
       }
     } else if (roll < chanceProb) {
-      const shooter = pickActive(atkR.attackers, atkR.starters);
+      const shooter = pickWeightedActiveScorer(atkSlots, atkClub, redSet, rng, false);
       const keeper = defR.keeper && !redSet.has(defR.keeper.id) ? defR.keeper : undefined;
       const shooterName = shooter?.name ?? atkClub.shortName;
       const keeperName = keeper?.name ?? `Portero ${defClub.shortName}`;
@@ -2126,4 +2244,298 @@ export function applyMatchSettlement(
     performanceChanges,
     incidents,
   };
+}
+
+/**
+ * Builds a complete, broadcast-ready replay timeline strictly faithful to a persisted `MatchRecord`.
+ * - NEVER re-simulates a different score or alters any persisted goals, minutes, cards, injuries,
+ *   substitutions, saves, ratings, or MVP.
+ * - If the match was compacted for Firestore storage (retaining only key events or goals),
+ *   deterministically weaves smooth 2D pitch possession frames, kickoff (0'), halftime (45'),
+ *   and fulltime (94') around the exact persisted events using `match.id` as seed.
+ */
+export function buildReplayTimelineForMatch(
+  match: MatchRecord,
+  homeClub: Club,
+  awayClub: Club
+): MatchEvent[] {
+  if (match.forfeit) return match.timeline;
+
+  const hasKickoff = match.timeline.some((ev) => ev.kind === 'kickoff');
+  const hasHalftime = match.timeline.some((ev) => ev.kind === 'halftime');
+  const hasFulltime = match.timeline.some((ev) => ev.kind === 'fulltime');
+  const hasAmbient = match.timeline.some((ev) => ev.kind === 'possession');
+
+  if (hasKickoff && hasHalftime && hasFulltime && hasAmbient && match.timeline.length >= 25) {
+    return match.timeline;
+  }
+
+  const rng = createSeededRng(`replay_${match.id}_s${match.season}_r${match.round}`);
+  const homePossShare = (match.analytics?.homeStats.possessionPct ?? 50) / 100;
+
+  // Preserve every persisted non-structural event verbatim, filling visual coordinates/text if compacted
+  const persistedEvents = match.timeline
+    .filter((ev) => ev.kind !== 'kickoff' && ev.kind !== 'halftime' && ev.kind !== 'fulltime')
+    .sort((a, b) => a.minute - b.minute);
+
+  const enrichedPersisted: MatchEvent[] = persistedEvents.map((ev) => {
+    const isGoal = ev.kind === 'goal' || ev.kind === 'penalty_goal';
+    const clubName = ev.team === 'home' ? homeClub.clubName : awayClub.clubName;
+    const ballZone =
+      ev.ballZone !== 0
+        ? ev.ballZone
+        : isGoal
+          ? ev.team === 'home'
+            ? 0.92
+            : -0.92
+          : ev.team === 'home'
+            ? 0.45
+            : -0.45;
+    const ballY =
+      ev.ballZone !== 0
+        ? ev.ballY
+        : isGoal
+          ? +(0.38 + rng() * 0.24).toFixed(2)
+          : +(0.2 + rng() * 0.6).toFixed(2);
+    const text =
+      ev.text && ev.text.trim().length > 0
+        ? ev.text
+        : ev.kind === 'penalty_goal'
+          ? `¡GOL de penalti de ${clubName}! ${ev.playerName ?? 'El lanzador'} engaña al portero desde los once metros.`
+          : ev.kind === 'goal'
+            ? `¡GOL de ${clubName}! ${ev.playerName ?? 'El delantero'} culmina la jugada${ev.assistPlayerName ? ` tras asistencia de ${ev.assistPlayerName}` : ''}.`
+            : `${clubName} protagoniza una acción clave en el minuto ${ev.minute}'.`;
+    return {
+      ...ev,
+      ballZone,
+      ballY,
+      text,
+    };
+  });
+
+  const busyMinutes = new Set<number>([0, 45, TOTAL_MATCH_MINUTES]);
+  for (const ev of enrichedPersisted) {
+    busyMinutes.add(ev.minute);
+  }
+
+  const ambientPhrasesHome = [
+    `${homeClub.clubName} toca en mediocampo buscando espacios entre líneas.`,
+    `Circulación paciente de ${homeClub.clubName} por banda para abrir la defensa.`,
+    `${homeClub.clubName} presiona arriba y recupera rápido en campo rival.`,
+    `Balón filtrado de ${homeClub.clubName} hacia tres cuartos de campo.`,
+  ];
+  const ambientPhrasesAway = [
+    `${awayClub.clubName} construye desde atrás buscando salida limpia.`,
+    `${awayClub.clubName} avanza por el costado intentando sorprender a la contra.`,
+    `Buena posesión de ${awayClub.clubName} enfriando el ritmo del encuentro.`,
+    `${awayClub.clubName} gana metros en la medular y merodea el área local.`,
+  ];
+
+  // Weave smooth ambient possession frames roughly every 3 minutes for continuous 2D pitch motion
+  const ambientEvents: MatchEvent[] = [];
+  for (let m = 2; m < TOTAL_MATCH_MINUTES; m += 3) {
+    if (busyMinutes.has(m)) continue;
+    const isHome = rng() < homePossShare;
+    const team: 'home' | 'away' = isHome ? 'home' : 'away';
+    const zone = isHome ? +(0.05 + rng() * 0.65).toFixed(2) : +(-0.05 - rng() * 0.65).toFixed(2);
+    const y = +(0.18 + rng() * 0.64).toFixed(2);
+    const phrases = isHome ? ambientPhrasesHome : ambientPhrasesAway;
+    ambientEvents.push({
+      minute: m,
+      kind: 'possession',
+      team,
+      ballZone: zone,
+      ballY: y,
+      text: phrases[Math.floor(rng() * phrases.length)],
+      homeScore: 0,
+      awayScore: 0,
+    });
+  }
+
+  // Merge all events chronologically and compute exact running scores strictly from persisted goals
+  const combined: MatchEvent[] = [
+    {
+      minute: 0,
+      kind: 'kickoff',
+      team: 'neutral',
+      ballZone: 0,
+      ballY: 0.5,
+      text: `¡Comienza el partido en el estadio de ${homeClub.clubName}!`,
+      homeScore: 0,
+      awayScore: 0,
+    },
+    ...enrichedPersisted,
+    ...ambientEvents,
+    {
+      minute: 45,
+      kind: 'halftime',
+      team: 'neutral',
+      ballZone: 0,
+      ballY: 0.5,
+      text: 'Pitido del árbitro: descanso tras los primeros 45 minutos.',
+      homeScore: 0,
+      awayScore: 0,
+    },
+    {
+      minute: TOTAL_MATCH_MINUTES,
+      kind: 'fulltime',
+      team: 'neutral',
+      ballZone: 0,
+      ballY: 0.5,
+      text: `Final del encuentro: ${homeClub.clubName} ${match.homeScore} - ${match.awayScore} ${awayClub.clubName}.`,
+      homeScore: match.homeScore,
+      awayScore: match.awayScore,
+    },
+  ];
+
+  const kindPriority = (k: MatchEvent['kind']): number => {
+    if (k === 'kickoff') return 0;
+    if (k === 'halftime') return 50;
+    if (k === 'fulltime') return 99;
+    if (k === 'possession') return 10;
+    return 20;
+  };
+  combined.sort((a, b) => a.minute - b.minute || kindPriority(a.kind) - kindPriority(b.kind));
+
+  let runningHome = 0;
+  let runningAway = 0;
+  return combined.map((ev) => {
+    if (ev.kind === 'goal' || ev.kind === 'penalty_goal') {
+      if (ev.team === 'home') runningHome += 1;
+      else if (ev.team === 'away') runningAway += 1;
+    }
+    if (ev.kind === 'fulltime') {
+      return {
+        ...ev,
+        homeScore: match.homeScore,
+        awayScore: match.awayScore,
+      };
+    }
+    return {
+      ...ev,
+      homeScore: runningHome,
+      awayScore: runningAway,
+    };
+  });
+}
+
+/**
+ * Resolves the exact list of `Player` participants for one side (`home` or `away`) of a match.
+ * - For `scheduled` matches (Previa): returns the club's current squad.
+ * - For `live` or `finished` matches: builds participants strictly from the recorded
+ *   `match.lineups`, `match.analytics.playerRatings`, and `match.timeline`, searching across ALL
+ *   league players (so a player sold or transferred right after the match still renders with their
+ *   real avatar/nationality/name) and synthesizing a deterministic fallback from `playerRatings` /
+ *   `timeline` if the player was purged/retired. Never leaks new post-match signings into a
+ *   previously played match!
+ */
+export function resolveMatchParticipantsForClub(
+  match: MatchRecord,
+  side: 'home' | 'away',
+  club: Club,
+  allLeaguePlayers: Player[]
+): Player[] {
+  if (match.status === 'scheduled') {
+    return allLeaguePlayers.filter((p) => p.ownerClubId === club.id);
+  }
+
+  const byId = new Map<string, Player>();
+  for (const p of allLeaguePlayers) {
+    byId.set(p.id, p);
+  }
+
+  const orderedIds: string[] = [];
+  const seenIds = new Set<string>();
+  const addId = (id: string | null | undefined) => {
+    if (!id || seenIds.has(id)) return;
+    seenIds.add(id);
+    orderedIds.push(id);
+  };
+
+  // 1. Exact starting XI recorded on the match
+  const recordedLineup = match.lineups?.[side];
+  if (Array.isArray(recordedLineup)) {
+    for (const id of recordedLineup) addId(id);
+  }
+
+  // 2. All rated participants for this club (covers starters + injury auto-substitutes)
+  const ratingsByPlayerId = new Map<string, MatchPlayerRating>();
+  if (match.analytics?.playerRatings) {
+    for (const r of match.analytics.playerRatings) {
+      if (r.clubId === club.id) {
+        ratingsByPlayerId.set(r.playerId, r);
+        addId(r.playerId);
+      }
+    }
+  }
+
+  // 3. Any additional participants referenced in the match timeline
+  const timelineNameById = new Map<string, string>();
+  const timelinePosById = new Map<string, Position>();
+  for (const ev of match.timeline) {
+    if (ev.team === side) {
+      if (ev.playerId) {
+        addId(ev.playerId);
+        if (ev.playerName) timelineNameById.set(ev.playerId, ev.playerName);
+      }
+      if (ev.assistPlayerId) {
+        addId(ev.assistPlayerId);
+        if (ev.assistPlayerName) timelineNameById.set(ev.assistPlayerId, ev.assistPlayerName);
+      }
+      if (ev.subInPlayerId) {
+        addId(ev.subInPlayerId);
+      }
+    } else if (ev.team !== 'neutral' && ev.keeperId) {
+      addId(ev.keeperId);
+      if (ev.keeperName) timelineNameById.set(ev.keeperId, ev.keeperName);
+      timelinePosById.set(ev.keeperId, 'POR');
+    }
+  }
+
+  // Legacy fallback if a forfeit or ancient match had no recorded participant IDs
+  if (orderedIds.length === 0) {
+    return allLeaguePlayers.filter((p) => p.ownerClubId === club.id);
+  }
+
+  const formationSlots = (FORMATIONS[club.tactics.formation] ?? FORMATIONS['4-4-2']).slots;
+  const slotPosById = new Map<string, Position>();
+  if (Array.isArray(recordedLineup)) {
+    recordedLineup.forEach((id, idx) => {
+      if (id && formationSlots[idx]) slotPosById.set(id, formationSlots[idx].position);
+    });
+  }
+
+  return orderedIds.map((id) => {
+    const livePlayer = byId.get(id);
+    if (livePlayer) return livePlayer;
+
+    const rating = ratingsByPlayerId.get(id);
+    const pos: Position =
+      rating?.position ?? slotPosById.get(id) ?? timelinePosById.get(id) ?? 'MC';
+    const name = rating?.name ?? timelineNameById.get(id) ?? 'Jugador';
+    const fallbackOvr = rating?.ovr ?? 62;
+    return {
+      id,
+      ownerClubId: club.id,
+      name,
+      position: pos,
+      nationality: rating?.nationality ?? 'ES',
+      age: rating?.age ?? 24,
+      avatarSeed: rating?.avatarSeed ?? `match_arch_${id}`,
+      stats: {
+        gk: pos === 'POR' ? fallbackOvr : 40,
+        def: fallbackOvr,
+        pas: fallbackOvr,
+        dri: fallbackOvr,
+        atk: fallbackOvr,
+      },
+      ovr: fallbackOvr,
+      tier: rating?.tier ?? 'silver',
+      marketValue: 500_000,
+      seasonSalary: 100_000,
+      stamina: 80,
+      isForSale: false,
+      cpuOfferAmount: null,
+    };
+  });
 }

@@ -1,11 +1,11 @@
-GolClub — Clips de audio opcionales para la Apertura de Sobres
+Footbito — Clips de audio opcionales para la Apertura de Sobres
 ==============================================================
 
 Puedes soltar cualquiera de estos 8 archivos .mp3 en esta carpeta
 (`public/sfx/packs/`) y el juego los reproducirá automáticamente con
 fade-out suave de 150 ms al saltar o cerrar el modal, sin tocar código.
 
-Si falta alguno de los archivos, GolClub usará automáticamente el
+Si falta alguno de los archivos, Footbito usará automáticamente el
 sintetizador cinematográfico de Tone.js como respaldo para ese efecto.
 
 Archivos esperados:

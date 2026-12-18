@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * ============================================================================
- * GOLCLUB — PACK OPENING SFX CLEANER & LOUDNESS NORMALIZER
+ * FOOTBITO — PACK OPENING SFX CLEANER & LOUDNESS NORMALIZER
  * ============================================================================
  * Processes every `.mp3` inside `public/sfx/packs/`:
  * 1. Measures original duration & EBU R128 loudness (LUFS / True Peak dBTP).
@@ -355,7 +355,7 @@ function main() {
     return;
   }
 
-  const backupDir = fs.mkdtempSync(path.join(os.tmpdir(), 'golclub-sfx-backup-'));
+  const backupDir = fs.mkdtempSync(path.join(os.tmpdir(), 'footbito-sfx-backup-'));
   const results = [];
 
   try {

@@ -8,10 +8,12 @@ import {
   Crown,
   Lock,
   LogOut,
+  Monitor,
   Pencil,
   Play,
   Plus,
   RotateCcw,
+  Sparkles,
   Trash2,
   UserPlus,
   X,
@@ -25,6 +27,7 @@ import type {
   LeagueEconomyModules,
   LeagueGameMode,
   LeagueState,
+  MatchVisualMode,
   PostDraftMarketRotations,
   UserProfile,
 } from '../types/game';
@@ -34,6 +37,10 @@ import {
   DRAFT_TURN_DURATION_OPTIONS,
   POST_DRAFT_MARKET_ROTATION_OPTIONS,
 } from '../config/draftBalance';
+import {
+  getMatchDurationMinutesLabel,
+  getMatchVisualMode,
+} from '../engine/matchSimulator';
 import {
   BASIC_ECONOMY_MODULES,
   DEFAULT_NEW_LEAGUE_ECONOMY_MODULES,
@@ -65,6 +72,7 @@ interface LeagueModalProps {
   onCreateLeague: (params: {
     leagueName: string;
     gameMode: LeagueGameMode;
+    matchVisualMode: MatchVisualMode;
     maxTeams: number;
     matchesPerDay: 1 | 2;
     matchHours: string[];
@@ -83,6 +91,7 @@ interface LeagueModalProps {
     crest: ClubCrestConfig;
   }) => void;
   onChangeGameMode?: (mode: LeagueGameMode) => void;
+  onChangeMatchVisualMode?: (mode: MatchVisualMode) => void;
   onChangeFranchisePlayerEnabled?: (enabled: boolean) => void;
   onChangeDraftSettings?: (patch: {
     draftEnabled?: boolean;
@@ -178,6 +187,7 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
   onSelectLeague,
   onCreateLeague,
   onChangeGameMode,
+  onChangeMatchVisualMode,
   onChangeFranchisePlayerEnabled,
   onChangeDraftSettings,
   onChangeEconomyModules,
@@ -220,6 +230,7 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
   // Create form state
   const [leagueName, setLeagueName] = useState('');
   const [gameMode, setGameMode] = useState<LeagueGameMode>('classic');
+  const [matchVisualMode, setMatchVisualMode] = useState<MatchVisualMode>('25d');
   const [maxTeams, setMaxTeams] = useState(12);
   const [matchesPerDay, setMatchesPerDay] = useState<1 | 2>(1);
   const [matchHour1, setMatchHour1] = useState('20:00');
@@ -371,6 +382,7 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
     onCreateLeague({
       leagueName: leagueName.trim(),
       gameMode,
+      matchVisualMode,
       maxTeams,
       matchesPerDay: gameMode === 'arcade' ? 1 : matchesPerDay,
       matchHours: gameMode === 'arcade' ? ['20:00'] : matchHours,
@@ -655,12 +667,15 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                         <span className="font-semibold text-[var(--accent-bright)]">
                           ⚡ Modo Arcade
                         </span>{' '}
-                        · Ready-Check · Partidos 1 min · Máx. {activeLeague.maxTeams} clubes ·
-                        Mercado {activeLeague.marketSize} jug.
+                        · Ready-Check · Partidos {getMatchDurationMinutesLabel(activeLeague)} (
+                        {getMatchVisualMode(activeLeague) === '25d' ? '2.5D Pixel-Art' : 'Básica 2D'}) ·
+                        Máx. {activeLeague.maxTeams} clubes · Mercado {activeLeague.marketSize} jug.
                       </>
                     ) : (
                       <>
-                        Modo Clásico · Máx. {activeLeague.maxTeams} clubes ·{' '}
+                        Modo Clásico ·{' '}
+                        {getMatchVisualMode(activeLeague) === '25d' ? '2.5D Pixel-Art' : 'Básica 2D'} ·
+                        Máx. {activeLeague.maxTeams} clubes ·{' '}
                         {activeLeague.matchesPerDay} partido(s)/día (
                         {activeLeague.matchHours?.join(' y ') || '20:00'}) · Mercado{' '}
                         {activeLeague.marketSize} jug.
@@ -715,6 +730,65 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                           {isSeasonActive && (
                             <span className="text-[10px] text-[var(--text-muted)]">
                               Editable en pretemporada
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })()}
+                  {isAdmin &&
+                    onChangeMatchVisualMode &&
+                    (() => {
+                      const isSeasonActive = activeLeague.status === 'active';
+                      const currentVisual = getMatchVisualMode(activeLeague);
+                      const lockReason =
+                        'Solo se puede cambiar la simulación en pretemporada o entre temporadas';
+                      return (
+                        <div className="mt-2 flex flex-wrap items-center gap-2">
+                          <span className="text-[11px] font-semibold text-[var(--text-secondary)]">
+                            Simulación de partidos:
+                          </span>
+                          <div
+                            className={`inline-flex p-0.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-subtle)] ${
+                              isSeasonActive ? 'opacity-65' : ''
+                            }`}
+                            title={isSeasonActive ? lockReason : undefined}
+                          >
+                            <button
+                              type="button"
+                              disabled={isSeasonActive}
+                              onClick={() => onChangeMatchVisualMode('2d')}
+                              title={isSeasonActive ? lockReason : 'Vista cenital clásica con fichas (6 min Clásico / 1 min Arcade)'}
+                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                                isSeasonActive ? 'cursor-not-allowed' : 'cursor-pointer'
+                              } ${
+                                currentVisual === '2d'
+                                  ? 'bg-[#14201A] dark:bg-[#1E3529] text-white'
+                                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                              }`}
+                            >
+                              <Monitor className="w-3 h-3" />
+                              Básica 2D
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isSeasonActive}
+                              onClick={() => onChangeMatchVisualMode('25d')}
+                              title={isSeasonActive ? lockReason : 'Estadio nocturno 2.5D Pixel-Art (6 min Clásico / 2 min Arcade)'}
+                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                                isSeasonActive ? 'cursor-not-allowed' : 'cursor-pointer'
+                              } ${
+                                currentVisual === '25d'
+                                  ? 'bg-[var(--accent-primary)] text-white'
+                                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                              }`}
+                            >
+                              <Sparkles className="w-3 h-3" />
+                              2.5D Pixel-Art
+                            </button>
+                          </div>
+                          {isSeasonActive && (
+                            <span className="text-[10px] text-[var(--text-muted)]">
+                              Editable en pretemporada / entre temporadas
                             </span>
                           )}
                         </div>
@@ -1359,8 +1433,54 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                       Modo Arcade (Entre Amigos)
                     </div>
                     <p className="text-[11px] text-[var(--text-secondary)] mt-1 leading-snug">
-                      Ready-Check para rotar mercado y jugar (1 min · eventos clave). Sin minijuegos:
-                      los stats suben o bajan según rendimiento.
+                      1 solo Listo por jornada para jugar y rotar mercado (
+                      {getMatchDurationMinutesLabel({ gameMode: 'arcade', matchVisualMode })}). Sin
+                      minijuegos: los stats suben o bajan según rendimiento.
+                    </p>
+                  </button>
+                </div>
+              </div>
+
+              {/* Match Visual Simulation Mode Selector (2D Classic vs 2.5D Pixel-Art) */}
+              <div>
+                <span className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
+                  Simulación de partidos
+                </span>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setMatchVisualMode('2d')}
+                    data-testid="create-visual-mode-2d"
+                    className={`p-3 rounded-lg border text-left transition-colors cursor-pointer ${
+                      matchVisualMode === '2d'
+                        ? 'bg-[var(--bg-highlight)] border-[var(--accent-primary)]'
+                        : 'bg-[var(--bg-elevated)] border-[var(--border-subtle)] hover:border-[var(--accent-primary)]/50'
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-[var(--text-primary)]">
+                      <Monitor className="w-3.5 h-3.5 text-[var(--accent-bright)]" />
+                      Básica 2D (Fichas)
+                    </div>
+                    <p className="text-[11px] text-[var(--text-secondary)] mt-1 leading-snug">
+                      Campo cenital clásico con fichas. Partidos de 6 min (Clásico) o 1 min (Arcade).
+                    </p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMatchVisualMode('25d')}
+                    data-testid="create-visual-mode-25d"
+                    className={`p-3 rounded-lg border text-left transition-colors cursor-pointer ${
+                      matchVisualMode === '25d'
+                        ? 'bg-[var(--bg-highlight)] border-[var(--accent-primary)]'
+                        : 'bg-[var(--bg-elevated)] border-[var(--border-subtle)] hover:border-[var(--accent-primary)]/50'
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-[var(--text-primary)]">
+                      <Sparkles className="w-3.5 h-3.5 text-[#CA8A04] dark:text-[#FDE047]" />
+                      2.5D Pixel-Art
+                    </div>
+                    <p className="text-[11px] text-[var(--text-secondary)] mt-1 leading-snug">
+                      Estadio nocturno 2.5D con 22 mini-futbolistas y ocasiones extra. Partidos de 6 min (Clásico) o 2 min (Arcade).
                     </p>
                   </button>
                 </div>

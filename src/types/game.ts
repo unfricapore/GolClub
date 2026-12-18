@@ -19,6 +19,7 @@ export type TicketPriceLevel = 'low' | 'normal' | 'high' | 'abusive';
 export type MinigameType = 'regate' | 'ataque' | 'defensa' | 'pases' | 'porteria';
 export type LeagueStatus = 'lobby' | 'active' | 'offseason';
 export type LeagueGameMode = 'classic' | 'arcade';
+export type MatchVisualMode = '2d' | '25d';
 export type ArcadeRoundPhase = 'prep' | 'live' | 'idle';
 export type CrestShape =
   | 'classic'
@@ -915,7 +916,8 @@ export interface LeagueState {
   inviteCode: string;
   adminId: string;
   status: LeagueStatus;
-  gameMode?: LeagueGameMode; // 'classic' (scheduled daily + training) | 'arcade' (ready-check + 1-min matches + match stat progression)
+  gameMode?: LeagueGameMode; // 'classic' (scheduled daily + training) | 'arcade' (ready-check + fast matches + match stat progression)
+  matchVisualMode?: MatchVisualMode; // '2d' (classic top-down tokens, 1 min Arcade / 6 min Classic) | '25d' (pixel-art stadium, 2 min Arcade / 6 min Classic)
   arcadeReadyClubIds?: string[]; // Human club IDs marked Ready for current Arcade phase (prep -> kickoff OR live -> settle)
   maxTeams: number;        // 10..20
   matchesPerDay: 1 | 2;

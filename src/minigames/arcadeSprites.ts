@@ -1,5 +1,5 @@
 /**
- * 16-bit inspired retro sports Canvas 2D sprite & animation helpers for GolClub's 5 arcade minigames.
+ * 16-bit inspired retro sports Canvas 2D sprite & animation helpers for Footbito's 5 arcade minigames.
  */
 
 export function drawSoccerBall(

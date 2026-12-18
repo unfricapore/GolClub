@@ -84,7 +84,7 @@ service cloud.firestore {
           'id', 'name', 'inviteCode', 'adminId', 'status',
           'maxTeams', 'matchesPerDay', 'marketSize', 'currentSeason',
           'totalRounds', 'currentRound', 'memberUids', 'pendingUids',
-          'stateSnapshot', 'createdAt', 'updatedAt'
+          'stateSnapshot', 'nextClassicSettleAt', 'createdAt', 'updatedAt'
         ])
         && data.id is string && data.id == leagueId && isValidId(data.id)
         && data.name is string && data.name.size() >= 2 && data.name.size() <= 60
@@ -100,6 +100,7 @@ service cloud.firestore {
         && isValidUidList(data.memberUids, 20)
         && isValidUidList(data.pendingUids, 20)
         && (!('stateSnapshot' in data) || data.stateSnapshot is map)
+        && (!('nextClassicSettleAt' in data) || data.nextClassicSettleAt == null || data.nextClassicSettleAt is timestamp)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -286,15 +287,50 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'adminId', 'status', 'maxTeams', 'matchesPerDay', 'marketSize',
               'currentSeason', 'totalRounds', 'currentRound', 'memberUids',
-              'pendingUids', 'stateSnapshot', 'updatedAt'
+              'pendingUids', 'stateSnapshot', 'nextClassicSettleAt', 'updatedAt'
             ])
           )
           // Action 2: Approved member syncs live league gameplay snapshot (tactics, bids, training, matches)
+          // Anti-cheat: cannot advance a Classic round before server `request.time >= existing().nextClassicSettleAt`
           || (
             incoming().adminId == existing().adminId
             && request.auth.uid in existing().memberUids
             && existing().status == 'active'
-            && incoming().diff(existing()).affectedKeys().hasOnly(['stateSnapshot', 'currentRound', 'updatedAt'])
+            && incoming().status == 'active'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['stateSnapshot', 'currentRound', 'nextClassicSettleAt', 'updatedAt'])
+            && (
+              (
+                incoming().currentRound == existing().currentRound
+                && (
+                  !('nextClassicSettleAt' in existing())
+                  || existing().nextClassicSettleAt == null
+                  || incoming().nextClassicSettleAt == existing().nextClassicSettleAt
+                )
+              )
+              || (
+                incoming().currentRound > existing().currentRound
+                && (
+                  !('nextClassicSettleAt' in existing())
+                  || existing().nextClassicSettleAt == null
+                  || request.time >= existing().nextClassicSettleAt
+                )
+              )
+            )
+          )
+          // Action 2b: Approved member silently settles final overdue Classic round into offseason (strictly after request.time)
+          || (
+            incoming().adminId == existing().adminId
+            && request.auth.uid in existing().memberUids
+            && existing().status == 'active'
+            && incoming().status == 'offseason'
+            && ('nextClassicSettleAt' in existing())
+            && existing().nextClassicSettleAt != null
+            && request.time >= existing().nextClassicSettleAt
+            && incoming().currentSeason == existing().currentSeason + 1
+            && incoming().nextClassicSettleAt == null
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'stateSnapshot', 'status', 'currentSeason', 'currentRound', 'nextClassicSettleAt', 'updatedAt'
+            ])
           )
           // Action 3: Outsider requests to join while league is in lobby or offseason
           || (

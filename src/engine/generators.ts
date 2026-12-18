@@ -1130,39 +1130,136 @@ export function computeScheduledTimestampForRound(
   return d.getTime();
 }
 
+/**
+ * Generates a complete double round-robin (ida y vuelta) league calendar using standard Berger tables:
+ * - Deterministic per-season Fisher-Yates draw + global polarity flip (`leagueSeed + season`)
+ *   with collision guard against the previous season (`season - 1`).
+ * - Exact Berger pairings with a 3-round cyclic offset on Leg 1 (for N >= 6) so no club has a break
+ *   on (J1, J2) or (Jm-1, Jm); combined with a strictly mirrored Leg 2 (`J(m+r) = flip(Jr)`), this
+ *   guarantees every club plays `floor((N-1)/2)` or `ceil((N-1)/2)` home matches per leg and NEVER
+ *   exceeds 2 consecutive home or 2 consecutive away matches across the entire season (including
+ *   the half-season boundary).
+ * - Display order of matches *within* each round is deterministically shuffled so the pivot club
+ *   does not always sit in row 1, without ever altering home/away roles or round order.
+ */
+function buildBergerLeg1(
+  teams: string[],
+  flipGlobal: boolean
+): { home: string; away: string }[][] {
+  const n = teams.length;
+  const m = n - 1;
+  const half = n / 2;
+  const pivot = teams[n - 1];
+
+  const rawRounds: { home: string; away: string }[][] = [];
+  for (let r = 0; r < m; r++) {
+    const k = (r * half) % m;
+    const roundPairs: { home: string; away: string }[] = [];
+
+    // Match 0: rotating team vs pivot (strict alternation)
+    const pHome = r % 2 === 0 ? teams[k] : pivot;
+    const pAway = r % 2 === 0 ? pivot : teams[k];
+    if (pHome !== 'BYE' && pAway !== 'BYE') {
+      roundPairs.push(flipGlobal ? { home: pAway, away: pHome } : { home: pHome, away: pAway });
+    }
+
+    // Remaining matches: j = 1 .. half - 1
+    for (let j = 1; j < half; j++) {
+      const h = teams[(k + j) % m];
+      const a = teams[(k - j + m) % m];
+      if (h !== 'BYE' && a !== 'BYE') {
+        roundPairs.push(flipGlobal ? { home: a, away: h } : { home: h, away: a });
+      }
+    }
+
+    rawRounds.push(roundPairs);
+  }
+
+  // Cyclic shift by 3 rounds (for m >= 5, i.e., N >= 6) eliminates breaks at (0, 1) and (m-2, m-1)
+  // so mirroring Leg 1 -> Leg 2 preserves max consecutive H/A streak <= 2 across the seam.
+  const roundShift = m >= 5 ? 3 : 0;
+  return Array.from({ length: m }, (_, r) => rawRounds[(r + roundShift) % m]);
+}
+
+function drawBergerOrder(
+  baseIds: string[],
+  leagueSeed: string,
+  season: number,
+  salt = 0
+): { teams: string[]; flipGlobal: boolean; rng: () => number } {
+  const seed = `${leagueSeed}:season:${season}:schedule${salt > 0 ? `:r${salt}` : ''}`;
+  const rng = createSeededRng(seed);
+  const teams = [...baseIds];
+  // Deterministic Fisher-Yates shuffle
+  for (let i = teams.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    const tmp = teams[i];
+    teams[i] = teams[j];
+    teams[j] = tmp;
+  }
+  const flipGlobal = rng() < 0.5;
+  return { teams, flipGlobal, rng };
+}
+
+function getRound1Signature(leg1: { home: string; away: string }[][]): string {
+  const r1 = leg1[0] ?? [];
+  return r1
+    .map((p) => `${p.home}>${p.away}`)
+    .sort()
+    .join('|');
+}
+
 export function generateRoundRobinSchedule(
   clubIds: string[],
   season: number,
   matchesPerDay: 1 | 2,
   firstMatchTimeMs: number,
-  matchHours?: string[]
+  matchHours?: string[],
+  leagueSeed?: string
 ): MatchRecord[] {
-  const teams = [...clubIds];
-  if (teams.length % 2 !== 0) {
-    teams.push('BYE');
+  const baseIds = [...clubIds].sort();
+  if (baseIds.length % 2 !== 0) {
+    baseIds.push('BYE');
   }
-  const n = teams.length;
+  const n = baseIds.length;
   const singleLegRounds = n - 1;
-  const half = n / 2;
+  const resolvedSeed = leagueSeed ?? 'golclub_default';
 
-  const firstLeg: { round: number; home: string; away: string }[] = [];
-  const rotating = teams.slice(1);
+  let draw = drawBergerOrder(baseIds, resolvedSeed, season, 0);
+  let leg1Rounds = buildBergerLeg1(draw.teams, draw.flipGlobal);
 
-  for (let r = 0; r < singleLegRounds; r++) {
-    const roundTeams = [teams[0], ...rotating];
-    for (let i = 0; i < half; i++) {
-      const t1 = roundTeams[i];
-      const t2 = roundTeams[n - 1 - i];
-      if (t1 !== 'BYE' && t2 !== 'BYE') {
-        const home = (r + i) % 2 === 0 ? t1 : t2;
-        const away = home === t1 ? t2 : t1;
-        firstLeg.push({ round: r + 1, home, away });
-      }
+  // Anti-collision guard: guarantee season N never repeats season N-1's draw or Round 1 pairings
+  if (season > 1 && n >= 4) {
+    const prevDraw = drawBergerOrder(baseIds, resolvedSeed, season - 1, 0);
+    const prevLeg1 = buildBergerLeg1(prevDraw.teams, prevDraw.flipGlobal);
+    const prevOrderKey = `${prevDraw.teams.join(',')}|${prevDraw.flipGlobal ? '1' : '0'}`;
+    const prevR1Sig = getRound1Signature(prevLeg1);
+
+    for (let salt = 1; salt <= 8; salt++) {
+      const curOrderKey = `${draw.teams.join(',')}|${draw.flipGlobal ? '1' : '0'}`;
+      const curR1Sig = getRound1Signature(leg1Rounds);
+      if (curOrderKey !== prevOrderKey && curR1Sig !== prevR1Sig) break;
+      draw = drawBergerOrder(baseIds, resolvedSeed, season, salt);
+      leg1Rounds = buildBergerLeg1(draw.teams, draw.flipGlobal);
     }
-    const last = rotating.pop()!;
-    rotating.unshift(last);
   }
 
+  // Shuffle only display listing order *within* each round so pivot isn't always row 1
+  const firstLeg: { round: number; home: string; away: string }[] = [];
+  for (let r = 0; r < singleLegRounds; r++) {
+    const roundPairs = [...leg1Rounds[r]];
+    for (let i = roundPairs.length - 1; i > 0; i--) {
+      const j = Math.floor(draw.rng() * (i + 1));
+      const tmp = roundPairs[i];
+      roundPairs[i] = roundPairs[j];
+      roundPairs[j] = tmp;
+    }
+    for (const pair of roundPairs) {
+      firstLeg.push({ round: r + 1, home: pair.home, away: pair.away });
+    }
+  }
+
+  // Strictly mirrored second leg: J(m+1) inverts J1, ..., J(2m) inverts Jm
   const secondLeg = firstLeg.map((m) => ({
     round: m.round + singleLegRounds,
     home: m.away,
@@ -1412,7 +1509,9 @@ export function createDemoLeagueState(
     clubs.map((c) => c.id),
     season,
     2,
-    firstMatchMs
+    firstMatchMs,
+    undefined,
+    demoSeed
   );
   const totalRounds = (clubs.length - 1) * 2;
 
@@ -1461,6 +1560,7 @@ export function createDemoLeagueState(
     inviteCode: 'GOL-OFI26',
     adminId: userId,
     status: 'active',
+    matchVisualMode: '25d',
     maxTeams: 10,
     matchesPerDay: 2,
     matchHours: ['13:00', '20:00'],

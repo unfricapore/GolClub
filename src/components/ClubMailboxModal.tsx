@@ -8,6 +8,7 @@ import {
   CONSUMABLE_LOCKER_LIMIT,
   RESULT_CONTEXT_LABELS,
 } from '../config/consumableBalance';
+import { isMailboxMessageSpoilerProtected } from '../utils/spoilerShield';
 import { getTierFromOvr, PlayerAvatar } from './PlayerAvatar';
 import {
   ClosedEnvelopeSprite,
@@ -22,7 +23,8 @@ import { PixelLetterCard, PixelModalFrame } from './mailbox/PixelFrame';
 import { ClosedPackVisual } from './packs/PackVisual';
 import { ClosedConsumablePackVisual } from './consumables/ConsumableVisual';
 
-const STORAGE_PREFIX = 'golclub_mail_read_v1_';
+const STORAGE_PREFIX = 'footbito_mail_read_v1_';
+const LEGACY_STORAGE_PREFIX = 'golclub_mail_read_v1_';
 
 export function getClubMailStorageKey(leagueId: string, clubId: string): string {
   return `${STORAGE_PREFIX}${leagueId}_${clubId}`;
@@ -30,7 +32,15 @@ export function getClubMailStorageKey(leagueId: string, clubId: string): string 
 
 export function loadReadMailIds(leagueId: string, clubId: string): Set<string> {
   try {
-    const raw = window.localStorage.getItem(getClubMailStorageKey(leagueId, clubId));
+    const key = getClubMailStorageKey(leagueId, clubId);
+    let raw = window.localStorage.getItem(key);
+    if (!raw) {
+      const legacyRaw = window.localStorage.getItem(`${LEGACY_STORAGE_PREFIX}${leagueId}_${clubId}`);
+      if (legacyRaw) {
+        raw = legacyRaw;
+        window.localStorage.setItem(key, legacyRaw);
+      }
+    }
     if (!raw) return new Set();
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return new Set();
@@ -55,6 +65,8 @@ interface ClubMailboxModalProps {
   club: Club;
   clubPlayers: Player[];
   readIds: ReadonlySet<string>;
+  currentSeason?: number;
+  spoilerProtectedRounds?: ReadonlySet<number>;
   busyAction?: string | null;
   dilemmasEnabled?: boolean;
   onMarkRead: (ids: string[]) => void;
@@ -266,6 +278,8 @@ export const ClubMailboxModal: React.FC<ClubMailboxModalProps> = ({
   club,
   clubPlayers,
   readIds,
+  currentSeason,
+  spoilerProtectedRounds,
   busyAction,
   dilemmasEnabled,
   onMarkRead,
@@ -274,6 +288,27 @@ export const ClubMailboxModal: React.FC<ClubMailboxModalProps> = ({
   onResolveDilemma,
   onClose,
 }) => {
+  const effectiveSeason = currentSeason ?? (club.mailbox?.[0]?.season ?? 1);
+  const protectedRounds = spoilerProtectedRounds ?? new Set<number>();
+  const isMsgSpoilerProtected = (msg: ClubMailMessage) => {
+    if (protectedRounds.size === 0 || msg.category !== 'consumable_pack') return false;
+    const linkedPack = msg.consumablePackId
+      ? (club.pendingConsumablePacks ?? []).find((pk) => pk.id === msg.consumablePackId)
+      : undefined;
+    return isMailboxMessageSpoilerProtected(
+      msg.season,
+      msg.round ?? 0,
+      effectiveSeason,
+      protectedRounds,
+      linkedPack?.matchday
+    );
+  };
+  const sanitizeSpoilerText = (text: string): string =>
+    text
+      .replace(/Tras la victoria[^.]*\./gi, 'Resultado oculto (Sin spoilers).')
+      .replace(/Tras el empate[^.]*\./gi, 'Resultado oculto (Sin spoilers).')
+      .replace(/Tras la derrota[^.]*\./gi, 'Resultado oculto (Sin spoilers).')
+      .replace(/\b(Victoria|Empate|Derrota)\b/gi, 'Resultado oculto (Sin spoilers)');
   const messages = useMemo(
     () => [...(club.mailbox ?? [])].sort((a, b) => b.createdAt - a.createdAt),
     [club.mailbox]
@@ -593,7 +628,9 @@ export const ClubMailboxModal: React.FC<ClubMailboxModalProps> = ({
                               : 'text-[#54665D] dark:text-[#8EA89A]'
                           }`}
                         >
-                          {msg.subject}
+                          {isMsgSpoilerProtected(msg)
+                            ? `Sobre de Consumibles · J${msg.round ?? ''} (Sin spoilers)`
+                            : msg.subject}
                         </span>
                         {isUnread && (
                           <span
@@ -612,7 +649,10 @@ export const ClubMailboxModal: React.FC<ClubMailboxModalProps> = ({
 
             {/* Right Reading Pane (1-column reading view with Back button on mobile, split pane on md+) */}
             {activeMessage && (() => {
-              const paragraphs = formatLetterParagraphs(activeMessage);
+              const activeSpoilerProtected = isMsgSpoilerProtected(activeMessage);
+              const paragraphs = activeSpoilerProtected
+                ? formatLetterParagraphs(activeMessage).map(sanitizeSpoilerText)
+                : formatLetterParagraphs(activeMessage);
               const signature = getSignatureParts(activeMessage);
 
               return (
@@ -673,7 +713,9 @@ export const ClubMailboxModal: React.FC<ClubMailboxModalProps> = ({
                     <div>{renderLetterHeaderBadge(activeMessage.category)}</div>
 
                     <h3 className="font-display text-[25px] sm:text-[28px] font-bold text-[#14201A] dark:text-[#EDF5F0] leading-tight mt-3">
-                      {activeMessage.subject}
+                      {activeSpoilerProtected
+                        ? `Sobre de Consumibles · Jornada ${activeMessage.round ?? ''}`
+                        : activeMessage.subject}
                     </h3>
 
                     <div className="mt-3.5 space-y-3 text-sm leading-relaxed text-[#14201A]/90 dark:text-[#EDF5F0]/90">
@@ -859,7 +901,10 @@ export const ClubMailboxModal: React.FC<ClubMailboxModalProps> = ({
                                 Sobre de Consumibles · Jornada {linkedConsumablePack.matchday}
                               </div>
                               <div className="text-xs text-[#54665D] dark:text-[#8EA89A] mt-0.5 leading-snug">
-                                {RESULT_CONTEXT_LABELS[linkedConsumablePack.resultContext]} ·{' '}
+                                {activeSpoilerProtected
+                                  ? 'Resultado oculto (Sin spoilers)'
+                                  : RESULT_CONTEXT_LABELS[linkedConsumablePack.resultContext]}{' '}
+                                ·{' '}
                                 {alreadyRevealed
                                   ? 'Sobre abierto · elige 1 de tus 3 cartas guardadas'
                                   : 'Elige 1 de 3 consumibles tácticos para tu Taquilla'}{' '}

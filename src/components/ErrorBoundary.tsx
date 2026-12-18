@@ -19,7 +19,7 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
   }
 
   componentDidCatch(error: Error, info: React.ErrorInfo) {
-    console.error('[GolClub ErrorBoundary]', error, info.componentStack);
+    console.error('[Footbito ErrorBoundary]', error, info.componentStack);
   }
 
   render() {
@@ -38,7 +38,7 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
               onClick={() => window.location.reload()}
               className="mt-5 px-5 py-2.5 bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer"
             >
-              Recargar GolClub
+              Recargar Footbito
             </button>
           </div>
         </div>

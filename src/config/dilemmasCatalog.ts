@@ -7,7 +7,7 @@ import type {
 
 /**
  * ============================================================================
- * GOLCLUB — 58 RANDOM CLUB DILEMMAS ("ESTILO REIGNS") + ORGANIC CADENCE CURVE
+ * FOOTBITO — 58 RANDOM CLUB DILEMMAS ("ESTILO REIGNS") + ORGANIC CADENCE CURVE
  * ============================================================================
  */
 

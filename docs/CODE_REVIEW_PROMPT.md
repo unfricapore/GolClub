@@ -1,4 +1,4 @@
-Actúa como un **Senior Frontend Architect y Tech Lead** haciendo un Code Review estricto antes de aprobar un merge a `main` en el repositorio de **GolClub**.
+Actúa como un **Senior Frontend Architect y Tech Lead** haciendo un Code Review estricto antes de aprobar un merge a `main` en el repositorio de **Footbito**.
 
 **Rama a revisar:** `[NOMBRE_DE_LA_RAMA]` (compárala contra `main` ejecutando `git diff main...HEAD` o `git diff main...[NOMBRE_DE_LA_RAMA]` y revisando los archivos modificados completos).
 
@@ -15,7 +15,7 @@ Ejecuta y reporta el resultado exacto de:
 
 ---
 
-### 2. Checklist crítico específico de GolClub (Bloqueantes)
+### 2. Checklist crítico específico de Footbito (Bloqueantes)
 Audita los cambios frente a los pilares que no se pueden romper en este proyecto:
 
 1. **Retrocompatibilidad con ligas ya existentes (`migrateLeagueState`):**
@@ -34,7 +34,7 @@ Audita los cambios frente a los pilares que no se pueden romper en este proyecto
 
 4. **Coherencia visual, UI/UX y Modo Claro / Oscuro:**
    - **Dual Theme:** Comprueba que no haya colores hardcodeados que rompan el **Modo Claro** o el **Modo Oscuro ("Verde Estadio Nocturno")** (debe usar las variables CSS semánticas del proyecto `--bg-*`, `--text-*`, `--border-*` y el helper centralizado `TIER_STYLES` para Bronce/Plata/Oro/Diamante).
-   - **Consistencia visual:** ¿Tipografías, espaciados, bordes, badges, scrollbars (`.match-scrollbar`), formatos numéricos (`es-ES` con puntos de miles y sin flechitas en inputs) y tablas siguen el mismo lenguaje visual que el resto de GolClub?
+   - **Consistencia visual:** ¿Tipografías, espaciados, bordes, badges, scrollbars (`.match-scrollbar`), formatos numéricos (`es-ES` con puntos de miles y sin flechitas en inputs) y tablas siguen el mismo lenguaje visual que el resto de Footbito?
    - **Responsive y accesibilidad:** ¿Funciona bien en escritorio y móvil sin desbordamientos horizontales, textos cortados ni dobles scrollbars en modales?
    - **Rendimiento:** ¿Hay re-renders innecesarios en listas grandes (Plantilla, Mercado, Clasificación), falta de `useMemo` o cálculos pesados en el render?
 

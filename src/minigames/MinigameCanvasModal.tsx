@@ -1006,7 +1006,7 @@ export const MinigameCanvasModal: React.FC<MinigameCanvasModalProps> = ({
         ctx.fillRect(0, 62, CANVAS_W, 20);
         ctx.fillStyle = '#FDE047';
         ctx.font = '700 10px "JetBrains Mono", monospace';
-        ctx.fillText('GOLCLUB ARENA   ·   ENTRENAMIENTO DE DEFINICIÓN   ·   GOLCLUB ARENA', 36, 76);
+        ctx.fillText('FOOTBITO ARENA   ·   ENTRENAMIENTO DE DEFINICIÓN   ·   FOOTBITO ARENA', 36, 76);
 
         // Penalty box grass lines
         ctx.strokeStyle = 'rgba(255,255,255,0.45)';

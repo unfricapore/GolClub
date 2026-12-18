@@ -2,7 +2,8 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useS
 
 export type ThemeMode = 'light' | 'dark';
 
-const STORAGE_KEY = 'golclub-theme';
+const STORAGE_KEY = 'footbito-theme';
+const LEGACY_STORAGE_KEY = 'golclub-theme';
 
 interface ThemeContextValue {
   theme: ThemeMode;
@@ -23,6 +24,11 @@ function getInitialTheme(): ThemeMode {
   try {
     const saved = window.localStorage.getItem(STORAGE_KEY);
     if (saved === 'dark' || saved === 'light') return saved;
+    const legacy = window.localStorage.getItem(LEGACY_STORAGE_KEY);
+    if (legacy === 'dark' || legacy === 'light') {
+      window.localStorage.setItem(STORAGE_KEY, legacy);
+      return legacy;
+    }
   } catch {
     // Ignore storage access errors
   }
@@ -55,7 +61,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
     const handler = (e: MediaQueryListEvent) => {
       try {
-        if (window.localStorage.getItem(STORAGE_KEY)) return;
+        if (window.localStorage.getItem(STORAGE_KEY) || window.localStorage.getItem(LEGACY_STORAGE_KEY)) return;
       } catch {
         return;
       }

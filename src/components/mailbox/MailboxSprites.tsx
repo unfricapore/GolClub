@@ -94,7 +94,7 @@ export const PostageStampSprite: React.FC<PostageStampSpriteProps> = ({
   size = 74,
   className = '',
 }) => {
-  const label = showRound && round > 0 ? `T${season} · J${round}` : `GOLCLUB · T${season}`;
+  const label = showRound && round > 0 ? `T${season} · J${round}` : `FOOTBITO · T${season}`;
   const height = Math.round((size * 160) / 155);
   const fontSize = Math.max(7.5, Math.round(size * 0.115 * 10) / 10);
 

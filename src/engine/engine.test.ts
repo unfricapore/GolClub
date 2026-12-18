@@ -55,6 +55,8 @@ import {
   YouthDirectorAvatar,
 } from '../components/mailbox/MailboxSprites';
 import { MatchSummaryView } from '../views/MatchSummaryView';
+import { MatchSimulatorModal } from '../views/MatchSimulatorModal';
+import { DashboardTab } from '../views/DashboardTab';
 import { ClubTab } from '../views/ClubTab';
 import { StadiumTab } from '../views/StadiumTab';
 import { DraftRoomView } from '../components/draft/DraftRoomView';
@@ -141,6 +143,7 @@ import {
   getClubCommittedDirectOffers,
   getClubCommittedFunds,
   getClubMinBidAmount,
+  getDynamicSponsorMissionDisplay,
   getEffectiveOvr,
   getEffectiveOvrBreakdown,
   getEffectiveTeamOvr,
@@ -199,10 +202,12 @@ import {
   approvePendingMember,
   autoResolveUnansweredDilemmas,
   cancelDirectTransferOffer,
+  catchUpClassicLeagueRounds,
   chooseYouthTrialPlayer,
   claimConsumablePackChoice,
   closePostDraftMarketRotation,
   completeCurrentRound,
+  computeNextClassicSettleAtMs,
   countHumanManagers,
   createNewLeagueLobby,
   deliverDilemmaToClub,
@@ -211,12 +216,15 @@ import {
   generateDraftPool,
   getArcadeRequiredReadyClubs,
   getArcadeRoundPhase,
+  getClassicRoundWindow,
   getEligibleConsumablesForPlayer,
   getEligiblePlayersForConsumable,
+  isClassicLiveLocked,
   leaveLeague,
   openPendingClubPack,
   openSeasonDraft,
   placeBlindMarketBid,
+  prepareClassicLiveMatchForView,
   processRoundDynamicSponsors,
   processSeasonRolloverCareerCycle,
   recordMinigameAttempt,
@@ -237,6 +245,7 @@ import {
   setLeagueEconomyModules,
   setLeagueFranchisePlayerEnabled,
   setLeagueGameMode,
+  setLeagueMatchVisualMode,
   settleDilemmaBetsAndTickEffects,
   signDynamicSponsor,
   signPrivateScoutPlayer,
@@ -260,18 +269,75 @@ import {
 } from './leagueActions';
 import {
   applyMatchSettlement,
+  ARCADE_2D_MATCH_DURATION_SEC,
+  ARCADE_25D_MATCH_DURATION_SEC,
   ARCADE_MATCH_DURATION_MS,
+  buildReplayTimelineForMatch,
+  CLASSIC_MATCH_DURATION_SEC,
   computeTeamRatings,
+  getMatchDurationMinutesLabel,
+  getMatchDurationSec,
+  getMatchVisualMode,
   getMentalityMods,
   getSynchronizedMatchMinute,
   pickBestInjurySubstitute,
   REAL_MATCH_DURATION_MS,
   resolveEffectiveMatchLineup,
+  resolveMatchParticipantsForClub,
   rollMedicalIncident,
   rollStraightRedSuspensionRounds,
   simulateDeterministicMatch,
   TOTAL_MATCH_MINUTES,
 } from './matchSimulator';
+import {
+  getSpoilerProtectedRounds,
+  getUnseenFinishedClubMatches,
+  isFeedEventSpoiler,
+  isMailboxMessageSpoilerProtected,
+} from '../utils/spoilerShield';
+import {
+  getTrustedNow,
+  setTrustedClockOffsetForTest,
+} from '../utils/trustedClock';
+import {
+  buildEnrichedVisualTimeline,
+  getActivePlayersAtMinute,
+} from './matchVisualTimeline';
+import {
+  createInitialMatchSimState,
+  formatPitchSurname,
+  getAttackDir,
+  getVisualEventId,
+  MAX_BALL_SPEED_U_PER_SEC,
+  MAX_SPEED_SPRINT,
+  SET_PIECE_CUT_DURATION_SEC,
+  stepMatchSimulation,
+  triggerPostOverlayKickoff,
+  WATCHDOG_BUILDUP_ARCADE_SEC,
+  WATCHDOG_BUILDUP_CLASSIC_SEC,
+  WATCHDOG_CLIMAX_SEC,
+  WATCHDOG_OVERTIME_GOAL_GRACE_SEC,
+  WATCHDOG_RESOLUTION_SEC,
+  WATCHDOG_SET_PIECE_CUT_SEC,
+  WATCHDOG_SET_PIECE_EXECUTE_SEC,
+} from './matchPlayDirector';
+import {
+  computeClampedCameraTransform,
+  DEPTH_SCALE_BOTTOM,
+  DEPTH_SCALE_TOP,
+  PITCH_TRAPEZOID,
+  projectToPitch,
+  STADIUM_BASE_H,
+  STADIUM_BASE_W,
+} from '../utils/matchProjection';
+import {
+  getPlayerSpriteAppearance,
+  getPlayerVisualVariant,
+  resolveMatchKitPalette,
+  rgbColorDistance,
+} from '../utils/matchSpritePalette';
+import { getPlayerAppearance } from '../utils/playerAppearance';
+import { MATCH_SFX_SAMPLE_URLS } from '../utils/matchAudio';
 import {
   extractStateVersion,
   isNonRetryableFirestoreError,
@@ -1113,7 +1179,7 @@ test('Country catalog, country-matched player names, nationality inference and r
   }
 });
 
-test('Arcade Mode: 3-friend Ready-Check rotates market + starts 1-min matches, then 2nd Ready-Check settles round with performance stats', () => {
+test('Arcade Mode: 3-friend single Ready-Check settles round, evolves performance stats, rotates market once, and advances to Round 2', () => {
   // 1. Create an Arcade league with 3 human friends and bots
   let lg = createNewLeagueLobby({
     leagueName: 'Liga Arcade Amigos',
@@ -1176,49 +1242,38 @@ test('Arcade Mode: 3-friend Ready-Check rotates market + starts 1-min matches, t
   assert.equal(unpackedMidPrep.gameMode, 'arcade');
   assert.deepEqual(unpackedMidPrep.arcadeReadyClubIds, [c1.id, c2.id]);
 
-  // Friend 3 clicks Ready -> 3/3! Market rotates + Round 1 matches kick off atomically
-  const kickoffMs = 50_000;
-  lg = toggleArcadeReady(lg, c3.id, 'prep', 1, kickoffMs);
-  assert.equal(getArcadeRoundPhase(lg), 'live');
-  assert.deepEqual(lg.arcadeReadyClubIds, [], 'Ready list must reset after phase transition');
-  assert.equal(lg.marketBids.length, 0, 'Market bids must be resolved on prep -> live');
-  const round1Matches = lg.matches.filter((m) => m.season === 1 && m.round === 1);
-  assert.ok(round1Matches.length > 0 && round1Matches.every((m) => m.status === 'live'));
-  assert.ok(round1Matches.every((m) => m.scheduledAt === kickoffMs));
-
-  // Stale phase guard: a late 'prep' ready click is ignored safely once 'live'
-  const stale = toggleArcadeReady(lg, c1.id, 'prep', 1, kickoffMs + 500);
-  assert.deepEqual(stale.arcadeReadyClubIds, []);
-
-  // 1-minute Arcade synchronized clock check
-  assert.equal(ARCADE_MATCH_DURATION_MS, 60_000);
-  assert.equal(getSynchronizedMatchMinute(kickoffMs, kickoffMs, 1, ARCADE_MATCH_DURATION_MS), 0);
-  assert.equal(
-    getSynchronizedMatchMinute(kickoffMs, kickoffMs + 30_000, 1, ARCADE_MATCH_DURATION_MS),
-    Math.floor(TOTAL_MATCH_MINUTES / 2)
-  );
-  assert.equal(
-    getSynchronizedMatchMinute(kickoffMs, kickoffMs + 60_000, 1, ARCADE_MATCH_DURATION_MS),
-    TOTAL_MATCH_MINUTES
-  );
-
-  // Snapshot player stats before settlement to verify performance-based stat evolution
+  // Snapshot player stats before single Ready-Check settlement to verify performance-based stat evolution
   const statsBefore = new Map(
     lg.players.filter((p) => p.ownerClubId !== null).map((p) => [p.id, { ...p.stats }])
   );
 
-  // Phase 2: Post-match Ready-Check to settle Round 1
-  lg = toggleArcadeReady(lg, c1.id, 'live', 1, kickoffMs + 60_000);
-  lg = toggleArcadeReady(lg, c2.id, 'live', 1, kickoffMs + 60_500);
-  assert.equal(lg.currentRound, 1, 'Round must not settle until all 3 friends confirm');
-  assert.equal(lg.arcadeReadyClubIds?.length, 2);
-
-  lg = toggleArcadeReady(lg, c3.id, 'live', 1, kickoffMs + 61_000);
-  assert.equal(lg.currentRound, 2, 'Round 1 settles and advances to Round 2 when 3/3 confirm');
+  // Friend 3 clicks Ready -> 3/3! Single atomic Ready-Check simulates Round 1, settles, evolves stats, rotates market once, and advances to Round 2
+  const kickoffMs = 50_000;
+  lg = toggleArcadeReady(lg, c3.id, 'prep', 1, kickoffMs);
+  assert.equal(lg.currentRound, 2, 'Round 1 settles and advances directly to Round 2 when 3/3 confirm');
   assert.equal(getArcadeRoundPhase(lg), 'prep');
-  assert.deepEqual(lg.arcadeReadyClubIds, []);
+  assert.deepEqual(lg.arcadeReadyClubIds, [], 'Ready list must reset after round settlement');
+  assert.equal(lg.marketBids.length, 0, 'Market bids must be resolved after Round 1 settlement');
   const settledR1 = lg.matches.filter((m) => m.season === 1 && m.round === 1);
-  assert.ok(settledR1.every((m) => m.status === 'finished'));
+  assert.ok(settledR1.length > 0 && settledR1.every((m) => m.status === 'finished'));
+
+  // Stale round guard: a late Round 1 'prep' or legacy 'live' ready click is ignored safely once on Round 2
+  const stalePrep = toggleArcadeReady(lg, c1.id, 'prep', 1, kickoffMs + 500);
+  assert.deepEqual(stalePrep.arcadeReadyClubIds, []);
+  const staleLive = toggleArcadeReady(lg, c1.id, 'live', 1, kickoffMs + 500);
+  assert.deepEqual(staleLive.arcadeReadyClubIds, []);
+
+  // 2-minute Arcade synchronized clock check
+  assert.equal(ARCADE_MATCH_DURATION_MS, 120_000);
+  assert.equal(getSynchronizedMatchMinute(kickoffMs, kickoffMs, 1, ARCADE_MATCH_DURATION_MS), 0);
+  assert.equal(
+    getSynchronizedMatchMinute(kickoffMs, kickoffMs + 60_000, 1, ARCADE_MATCH_DURATION_MS),
+    Math.floor(TOTAL_MATCH_MINUTES / 2)
+  );
+  assert.equal(
+    getSynchronizedMatchMinute(kickoffMs, kickoffMs + 120_000, 1, ARCADE_MATCH_DURATION_MS),
+    TOTAL_MATCH_MINUTES
+  );
 
   // Verify at least one starter evolved (up or down) from match performance ratings
   let changedPlayers = 0;
@@ -1253,12 +1308,13 @@ test('Arcade Mode: 3-friend Ready-Check rotates market + starts 1-min matches, t
   const dipped = applyMatchPerformanceDeltaToPlayer(dc, 'atk', -1);
   assert.equal(dipped.stats.atk, Math.max(30, dc.stats.atk - 1));
 
-  // Admin force fallback & mode switch locked during active season (only editable in lobby/offseason)
-  const forcedLive = advanceArcadePhase(lg, 'prep', 2, kickoffMs + 120_000, true);
-  assert.equal(getArcadeRoundPhase(forcedLive), 'live');
-  const blockedMidSeason = setLeagueGameMode(forcedLive, 'classic');
+  // Admin force fallback advances Round 2 directly to Round 3 & mode switch locks mid-season
+  const forcedNext = advanceArcadePhase(lg, 'prep', 2, kickoffMs + 120_000, true);
+  assert.equal(forcedNext.currentRound, 3);
+  assert.equal(getArcadeRoundPhase(forcedNext), 'prep');
+  const blockedMidSeason = setLeagueGameMode(forcedNext, 'classic');
   assert.equal(blockedMidSeason.gameMode, 'arcade');
-  const switchedInOffseason = setLeagueGameMode({ ...forcedLive, status: 'offseason' }, 'classic');
+  const switchedInOffseason = setLeagueGameMode({ ...forcedNext, status: 'offseason' }, 'classic');
   assert.equal(switchedInOffseason.gameMode, 'classic');
   assert.deepEqual(switchedInOffseason.arcadeReadyClubIds, []);
 });
@@ -1279,7 +1335,6 @@ test('Player progression history tracks match, training, and aging deltas, caps 
   });
   lg = startLeagueSeason(lg);
   lg = advanceArcadePhase(lg, 'prep', 1, 10_000, false);
-  lg = advanceArcadePhase(lg, 'live', 1, 70_000, false);
 
   const evolvedAfterMatch = lg.players.filter(
     (p) => p.progression && p.progression.events.some((e) => e.source === 'match')
@@ -1557,27 +1612,25 @@ test('Arcade final-round requires Admin close after N/N Ready, mode switch locks
 
   // 4. Final round in Arcade Mode: N/N Ready holds without auto-closing until Admin confirms season close
   const [adminClub, friendClub] = getArcadeRequiredReadyClubs(lg);
-  // Jump to final round in 'live' phase
+  // Step straight to final round via single-step Ready-Check
   while (lg.currentRound < lg.totalRounds) {
     lg = advanceArcadePhase(lg, 'prep', lg.currentRound, Date.now(), true);
-    lg = advanceArcadePhase(lg, 'live', lg.currentRound, Date.now(), true);
   }
   assert.equal(lg.currentRound, lg.totalRounds);
-  lg = advanceArcadePhase(lg, 'prep', lg.currentRound, Date.now(), true);
-  assert.equal(getArcadeRoundPhase(lg), 'live');
+  assert.equal(getArcadeRoundPhase(lg), 'prep');
 
   // Both managers mark Ready on final round -> must NOT auto-close season
-  lg = toggleArcadeReady(lg, friendClub.id, 'live', lg.totalRounds);
+  lg = toggleArcadeReady(lg, friendClub.id, 'prep', lg.totalRounds);
   assert.equal(lg.status, 'active');
   assert.equal(lg.arcadeReadyClubIds?.length, 1);
 
-  lg = toggleArcadeReady(lg, adminClub.id, 'live', lg.totalRounds);
+  lg = toggleArcadeReady(lg, adminClub.id, 'prep', lg.totalRounds);
   assert.equal(lg.status, 'active', 'Final round must wait for explicit Admin close after N/N Ready');
   assert.equal(lg.currentSeason, 1);
   assert.equal(lg.arcadeReadyClubIds?.length, 2);
 
   // Admin explicitly closes Season 1 -> transitions cleanly to offseason + Season 2
-  lg = advanceArcadePhase(lg, 'live', lg.totalRounds, Date.now(), true);
+  lg = advanceArcadePhase(lg, 'prep', lg.totalRounds, Date.now(), true);
   assert.equal(lg.status, 'offseason');
   assert.equal(lg.currentSeason, 2);
   assert.deepEqual(lg.arcadeReadyClubIds, []);
@@ -2291,9 +2344,8 @@ test('Round-synced 1:1 training (Classic 1 & 2/day + Arcade), idempotency, pract
   arc = startLeagueSeason(arc);
   const arcClub = arc.clubs.find((c) => c.userId === 'u_a1')!;
   arc = toggleArcadeReady(arc, arcClub.id, 'prep', 1, 10_000);
-  assert.equal(getArcadeRoundPhase(arc), 'live');
-  arc = toggleArcadeReady(arc, arcClub.id, 'live', 1, 70_000);
   assert.equal(arc.currentRound, 2);
+  assert.equal(getArcadeRoundPhase(arc), 'prep');
   assert.equal(arc.lastSettledTrainingKey, 'T1-J1');
   assert.ok(
     !arc.feed.some((f) => f.message.includes('Penalizados (-1)')),
@@ -3056,7 +3108,7 @@ test('Career balance: top-half training cutoffs, age-weighted gains, retirements
   );
   assert.ok(mailboxHtml.includes('Correo del Club'));
   assert.ok(mailboxHtml.includes('Marcar todo leído'));
-  assert.ok(mailboxHtml.includes('GOLCLUB · T2'));
+  assert.ok(mailboxHtml.includes('FOOTBITO · T2'));
   assert.ok(mailboxHtml.includes(vetAfter.name));
 
   const emptyMailboxHtml = renderToStaticMarkup(
@@ -3083,7 +3135,7 @@ test('Career balance: top-half training cutoffs, age-weighted gains, retirements
   );
   assert.ok(stayHtml.includes('Nota personal del vestuario'));
   assert.ok(stayHtml.includes('AVISO DE RETIRO'));
-  assert.ok(stayHtml.includes('GOLCLUB · T2'));
+  assert.ok(stayHtml.includes('FOOTBITO · T2'));
   assert.ok(stayHtml.includes(vetAfter.name));
 });
 
@@ -4795,6 +4847,300 @@ test('Dynamic Sponsors: all 18 brands, free T1 slot, duration scaling, mini-miss
   );
 });
 
+test('Dynamic Sponsors UI display: accurate progress bars and labels for all 18 mission kinds', () => {
+  const makeContract = (
+    overrides: Partial<import('../types/game').DynamicSponsorContract> &
+      Pick<
+        import('../types/game').DynamicSponsorContract,
+        'id' | 'name' | 'missionKind' | 'missionTarget'
+      >
+  ): import('../types/game').DynamicSponsorContract => ({
+    sector: 'Test',
+    minStadiumLevel: 1,
+    durationTier: 'medium',
+    seasonPayout: 2_300_000,
+    perRoundPayout: 127_778,
+    bonusPayout: 450_000,
+    signedSeason: 1,
+    signedRound: 1,
+    durationRounds: 9,
+    roundsRemaining: 3,
+    missionDescription: 'Test mission',
+    missionProgress: 0,
+    missionRoundsTracked: 6,
+    ...overrides,
+  });
+
+  // 1. Cacaolux (u23_starters_ratio): 60% of 9 rounds = 6 required matches (NOT 60!)
+  const cacaoluxGuaranteed = getDynamicSponsorMissionDisplay(
+    makeContract({
+      id: 'sponsor_cacaolux',
+      name: 'Cacaolux',
+      missionKind: 'u23_starters_ratio',
+      missionTarget: 60,
+      missionSecondaryTarget: 2,
+      durationRounds: 9,
+      roundsRemaining: 3,
+      missionRoundsTracked: 6,
+      missionProgress: 6,
+    })
+  );
+  assert.equal(cacaoluxGuaranteed.pct, 100);
+  assert.equal(cacaoluxGuaranteed.label, '6/6 jor.');
+  assert.equal(cacaoluxGuaranteed.status, 'on_track');
+
+  // Cacaolux in progress (3/6 with 3 remaining -> 50%, still possible)
+  const cacaoluxMid = getDynamicSponsorMissionDisplay(
+    makeContract({
+      id: 'sponsor_cacaolux',
+      name: 'Cacaolux',
+      missionKind: 'u23_starters_ratio',
+      missionTarget: 60,
+      durationRounds: 9,
+      roundsRemaining: 3,
+      missionRoundsTracked: 6,
+      missionProgress: 3,
+    })
+  );
+  assert.equal(cacaoluxMid.pct, 50);
+  assert.equal(cacaoluxMid.label, '3/6 jor.');
+  assert.equal(cacaoluxMid.status, 'in_progress');
+
+  // Cacaolux mathematically impossible (2 + 3 = 5 < 6 -> failed)
+  const cacaoluxFailed = getDynamicSponsorMissionDisplay(
+    makeContract({
+      id: 'sponsor_cacaolux',
+      name: 'Cacaolux',
+      missionKind: 'u23_starters_ratio',
+      missionTarget: 60,
+      durationRounds: 9,
+      roundsRemaining: 3,
+      missionRoundsTracked: 6,
+      missionProgress: 2,
+    })
+  );
+  assert.equal(cacaoluxFailed.status, 'failed');
+
+  // Cacaolux in long league (18 rounds -> ceil(18 * 0.6) = 11)
+  const cacaoluxLong = getDynamicSponsorMissionDisplay(
+    makeContract({
+      id: 'sponsor_cacaolux',
+      name: 'Cacaolux',
+      missionKind: 'u23_starters_ratio',
+      missionTarget: 60,
+      durationRounds: 18,
+      roundsRemaining: 10,
+      missionRoundsTracked: 8,
+      missionProgress: 6,
+    })
+  );
+  assert.equal(cacaoluxLong.label, '6/11 jor.');
+  assert.equal(cacaoluxLong.pct, 55);
+
+  // 2. Toro Rojo (avg_goals_per_match): 8 goals in 3 matches = 2.67 g/p >= 2.0 -> 100% on_track
+  const toroOnTrack = getDynamicSponsorMissionDisplay(
+    makeContract({
+      id: 'sponsor_toro_rojo',
+      name: 'Toro Rojo Energy',
+      missionKind: 'avg_goals_per_match',
+      missionTarget: 20,
+      durationRounds: 6,
+      roundsRemaining: 3,
+      missionRoundsTracked: 3,
+      missionProgress: 8,
+    })
+  );
+  assert.equal(toroOnTrack.pct, 100);
+  assert.equal(toroOnTrack.label, '2,7/2,0 g/p');
+  assert.equal(toroOnTrack.status, 'on_track');
+
+  // 3. Fly Ibérica (finish_podium): 1st place -> 100% on_track, 8th place -> 38% in_progress (not inverted!)
+  const flyFirst = getDynamicSponsorMissionDisplay(
+    makeContract({
+      id: 'sponsor_fly_iberica',
+      name: 'Fly Ibérica',
+      missionKind: 'finish_podium',
+      missionTarget: 3,
+      missionProgress: 1,
+    }),
+    { currentRank: 1, totalTeams: 10 }
+  );
+  assert.equal(flyFirst.pct, 100);
+  assert.equal(flyFirst.label, '1º (Top 3)');
+  assert.equal(flyFirst.status, 'on_track');
+
+  const flyEighth = getDynamicSponsorMissionDisplay(
+    makeContract({
+      id: 'sponsor_fly_iberica',
+      name: 'Fly Ibérica',
+      missionKind: 'finish_podium',
+      missionTarget: 3,
+      missionProgress: 8,
+    }),
+    { currentRank: 8, totalTeams: 10 }
+  );
+  assert.equal(flyEighth.pct, 38);
+  assert.equal(flyEighth.label, '8º (Top 3)');
+  assert.equal(flyEighth.status, 'in_progress');
+
+  // 4. Decatlonis (zero_red_cards): clean 4/6 -> 67% on_track; red card -> failed
+  const decatClean = getDynamicSponsorMissionDisplay(
+    makeContract({
+      id: 'sponsor_decatlonis',
+      name: 'Decatlonis',
+      missionKind: 'zero_red_cards',
+      missionTarget: 0,
+      durationRounds: 6,
+      roundsRemaining: 2,
+      missionRoundsTracked: 4,
+      missionProgress: 0,
+    })
+  );
+  assert.equal(decatClean.pct, 67);
+  assert.equal(decatClean.label, '0 rojas (4/6 jor.)');
+  assert.equal(decatClean.status, 'on_track');
+
+  const decatRed = getDynamicSponsorMissionDisplay(
+    makeContract({
+      id: 'sponsor_decatlonis',
+      name: 'Decatlonis',
+      missionKind: 'zero_red_cards',
+      missionTarget: 0,
+      durationRounds: 6,
+      roundsRemaining: 2,
+      missionRoundsTracked: 4,
+      missionProgress: 1,
+      missionFailed: true,
+    })
+  );
+  assert.equal(decatRed.status, 'failed');
+  assert.equal(decatRed.pct, 100);
+
+  // 5. Adidax Prime (podium_happiness_and_star): evaluates all 3 parts instead of 78/3
+  const adidaxAll = getDynamicSponsorMissionDisplay(
+    makeContract({
+      id: 'sponsor_adidax',
+      name: 'Adidax Prime',
+      missionKind: 'podium_happiness_and_star',
+      missionTarget: 3,
+      missionSecondaryTarget: 75,
+      missionProgress: 78,
+      missionSecondaryProgress: 1,
+    }),
+    { currentRank: 2, totalTeams: 10, currentFanHappiness: 80, hasGoldOrDiamondStarter: true }
+  );
+  assert.equal(adidaxAll.pct, 100);
+  assert.equal(adidaxAll.status, 'on_track');
+  assert.ok(adidaxAll.label.includes('2º'));
+  assert.ok(adidaxAll.label.includes('78%'));
+
+  // 6. Rakutek Global (wins_and_clean_sheets): tracks both wins and clean sheets
+  const rakutek = getDynamicSponsorMissionDisplay(
+    makeContract({
+      id: 'sponsor_rakutek',
+      name: 'Rakutek Global',
+      missionKind: 'wins_and_clean_sheets',
+      missionTarget: 6,
+      missionSecondaryTarget: 3,
+      missionProgress: 6,
+      missionSecondaryProgress: 1,
+    })
+  );
+  assert.equal(rakutek.label, '6/6 V · 1/3 P0');
+  assert.equal(rakutek.pct, 67);
+  assert.equal(rakutek.status, 'in_progress');
+
+  // 7. Qatir Airways (lead_rounds_and_top2): tracks rounds led + current rank
+  const qatir = getDynamicSponsorMissionDisplay(
+    makeContract({
+      id: 'sponsor_qatir',
+      name: 'Qatir Airways',
+      missionKind: 'lead_rounds_and_top2',
+      missionTarget: 5,
+      missionSecondaryTarget: 2,
+      durationRounds: 18,
+      roundsRemaining: 6,
+      missionRoundsTracked: 12,
+      missionProgress: 5,
+    }),
+    { currentRank: 2, totalTeams: 10 }
+  );
+  assert.equal(qatir.pct, 100);
+  assert.equal(qatir.status, 'on_track');
+  assert.equal(qatir.label, '5/5 líd. · 2º');
+
+  // 8. Bambo Panadería (end_happiness_min) & Banco Cantabria (finish_top_half)
+  const bambo = getDynamicSponsorMissionDisplay(
+    makeContract({
+      id: 'sponsor_bambo',
+      name: 'Bambo Panadería',
+      missionKind: 'end_happiness_min',
+      missionTarget: 65,
+      missionProgress: 60,
+    }),
+    { currentFanHappiness: 72 }
+  );
+  assert.equal(bambo.pct, 100);
+  assert.equal(bambo.label, '72%/65%');
+  assert.equal(bambo.status, 'on_track');
+
+  const banco = getDynamicSponsorMissionDisplay(
+    makeContract({
+      id: 'sponsor_banco_cantabria',
+      name: 'Banco Cantabria',
+      missionKind: 'finish_top_half',
+      missionTarget: 1,
+      missionProgress: 1,
+    }),
+    { currentRank: 4, totalTeams: 10 }
+  );
+  assert.equal(banco.pct, 100);
+  assert.equal(banco.label, '4º (Top 5)');
+  assert.equal(banco.status, 'on_track');
+
+  // 9. Verify StadiumTab renders Cacaolux as 6/6 jor. instead of 6/60
+  const demo = createDemoLeagueState('u_sp_ui', 'Rubén', 'sp_ui_seed');
+  const demoClub = demo.clubs.find((c) => !c.isBot)!;
+  const withCacaolux: typeof demo = {
+    ...demo,
+    dynamicSponsorsEnabled: true,
+    clubs: demo.clubs.map((c) =>
+      c.id === demoClub.id
+        ? {
+            ...c,
+            dynamicSponsors: [
+              makeContract({
+                id: 'sponsor_cacaolux',
+                name: 'Cacaolux',
+                sector: 'Batidos',
+                missionKind: 'u23_starters_ratio',
+                missionDescription:
+                  'Alinear al menos 2 titulares <23 años en el 60% de las jornadas del tramo',
+                missionTarget: 60,
+                missionSecondaryTarget: 2,
+                durationRounds: 9,
+                roundsRemaining: 3,
+                missionRoundsTracked: 6,
+                missionProgress: 6,
+              }),
+            ],
+          }
+        : c
+    ),
+  };
+  const renderedHtml = renderToStaticMarkup(
+    React.createElement(StadiumTab, {
+      league: withCacaolux,
+      myClub: withCacaolux.clubs.find((c) => c.id === demoClub.id)!,
+      onUpgradeStadium: () => {},
+      onChangeTicketPrice: () => {},
+      onSignSponsor: () => {},
+    })
+  );
+  assert.ok(renderedHtml.includes('6/6 jor.'), 'StadiumTab must show 6/6 jor. for Cacaolux');
+  assert.ok(!renderedHtml.includes('6/60'), 'StadiumTab must not show 6/60 for Cacaolux');
+});
+
 test('Extra Revenue: Merchandising formula & Partidazo TV selection/payout', () => {
   const lg = createDemoLeagueState('u_extra', 'Rubén', 'extra_seed');
   const myClub = lg.clubs.find((c) => !c.isBot)!;
@@ -6409,5 +6755,1896 @@ test('Demo fast-forward: simulateRemainingDemoSeason completes all rounds and op
     afterSim.draftState.activeClubId,
     myClub.id,
     'Simulated friends and AI Bots ahead of the demo user must auto-resolve cleanly'
+  );
+});
+
+test('Berger double round-robin schedule: exact integrity, balanced H/A per leg, max streak <= 2 across seam (N=10..20), and fresh deterministic draw per season (T1/T2/T3)', () => {
+  const sizes = [10, 12, 14, 16, 18, 20] as const;
+  const baseTs = Date.UTC(2026, 8, 1, 18, 0, 0);
+
+  const verifySchedule = (
+    clubIds: string[],
+    matches: ReturnType<typeof generateRoundRobinSchedule>,
+    label: string
+  ) => {
+    const n = clubIds.length;
+    const singleLeg = n - 1;
+    const totalRounds = singleLeg * 2;
+    const matchesPerRound = n / 2;
+
+    assert.equal(matches.length, n * singleLeg, `${label}: total matches`);
+
+    const byRound = new Map<number, typeof matches>();
+    for (const m of matches) {
+      assert.notEqual(m.homeClubId, m.awayClubId, `${label}: no self-match`);
+      assert.ok(m.round >= 1 && m.round <= totalRounds, `${label}: valid round ${m.round}`);
+      const list = byRound.get(m.round) ?? [];
+      list.push(m);
+      byRound.set(m.round, list);
+    }
+
+    assert.equal(byRound.size, totalRounds, `${label}: exact round count`);
+
+    const orderedPairs = new Set<string>();
+    const teamVenues = new Map<string, ('H' | 'A')[]>();
+    for (const id of clubIds) teamVenues.set(id, []);
+
+    for (let r = 1; r <= totalRounds; r++) {
+      const rnd = byRound.get(r)!;
+      assert.equal(rnd.length, matchesPerRound, `${label}: R${r} match count`);
+      const seenInRound = new Set<string>();
+      for (const m of rnd) {
+        assert.ok(!seenInRound.has(m.homeClubId), `${label}: R${r} duplicate home ${m.homeClubId}`);
+        assert.ok(!seenInRound.has(m.awayClubId), `${label}: R${r} duplicate away ${m.awayClubId}`);
+        seenInRound.add(m.homeClubId);
+        seenInRound.add(m.awayClubId);
+
+        const pairKey = `${m.homeClubId}->${m.awayClubId}`;
+        assert.ok(!orderedPairs.has(pairKey), `${label}: duplicate ordered fixture ${pairKey}`);
+        orderedPairs.add(pairKey);
+
+        teamVenues.get(m.homeClubId)!.push('H');
+        teamVenues.get(m.awayClubId)!.push('A');
+      }
+      assert.equal(seenInRound.size, n, `${label}: R${r} covers all clubs`);
+    }
+
+    // Every ordered pair (A, B) with A !== B appears exactly once
+    assert.equal(orderedPairs.size, n * (n - 1), `${label}: complete double round-robin`);
+
+    // Strictly mirrored second leg: J(m + r) inverts Jr
+    for (let r = 1; r <= singleLeg; r++) {
+      const leg1Sig = byRound
+        .get(r)!
+        .map((m) => `${m.homeClubId}>${m.awayClubId}`)
+        .sort();
+      const leg2InvSig = byRound
+        .get(r + singleLeg)!
+        .map((m) => `${m.awayClubId}>${m.homeClubId}`)
+        .sort();
+      assert.deepEqual(leg2InvSig, leg1Sig, `${label}: R${r + singleLeg} strictly mirrors R${r}`);
+    }
+
+    // Home/Away balance per leg + max consecutive streak <= 2 across full season (including seam)
+    const minLegHome = Math.floor(singleLeg / 2);
+    const maxLegHome = Math.ceil(singleLeg / 2);
+
+    for (const id of clubIds) {
+      const seq = teamVenues.get(id)!;
+      assert.equal(seq.length, totalRounds, `${label}: ${id} plays every round`);
+
+      const leg1Home = seq.slice(0, singleLeg).filter((v) => v === 'H').length;
+      const leg2Home = seq.slice(singleLeg).filter((v) => v === 'H').length;
+      assert.ok(
+        leg1Home >= minLegHome && leg1Home <= maxLegHome,
+        `${label}: ${id} leg1 home=${leg1Home} outside [${minLegHome}..${maxLegHome}]`
+      );
+      assert.ok(
+        leg2Home >= minLegHome && leg2Home <= maxLegHome,
+        `${label}: ${id} leg2 home=${leg2Home} outside [${minLegHome}..${maxLegHome}]`
+      );
+      assert.equal(leg1Home + leg2Home, singleLeg, `${label}: ${id} total home=${singleLeg}`);
+
+      let maxHomeStreak = 0;
+      let maxAwayStreak = 0;
+      let curStreak = 0;
+      let curVenue: 'H' | 'A' | null = null;
+      for (const v of seq) {
+        if (v === curVenue) {
+          curStreak += 1;
+        } else {
+          curVenue = v;
+          curStreak = 1;
+        }
+        if (v === 'H' && curStreak > maxHomeStreak) maxHomeStreak = curStreak;
+        if (v === 'A' && curStreak > maxAwayStreak) maxAwayStreak = curStreak;
+      }
+      assert.ok(
+        maxHomeStreak <= 2 && maxAwayStreak <= 2,
+        `${label}: ${id} streak violation (H=${maxHomeStreak}, A=${maxAwayStreak}) in ${seq.join('')}`
+      );
+    }
+  };
+
+  // 1-3. Verify Berger guarantees for every supported even league size (N = 10, 12, 14, 16, 18, 20)
+  for (const n of sizes) {
+    const clubIds = Array.from({ length: n }, (_, i) => `club_${String(i + 1).padStart(2, '0')}`);
+    for (const season of [1, 2, 3]) {
+      const schedule = generateRoundRobinSchedule(
+        clubIds,
+        season,
+        1,
+        baseTs,
+        ['20:00'],
+        `lg_berger_${n}`
+      );
+      verifySchedule(clubIds, schedule, `N=${n} S=${season}`);
+    }
+  }
+
+  // 4. Verify determinism & distinct draws across Season 1, 2, and 3
+  const clubs10 = Array.from({ length: 10 }, (_, i) => `club_${String(i + 1).padStart(2, '0')}`);
+  const s1a = generateRoundRobinSchedule(clubs10, 1, 1, baseTs, ['20:00'], 'lg_seasons_check');
+  const s1b = generateRoundRobinSchedule(clubs10, 1, 1, baseTs, ['20:00'], 'lg_seasons_check');
+  const s2 = generateRoundRobinSchedule(clubs10, 2, 1, baseTs, ['20:00'], 'lg_seasons_check');
+  const s3 = generateRoundRobinSchedule(clubs10, 3, 1, baseTs, ['20:00'], 'lg_seasons_check');
+
+  const fullSig = (ms: typeof s1a) => ms.map((m) => `${m.round}:${m.homeClubId}>${m.awayClubId}`).join(';');
+  const r1Sig = (ms: typeof s1a) =>
+    ms
+      .filter((m) => m.round === 1)
+      .map((m) => `${m.homeClubId}>${m.awayClubId}`)
+      .sort()
+      .join('|');
+
+  assert.equal(fullSig(s1a), fullSig(s1b), 'Same (leagueId, season) must be 100% deterministic');
+  assert.notEqual(fullSig(s1a), fullSig(s2), 'Season 2 must have a different schedule from Season 1');
+  assert.notEqual(fullSig(s2), fullSig(s3), 'Season 3 must have a different schedule from Season 2');
+  assert.notEqual(fullSig(s1a), fullSig(s3), 'Season 3 must have a different schedule from Season 1');
+  assert.notEqual(r1Sig(s1a), r1Sig(s2), 'Season 2 Round 1 pairings must differ from Season 1');
+  assert.notEqual(r1Sig(s2), r1Sig(s3), 'Season 3 Round 1 pairings must differ from Season 2');
+
+  // 5. End-to-end startLeagueSeason transition (lobby T1 -> offseason T2 -> offseason T3)
+  const lobby = createNewLeagueLobby({
+    leagueName: 'Liga Berger Multi-Temp',
+    maxTeams: 10,
+    matchesPerDay: 1,
+    marketSize: 16,
+    adminId: 'u_berger_admin',
+    managerName: 'Admin Berger',
+    clubName: 'CD Berger',
+    primaryColor: '#15803D',
+    secondaryColor: '#FFFFFF',
+  });
+
+  const t1 = startLeagueSeason(lobby);
+  const t2 = startLeagueSeason({ ...t1, status: 'offseason', currentSeason: 2 });
+  const t3 = startLeagueSeason({ ...t2, status: 'offseason', currentSeason: 3 });
+
+  const clubIds = t1.clubs.map((c) => c.id);
+  verifySchedule(clubIds, t1.matches, 'startLeagueSeason T1');
+  verifySchedule(clubIds, t2.matches, 'startLeagueSeason T2');
+  verifySchedule(clubIds, t3.matches, 'startLeagueSeason T3');
+
+  assert.notEqual(r1Sig(t1.matches), r1Sig(t2.matches), 'startLeagueSeason T2 redraws Round 1');
+  assert.notEqual(r1Sig(t2.matches), r1Sig(t3.matches), 'startLeagueSeason T3 redraws Round 1');
+  assert.ok(
+    t2.matches.some((m) => m.round === 1 && m.id === t2.featuredMatchId),
+    'T2 recalculates featuredMatchId on the new Round 1 schedule'
+  );
+  assert.ok(
+    t3.matches.some((m) => m.round === 1 && m.id === t3.featuredMatchId),
+    'T3 recalculates featuredMatchId on the new Round 1 schedule'
+  );
+});
+
+test('Classic real-clock auto-advance: trustedClock offset, live window lock + synced minute, chained J1-J4 silent catch-up & offseason closure', () => {
+  // 1. Trusted clock offset sanity
+  const beforeWall = Date.now();
+  setTrustedClockOffsetForTest(60_000);
+  const shifted = getTrustedNow();
+  assert.ok(shifted >= beforeWall + 59_000 && shifted <= beforeWall + 65_000);
+  setTrustedClockOffsetForTest(0);
+
+  // Create a 10-team Classic league (18 rounds)
+  let lg = createNewLeagueLobby({
+    leagueName: 'Liga Reloj Real',
+    maxTeams: 10,
+    matchesPerDay: 2,
+    matchHours: ['14:00', '20:00'],
+    marketSize: 16,
+    adminId: 'u_clock',
+    managerName: 'Rubén',
+    clubName: 'Real Reloj FC',
+    primaryColor: '#15803D',
+    secondaryColor: '#FFFFFF',
+    gameMode: 'classic',
+  });
+  lg = startLeagueSeason(lg);
+  const myClub = lg.clubs.find((c) => c.userId === 'u_clock')!;
+
+  // Assign deterministic tightly-spaced round kickoffs: J1..J4 in the past, J5 in the future
+  const baseKickoff = 1_800_000_000_000;
+  const hourMs = 3_600_000;
+  lg = {
+    ...lg,
+    matches: lg.matches.map((m) => ({
+      ...m,
+      scheduledAt: baseKickoff + (m.round - 1) * hourMs,
+    })),
+  };
+
+  // Next settle timestamp for J1 must be kickoff(J1) + 6 min
+  assert.equal(computeNextClassicSettleAtMs(lg), baseKickoff + REAL_MATCH_DURATION_MS);
+
+  // Window 1 (Preview): 10s before J1 kickoff
+  const wPreview = getClassicRoundWindow(lg, baseKickoff - 10_000);
+  assert.equal(wPreview.window, 'preview');
+  assert.equal(isClassicLiveLocked(lg, baseKickoff - 10_000, false), false);
+
+  // Window 2 (Live): 2 minutes after J1 kickoff (~31' of 94' over 6 min)
+  const twoMinIn = baseKickoff + 120_000;
+  const wLive = getClassicRoundWindow(lg, twoMinIn);
+  assert.equal(wLive.window, 'live');
+  assert.ok(
+    wLive.liveMinute >= 30 && wLive.liveMinute <= 32,
+    `Expected ~31' at 2 min elapsed, got ${wLive.liveMinute}`
+  );
+  assert.equal(isClassicLiveLocked(lg, twoMinIn, false), true, 'Online Classic MUST lock during Window 2');
+  assert.equal(isClassicLiveLocked(lg, twoMinIn, true), false, 'Demo league MUST stay manual/unlocked');
+
+  // In-memory live view simulation must match atomic settlement score 100% identically
+  const myJ1 = lg.matches.find(
+    (m) => m.round === 1 && (m.homeClubId === myClub.id || m.awayClubId === myClub.id)
+  )!;
+  const liveInMemory = prepareClassicLiveMatchForView(lg, myJ1.id);
+  assert.ok(liveInMemory, 'prepareClassicLiveMatchForView must return a simulated live match');
+  assert.equal(liveInMemory.status, 'live');
+  assert.ok(liveInMemory.timeline.length > 5);
+  assert.equal(myJ1.status, 'scheduled', 'prepareClassicLiveMatchForView must NOT mutate source match');
+
+  // Window 3 (Chained Catch-Up): nowMs is after J4 kickoff + 6 min, BEFORE J5 kickoff
+  const afterJ4 = baseKickoff + 3 * hourMs + REAL_MATCH_DURATION_MS + 30_000;
+  assert.equal(getClassicRoundWindow(lg, afterJ4).window, 'due_settle');
+
+  const catchUp = catchUpClassicLeagueRounds(lg, afterJ4);
+  assert.equal(catchUp.settledRounds, 4, 'Must settle exactly J1..J4 in one atomic pass');
+  assert.equal(catchUp.league.status, 'active');
+  assert.equal(catchUp.league.currentRound, 5, 'Must land cleanly on J5');
+
+  // Verify J1 in-memory preview score matches persisted J1 settled score bit-for-bit!
+  const settledJ1 = catchUp.league.matches.find((m) => m.id === myJ1.id)!;
+  assert.equal(settledJ1.status, 'finished');
+  assert.equal(settledJ1.homeScore, liveInMemory.homeScore);
+  assert.equal(settledJ1.awayScore, liveInMemory.awayScore);
+
+  // Every club must have played exactly 4 matches (no duplicates), and J5 remains scheduled
+  for (const c of catchUp.league.clubs) {
+    assert.equal(c.standing.played, 4, `Club ${c.clubName} must have 4 matches played`);
+  }
+  const j5Matches = catchUp.league.matches.filter((m) => m.round === 5);
+  assert.ok(j5Matches.every((m) => m.status === 'scheduled'));
+
+  // Re-running catchUp at the same timestamp is a strict no-op
+  const noop = catchUpClassicLeagueRounds(catchUp.league, afterJ4);
+  assert.equal(noop.settledRounds, 0);
+  assert.equal(noop.league.currentRound, 5);
+
+  // Final-round catch-up: when all remaining rounds through totalRounds are overdue, closes cleanly into offseason
+  const afterFinalRound =
+    baseKickoff + (lg.totalRounds - 1) * hourMs + REAL_MATCH_DURATION_MS + 60_000;
+  const fullSeasonCatchUp = catchUpClassicLeagueRounds(catchUp.league, afterFinalRound);
+  assert.equal(fullSeasonCatchUp.settledRounds, lg.totalRounds - 4);
+  assert.equal(fullSeasonCatchUp.league.status, 'offseason');
+  assert.equal(fullSeasonCatchUp.league.champions.length, 1);
+  assert.equal(computeNextClassicSettleAtMs(fullSeasonCatchUp.league), null);
+});
+
+test('Replay (Ver en diferido): exact fidelity on full & compacted matches, 0 mutation, and SSR DIFERIDO starting at 0-0', () => {
+  let lg = createDemoLeagueState('u_rep', 'Míster Replay', 'replay_test_seed');
+  lg = completeCurrentRound(lg); // J1 finished
+  lg = completeCurrentRound(lg); // J2 finished
+  lg = completeCurrentRound(lg); // J3 finished (J1 is now compacted!)
+
+  const myClub = lg.clubs[0];
+  const j1Match = lg.matches.find(
+    (m) => m.season === 1 && m.round === 1 && (m.homeClubId === myClub.id || m.awayClubId === myClub.id)
+  )!;
+  const homeClub = lg.clubs.find((c) => c.id === j1Match.homeClubId)!;
+  const awayClub = lg.clubs.find((c) => c.id === j1Match.awayClubId)!;
+  assert.equal(j1Match.status, 'finished');
+
+  // Simulate an old compacted match (only goal events persisted, empty text)
+  const persistedGoals = j1Match.timeline.filter(
+    (e) => e.kind === 'goal' || e.kind === 'penalty_goal'
+  );
+  const compactedMatch = {
+    ...j1Match,
+    timeline: persistedGoals.map((g) => ({ ...g, text: '', ballZone: 0 })),
+  };
+  const snapshotBefore = JSON.stringify(compactedMatch);
+
+  const replayTimeline = buildReplayTimelineForMatch(compactedMatch, homeClub, awayClub);
+  assert.equal(JSON.stringify(compactedMatch), snapshotBefore, 'Replay must NEVER mutate match');
+  assert.equal(replayTimeline[0].kind, 'kickoff');
+  assert.equal(replayTimeline[0].minute, 0);
+  assert.equal(replayTimeline[0].homeScore, 0);
+  assert.equal(replayTimeline[0].awayScore, 0);
+  assert.equal(replayTimeline[replayTimeline.length - 1].kind, 'fulltime');
+  assert.equal(replayTimeline[replayTimeline.length - 1].homeScore, compactedMatch.homeScore);
+  assert.equal(replayTimeline[replayTimeline.length - 1].awayScore, compactedMatch.awayScore);
+  const replayedGoals = replayTimeline.filter(
+    (e) => e.kind === 'goal' || e.kind === 'penalty_goal'
+  );
+  assert.equal(replayedGoals.length, persistedGoals.length, 'Every persisted goal must appear verbatim');
+  for (let i = 0; i < persistedGoals.length; i++) {
+    assert.equal(replayedGoals[i].minute, persistedGoals[i].minute);
+    assert.equal(replayedGoals[i].playerName, persistedGoals[i].playerName);
+    assert.equal(replayedGoals[i].team, persistedGoals[i].team);
+  }
+
+  // SSR of MatchSimulatorModal in mode="replay": must render DIFERIDO badge, start at 0-0, never show En directo
+  const nonZeroGoalMatch = {
+    ...compactedMatch,
+    homeScore: 3,
+    awayScore: 2,
+    timeline: [
+      { minute: 15, kind: 'goal' as const, team: 'home' as const, ballZone: 3, ballY: 0.5, playerName: 'Tester A', text: '', homeScore: 1, awayScore: 0 },
+      { minute: 30, kind: 'goal' as const, team: 'away' as const, ballZone: -3, ballY: 0.5, playerName: 'Tester B', text: '', homeScore: 1, awayScore: 1 },
+      { minute: 55, kind: 'goal' as const, team: 'home' as const, ballZone: 3, ballY: 0.5, playerName: 'Tester A', text: '', homeScore: 2, awayScore: 1 },
+      { minute: 72, kind: 'goal' as const, team: 'away' as const, ballZone: -3, ballY: 0.5, playerName: 'Tester B', text: '', homeScore: 2, awayScore: 2 },
+      { minute: 88, kind: 'goal' as const, team: 'home' as const, ballZone: 3, ballY: 0.5, playerName: 'Tester A', text: '', homeScore: 3, awayScore: 2 },
+    ],
+  };
+  const replayHtml = renderToStaticMarkup(
+    React.createElement(MatchSimulatorModal, {
+      match: nonZeroGoalMatch,
+      mode: 'replay',
+      homeClub,
+      awayClub,
+      homePlayers: lg.players.filter((p) => p.ownerClubId === homeClub.id),
+      awayPlayers: lg.players.filter((p) => p.ownerClubId === awayClub.id),
+      homeRank: 1,
+      awayRank: 2,
+      currentRound: lg.currentRound,
+      myClubId: myClub.id,
+      isDemo: true,
+      isAdmin: true,
+      nowMs: Date.now(),
+      onStartMatch: () => {},
+      onAdjustLineup: () => {},
+      onSettleRound: () => {},
+      onClose: () => {},
+    })
+  );
+  assert.ok(replayHtml.includes('match-replay-badge'), 'Replay modal must render DIFERIDO badge');
+  assert.ok(replayHtml.includes('DIFERIDO'));
+  assert.equal(replayHtml.includes('>En directo<'), false, 'Replay must not show En directo');
+  assert.ok(replayHtml.includes('1ª PARTE · 0&#x27;'), 'Replay must start at minute 0');
+  assert.equal(replayHtml.includes('3 - 2'), false, 'Replay must NOT leak final 3-2 score at minute 0');
+
+  // SSR of MatchSummaryView in read-only replay mode hides Liquidar Jornada
+  const readOnlySummaryHtml = renderToStaticMarkup(
+    React.createElement(MatchSummaryView, {
+      match: j1Match,
+      homeClub,
+      awayClub,
+      homePlayers: lg.players.filter((p) => p.ownerClubId === homeClub.id),
+      awayPlayers: lg.players.filter((p) => p.ownerClubId === awayClub.id),
+      myClubId: myClub.id,
+      canSettle: false,
+      isReadOnlyReplay: true,
+      settledClicked: true,
+      onSettleRound: () => {},
+      onClose: () => {},
+    })
+  );
+  assert.ok(readOnlySummaryHtml.includes('solo lectura'));
+  assert.equal(readOnlySummaryHtml.includes('Liquidar Jornada'), false);
+});
+
+test('Anti-Spoiler shield: unseen matches, feed filtering, mailbox masking & DashboardTab veil SSR', () => {
+  let lg = createDemoLeagueState('u_sp', 'Míster Spoiler', 'spoiler_test_seed');
+  lg = completeCurrentRound(lg); // J1 finished
+  lg = completeCurrentRound(lg); // J2 finished
+  const myClub = lg.clubs[0];
+
+  const myFinished = lg.matches
+    .filter((m) => m.season === 1 && m.status === 'finished' && (m.homeClubId === myClub.id || m.awayClubId === myClub.id))
+    .sort((a, b) => a.round - b.round);
+  assert.equal(myFinished.length, 2);
+
+  // J1 seen, J2 unseen -> only J2 is unseen & protected
+  const seenSet = new Set<string>([myFinished[0].id]);
+  const unseen = getUnseenFinishedClubMatches(lg, myClub.id, seenSet);
+  assert.equal(unseen.length, 1);
+  assert.equal(unseen[0].round, 2);
+
+  const protectedRounds = getSpoilerProtectedRounds(lg, myClub.id, true, seenSet);
+  assert.equal(protectedRounds.has(2), true);
+  assert.equal(protectedRounds.has(1), false);
+
+  // Feed spoiler detection: match feed in J2 is hidden, unrelated transfer is visible
+  assert.equal(
+    isFeedEventSpoiler(
+      { id: 'f1', category: 'match', message: 'Jornada 2 liquidada: gran victoria 3-0.', createdAt: Date.now() },
+      protectedRounds,
+      myClub.clubName
+    ),
+    true
+  );
+  assert.equal(
+    isFeedEventSpoiler(
+      { id: 'f2', category: 'transfer', message: 'Otro club fichó a un delantero libre.', createdAt: Date.now() },
+      protectedRounds,
+      myClub.clubName
+    ),
+    false
+  );
+
+  // Mailbox consumable pack from J2 is protected & masked in ClubMailboxModal SSR
+  const packMail = (myClub.mailbox ?? []).find(
+    (m) => m.category === 'consumable_pack' && m.round === 2
+  );
+  assert.ok(packMail, 'Demo club should have a J2 consumable pack mail');
+  assert.equal(
+    isMailboxMessageSpoilerProtected(packMail!.season, packMail!.round ?? 0, 1, protectedRounds),
+    true
+  );
+
+  const mailboxHtml = renderToStaticMarkup(
+    React.createElement(ClubMailboxModal, {
+      leagueId: lg.id,
+      club: myClub,
+      clubPlayers: lg.players.filter((p) => p.ownerClubId === myClub.id),
+      readIds: new Set<string>(),
+      currentSeason: 1,
+      spoilerProtectedRounds: protectedRounds,
+      onMarkRead: () => {},
+      onOpenConsumablePack: () => {},
+      onClose: () => {},
+    })
+  );
+  assert.ok(
+    mailboxHtml.includes('Resultado oculto (Sin spoilers)'),
+    'ClubMailboxModal must mask post-match consumable pack result label when round is spoiler-protected'
+  );
+
+  // DashboardTab SSR with Anti-Spoiler enabled shows banner, masks position with ?, and overlays standings veil
+  const dashHtml = renderToStaticMarkup(
+    React.createElement(DashboardTab, {
+      league: lg,
+      myClub,
+      isDemo: true,
+      isAdmin: true,
+      nowMs: Date.now(),
+      spoilerFreeEnabled: true,
+      unseenMatches: unseen,
+      spoilerProtectedRounds: protectedRounds,
+      onToggleSpoilerFree: () => {},
+      onRevealAllSpoilers: () => {},
+      onNavigate: () => {},
+      onOpenMatch: () => {},
+      onOpenLeagueAdmin: () => {},
+    })
+  );
+  assert.ok(dashHtml.includes('anti-spoiler-banner'));
+  assert.ok(dashHtml.includes('Ver en diferido (J2)'));
+  assert.ok(dashHtml.includes('dashboard-standings-spoiler-veil'));
+  assert.ok(dashHtml.includes('Tu posición: ? de'));
+});
+
+test('2.5D Pixel-Art Match Engine: visual chances determinism, 0-byte syncCodec, projectToPitch, kit anti-clash & Play Director', () => {
+  // 1. projectToPitch corners, depth scaling, z-elevation & clamped camera bounds
+  const tl = projectToPitch(0, 0, 0, STADIUM_BASE_W, STADIUM_BASE_H);
+  const tr = projectToPitch(100, 0, 0, STADIUM_BASE_W, STADIUM_BASE_H);
+  const bl = projectToPitch(0, 100, 0, STADIUM_BASE_W, STADIUM_BASE_H);
+  const br = projectToPitch(100, 100, 0, STADIUM_BASE_W, STADIUM_BASE_H);
+
+  assert.ok(Math.abs(tl.sx - PITCH_TRAPEZOID.topLeft.x * STADIUM_BASE_W) < 0.01);
+  assert.ok(Math.abs(tr.sx - PITCH_TRAPEZOID.topRight.x * STADIUM_BASE_W) < 0.01);
+  assert.ok(Math.abs(bl.sx - PITCH_TRAPEZOID.bottomLeft.x * STADIUM_BASE_W) < 0.01);
+  assert.ok(Math.abs(br.sx - PITCH_TRAPEZOID.bottomRight.x * STADIUM_BASE_W) < 0.01);
+  assert.ok(bl.sx < tl.sx && br.sx > tr.sx, 'Perspective trapezoid must widen toward bottom');
+  assert.ok(Math.abs(tl.depthScale - DEPTH_SCALE_TOP) < 0.001);
+  assert.ok(Math.abs(bl.depthScale - DEPTH_SCALE_BOTTOM) < 0.001);
+
+  const lowBall = projectToPitch(50, 50, 0, STADIUM_BASE_W, STADIUM_BASE_H);
+  const highBall = projectToPitch(50, 50, 14, STADIUM_BASE_W, STADIUM_BASE_H);
+  assert.ok(highBall.sy < lowBall.sy, 'Positive z must lift ball upward on screen');
+  assert.equal(highBall.groundY, lowBall.groundY, 'Shadow groundY stays anchored at z = 0');
+
+  const camEdge = computeClampedCameraTransform(1.24, 98, 96, STADIUM_BASE_W, STADIUM_BASE_H);
+  assert.ok(camEdge.translateX <= 0 && camEdge.translateX >= STADIUM_BASE_W - STADIUM_BASE_W * camEdge.zoom);
+  assert.ok(camEdge.translateY <= 0 && camEdge.translateY >= STADIUM_BASE_H - STADIUM_BASE_H * camEdge.zoom);
+
+  // 2. Kit anti-clash & GK contrast
+  const clashing = resolveMatchKitPalette(
+    { primaryColor: '#DC2626', secondaryColor: '#FFFFFF' },
+    { primaryColor: '#E11D48', secondaryColor: '#1E3A8A' }
+  );
+  assert.equal(clashing.away.usedAltKit, true, 'Near-identical red kits must trigger Away alt kit');
+  assert.ok(
+    rgbColorDistance(clashing.home.primary, clashing.away.primary) >= 165,
+    'Resolved Away kit must clearly contrast Home kit'
+  );
+  assert.ok(
+    rgbColorDistance(clashing.home.gkPrimary, clashing.away.gkPrimary) >= 100,
+    'Home & Away GKs must wear distinct colors'
+  );
+  assert.equal(getPlayerVisualVariant('seed_alpha'), getPlayerVisualVariant('seed_alpha'));
+
+  // 3. Deterministic visual chances (5..9 coherent events, 0 mutation, 0 extra bytes in syncCodec)
+  let lg = createDemoLeagueState('u_vis', 'Míster 25D', 'match_25d_seed');
+  lg = completeCurrentRound(lg);
+  const packedBefore = packStateSnapshot(lg);
+  const match = lg.matches.find((m) => m.season === 1 && m.round === 1 && m.status === 'finished')!;
+  const homeClub = lg.clubs.find((c) => c.id === match.homeClubId)!;
+  const awayClub = lg.clubs.find((c) => c.id === match.awayClubId)!;
+  const homePlayers = lg.players.filter((p) => p.ownerClubId === homeClub.id);
+  const awayPlayers = lg.players.filter((p) => p.ownerClubId === awayClub.id);
+
+  const matchSnapshotBefore = JSON.stringify(match);
+  const enrichedA = buildEnrichedVisualTimeline(match, match.timeline, homeClub, awayClub, homePlayers, awayPlayers);
+  const enrichedB = buildEnrichedVisualTimeline(match, match.timeline, homeClub, awayClub, homePlayers, awayPlayers);
+  assert.equal(JSON.stringify(match), matchSnapshotBefore, 'Visual timeline enricher must NEVER mutate MatchRecord');
+  assert.deepEqual(enrichedA, enrichedB, 'Visual timeline enricher must be 100% deterministic');
+
+  const derived = enrichedA.filter((e) => e.isVisualDerived);
+  assert.ok(derived.length >= 5 && derived.length <= 9, `Expected 5..9 derived chances, got ${derived.length}`);
+  assert.equal(
+    JSON.stringify(packStateSnapshot(lg)).length,
+    JSON.stringify(packedBefore).length,
+    'Visual chances must add strictly 0 bytes to syncCodec Firestore payload'
+  );
+
+  // 4. Continuous 60 FPS Match Physics & State Machine (strict velocity cap, physical passes, 0 repeats, 220ms TV cuts, mid-game Classic sync)
+  const sim = createInitialMatchSimState({
+    matchKey: `${match.id}_arcade_test`,
+    homeClub,
+    awayClub,
+    homePlayers,
+    awayPlayers,
+    homeLineupIds: match.lineups?.home,
+    awayLineupIds: match.lineups?.away,
+    timeline: enrichedA,
+    isArcade: true,
+    matchDurationSec: 120,
+    initialMatchSec: 0,
+  });
+
+  const revealedLog: string[] = [];
+  let sawPassFlight = false;
+  let sawSetPieceCutFade = false;
+  let sawFulltime = false;
+  let clockSec = 0;
+  const dt = 1 / 60;
+
+  for (let frame = 0; frame < 60 * 155; frame++) {
+    const out = stepMatchSimulation(sim, dt, {
+      targetMatchSec: clockSec,
+      isPaused: false,
+    });
+    if (!out.holdMatchClock) {
+      clockSec = Math.min(120, clockSec + dt);
+    }
+    if (sim.ball.mode === 'PASS_FLIGHT') sawPassFlight = true;
+    if (sim.phase === 'SET_PIECE_CUT' && sim.cutFadeAlpha > 0.1) sawSetPieceCutFade = true;
+    for (const id of out.revealedEventIds) revealedLog.push(id);
+
+    if (out.goalOverlayEvent) {
+      triggerPostOverlayKickoff(sim, out.goalOverlayEvent.team === 'home' ? 'away' : 'home');
+    }
+    if (out.halftimeOverlayEvent) {
+      triggerPostOverlayKickoff(sim, 'away');
+    }
+    if (out.fulltimeReached) {
+      sawFulltime = true;
+      break;
+    }
+  }
+
+  assert.ok(
+    sim.peakLiveSpeed <= MAX_SPEED_SPRINT + 0.05,
+    `Peak live speed ${sim.peakLiveSpeed.toFixed(2)} exceeded strict sprint cap ${MAX_SPEED_SPRINT}`
+  );
+  assert.equal(sawPassFlight, true, 'Ball must physically travel in PASS_FLIGHT between teammates');
+  assert.equal(sawSetPieceCutFade, true, 'Set-piece / post-overlay kickoffs must execute 220ms TV-cut fade');
+  assert.equal(sawFulltime, true, 'Simulation must reach FULLTIME cleanly');
+  assert.equal(
+    revealedLog.length,
+    new Set(revealedLog).size,
+    'Every queued match event must be revealed at most ONCE (zero repeats)'
+  );
+  assert.equal(SET_PIECE_CUT_DURATION_SEC, 0.22);
+  assert.equal(formatPitchSurname(undefined, 'Santiago Ortega'), 'ORTEGA');
+
+  // Mid-game Classic sync join (~30' of 360s): silently skips past events with 0 past sounds/replays
+  const midJoinSim = createInitialMatchSimState({
+    matchKey: `${match.id}_classic_mid30`,
+    homeClub,
+    awayClub,
+    homePlayers,
+    awayPlayers,
+    homeLineupIds: match.lineups?.home,
+    awayLineupIds: match.lineups?.away,
+    timeline: enrichedA,
+    isArcade: false,
+    matchDurationSec: 360,
+    initialMatchSec: 120,
+  });
+  assert.equal(midJoinSim.phase, 'LIVE_POSSESSION');
+  assert.ok(midJoinSim.nextEventIndex > 0, 'Mid-game Classic join must skip already-elapsed queued events');
+  assert.equal(midJoinSim.consumedIds.size, midJoinSim.nextEventIndex);
+  const firstMidStep = stepMatchSimulation(midJoinSim, dt, {
+    targetMatchSec: 120.02,
+    isPaused: false,
+  });
+  assert.equal(firstMidStep.sounds.length, 0, 'Mid-game Classic join must not burst past audio cues');
+  assert.equal(firstMidStep.goalOverlayEvent, null, 'Mid-game Classic join must not replay past goals');
+
+  // 5. All 7 hybrid match audio paths registered
+  assert.equal(Object.keys(MATCH_SFX_SAMPLE_URLS).length, 7);
+  assert.equal(MATCH_SFX_SAMPLE_URLS['goal-roar'], '/sfx/match/goal-roar.mp3');
+  assert.equal(MATCH_SFX_SAMPLE_URLS.woodwork, '/sfx/match/woodwork.mp3');
+});
+
+test('Configurable Match Visual Mode (2D vs 2.5D): durations, legacy migration, syncCodec v4, active lock & sporting parity', () => {
+  // 1. Duration helper covers all 4 combinations cleanly
+  assert.equal(CLASSIC_MATCH_DURATION_SEC, 360);
+  assert.equal(ARCADE_2D_MATCH_DURATION_SEC, 60);
+  assert.equal(ARCADE_25D_MATCH_DURATION_SEC, 120);
+
+  assert.equal(getMatchDurationSec({ gameMode: 'classic', matchVisualMode: '2d' }), 360);
+  assert.equal(getMatchDurationSec({ gameMode: 'classic', matchVisualMode: '25d' }), 360);
+  assert.equal(getMatchDurationSec({ gameMode: 'arcade', matchVisualMode: '2d' }), 60);
+  assert.equal(getMatchDurationSec({ gameMode: 'arcade', matchVisualMode: '25d' }), 120);
+  assert.equal(getMatchDurationMinutesLabel({ gameMode: 'arcade', matchVisualMode: '2d' }), '1 min');
+  assert.equal(getMatchDurationMinutesLabel({ gameMode: 'arcade', matchVisualMode: '25d' }), '2 min');
+  assert.equal(getMatchVisualMode({}), '2d');
+  assert.equal(getMatchVisualMode({ matchVisualMode: '25d' }), '25d');
+
+  // 2. New leagues & Demo default to '25d' (and allow choosing '2d')
+  const demo = createDemoLeagueState('u_vm_demo', 'Demo', 'vm_demo_seed');
+  assert.equal(demo.matchVisualMode, '25d');
+
+  let lobby = createNewLeagueLobby({
+    leagueName: 'Liga Visual',
+    gameMode: 'arcade',
+    maxTeams: 10,
+    matchesPerDay: 1,
+    marketSize: 12,
+    adminId: 'u_adm',
+    managerName: 'Admin',
+    clubName: 'Visual FC',
+    primaryColor: '#15803D',
+    secondaryColor: '#FFFFFF',
+  });
+  assert.equal(lobby.matchVisualMode, '25d', 'New leagues must default to 2.5D Pixel-Art');
+
+  const lobby2D = createNewLeagueLobby({
+    leagueName: 'Liga 2D',
+    gameMode: 'arcade',
+    matchVisualMode: '2d',
+    maxTeams: 10,
+    matchesPerDay: 1,
+    marketSize: 12,
+    adminId: 'u_adm',
+    managerName: 'Admin',
+    clubName: 'Fichas FC',
+    primaryColor: '#1D4ED8',
+    secondaryColor: '#FFFFFF',
+  });
+  assert.equal(lobby2D.matchVisualMode, '2d');
+
+  // 3. Admin can toggle matchVisualMode in lobby & offseason, strictly locked in active
+  lobby = setLeagueMatchVisualMode(lobby, '2d');
+  assert.equal(lobby.matchVisualMode, '2d');
+  lobby = setLeagueMatchVisualMode(lobby, '25d');
+  assert.equal(lobby.matchVisualMode, '25d');
+
+  const active = startLeagueSeason(lobby);
+  const blockedActive = setLeagueMatchVisualMode(active, '2d');
+  assert.equal(blockedActive.matchVisualMode, '25d', 'Must be locked while season is active');
+  assert.equal(blockedActive, active);
+
+  const offseason = setLeagueMatchVisualMode({ ...active, status: 'offseason' }, '2d');
+  assert.equal(offseason.matchVisualMode, '2d', 'Must be editable again during offseason');
+
+  // 4. Legacy leagues without matchVisualMode migrate cleanly to '2d'
+  const legacyRaw = { ...active };
+  delete (legacyRaw as Partial<LeagueState>).matchVisualMode;
+  const migratedLegacy = migrateLeagueState(legacyRaw);
+  assert.equal(migratedLegacy.matchVisualMode, '2d', 'Legacy leagues without matchVisualMode must default to 2d');
+
+  // 5. syncCodec v4 round-trip preserves both '2d' (0 extra bytes) and '25d' (_mv: 1)
+  const packed2D = packStateSnapshot(offseason);
+  assert.ok(!packed2D.json.includes('"_mv"'), '2d mode should omit _mv on wire for 0 extra bytes');
+  const unpacked2D = unpackStateSnapshot(packed2D)!;
+  assert.equal(unpacked2D.matchVisualMode, '2d');
+
+  const packed25D = packStateSnapshot(active);
+  assert.ok(packed25D.json.includes('"_mv":1'), '25d mode should encode compact _mv:1 on wire');
+  const unpacked25D = unpackStateSnapshot(packed25D)!;
+  assert.equal(unpacked25D.matchVisualMode, '25d');
+
+  // 6. Zero sporting impact: startCurrentRoundMatches & simulateDeterministicMatch produce 100% identical results for '2d' vs '25d'
+  const mSample = active.matches[0];
+  const hc = active.clubs.find((c) => c.id === mSample.homeClubId)!;
+  const ac = active.clubs.find((c) => c.id === mSample.awayClubId)!;
+  const hp = active.players.filter((p) => p.ownerClubId === hc.id);
+  const ap = active.players.filter((p) => p.ownerClubId === ac.id);
+  const simResA = simulateDeterministicMatch({ ...mSample }, hc, ac, hp, ap, active.totalRounds);
+  const simResB = simulateDeterministicMatch({ ...mSample }, hc, ac, hp, ap, active.totalRounds);
+  assert.deepEqual(simResA, simResB, 'Match simulation results must be 100% deterministic & independent of visual mode');
+
+  const fixedNow = 1_780_000_000_000;
+  const started2D = startCurrentRoundMatches({ ...active, matchVisualMode: '2d' }, fixedNow);
+  const started25D = startCurrentRoundMatches({ ...active, matchVisualMode: '25d' }, fixedNow);
+  assert.deepEqual(
+    started2D.matches,
+    started25D.matches,
+    'Round match simulation results, scores, stats, ratings & timelines must be 100% identical in 2D and 2.5D'
+  );
+
+  // 7. SSR routing check: 2d renders MatchPitchCanvas2D, 25d renders 2.5D MatchPitchCanvas
+  const liveSample = { ...simResA, status: 'live' as const, scheduledAt: Date.now() - 5000 };
+  const html2D = renderToStaticMarkup(
+    React.createElement(MatchSimulatorModal, {
+      match: liveSample,
+      mode: 'replay',
+      homeClub: hc,
+      awayClub: ac,
+      homePlayers: hp,
+      awayPlayers: ap,
+      homeRank: 1,
+      awayRank: 2,
+      currentRound: 1,
+      myClubId: hc.id,
+      isDemo: true,
+      isAdmin: true,
+      isArcade: true,
+      matchVisualMode: '2d',
+      nowMs: Date.now(),
+      onStartMatch: () => {},
+      onAdjustLineup: () => {},
+      onSettleRound: () => {},
+      onClose: () => {},
+    })
+  );
+  assert.ok(html2D.includes('match-pitch-2d-canvas'), '2d visual mode must mount MatchPitchCanvas2D');
+  assert.ok(!html2D.includes('match-pitch-25d-canvas'));
+
+  const html25D = renderToStaticMarkup(
+    React.createElement(MatchSimulatorModal, {
+      match: liveSample,
+      mode: 'replay',
+      homeClub: hc,
+      awayClub: ac,
+      homePlayers: hp,
+      awayPlayers: ap,
+      homeRank: 1,
+      awayRank: 2,
+      currentRound: 1,
+      myClubId: hc.id,
+      isDemo: true,
+      isAdmin: true,
+      isArcade: true,
+      matchVisualMode: '25d',
+      nowMs: Date.now(),
+      onStartMatch: () => {},
+      onAdjustLineup: () => {},
+      onSettleRound: () => {},
+      onClose: () => {},
+    })
+  );
+  assert.ok(html25D.includes('match-pitch-25d-canvas'), '25d visual mode must mount 2.5D MatchPitchCanvas');
+  assert.ok(!html25D.includes('match-pitch-2d-canvas'));
+});
+
+test('2.5D Simulator Fixes: 2nd-half side flip, 1:1 PlayerAvatar appearance, GK sub exclusion, realistic shot zone, 0 ball teleports, coherent set-piece buildup, striker goal share & set-piece goals', () => {
+  // ---------------------------------------------------------------------------
+  // 1. 1:1 Appearance parity between PlayerAvatar & matchSpritePalette
+  // ---------------------------------------------------------------------------
+  const testSeeds = [
+    'lovro_rakitic_cro',
+    'bruno_cesar_gk',
+    'tommaso_gallo_sub',
+    ...Array.from({ length: 80 }, (_, i) => `seed_appearance_check_${i}`),
+  ];
+  const seenSkinIndices = new Set<number>();
+  const seenHairIndices = new Set<number>();
+  for (const seed of testSeeds) {
+    const avatarApp = getPlayerAppearance(seed);
+    const spriteApp = getPlayerSpriteAppearance(seed);
+    assert.equal(spriteApp.skinTone, avatarApp.skinTone, `skinTone 1:1 mismatch for ${seed}`);
+    assert.equal(spriteApp.hairColor, avatarApp.hairColor, `hairColor 1:1 mismatch for ${seed}`);
+    assert.equal(spriteApp.appearanceKey, avatarApp.appearanceKey);
+    const renderData = buildPlayerAvatarRenderData(seed, 'gold', '#15803D', '#FFFFFF', true);
+    const renderedFills = new Set(renderData.rects.map((r) => r.fill.toUpperCase()));
+    assert.ok(
+      renderedFills.has(avatarApp.skinTone.toUpperCase()),
+      `PlayerAvatar must paint exact skinTone ${avatarApp.skinTone} for ${seed}`
+    );
+    seenSkinIndices.add(avatarApp.skinIndex);
+    seenHairIndices.add(avatarApp.hairIndex);
+  }
+  assert.ok(seenSkinIndices.size >= 5, 'Appearance generator must span light..deep skin tones');
+  assert.ok(seenHairIndices.size >= 5, 'Appearance generator must span black..blonde/silver hair');
+
+  // ---------------------------------------------------------------------------
+  // 2. Substitutions & Red Cards respected in ALL visual events & 2.5D pitch GK swap
+  // ---------------------------------------------------------------------------
+  const lg = createDemoLeagueState('u_25d_fix', 'Míster QA', 'fix_25d_qa_seed');
+  const homeClub = lg.clubs[0];
+  const awayClub = lg.clubs[1];
+  const homePlayers = lg.players.filter((p) => p.ownerClubId === homeClub.id);
+  const awayPlayers = lg.players.filter((p) => p.ownerClubId === awayClub.id);
+
+  const startingHomeIds = [...homeClub.tactics.starterIds];
+  const startingAwayIds = [...awayClub.tactics.starterIds];
+  const subGkCandidate =
+    homePlayers.find((p) => !startingHomeIds.includes(p.id) && p.position === 'POR') ??
+    homePlayers.find((p) => !startingHomeIds.includes(p.id))!;
+  const starterGk = homePlayers.find((p) => p.id === startingHomeIds[0])!;
+  const sentOffOutfielder = homePlayers.find((p) => p.id === startingHomeIds[3])!;
+
+  // Rename cleanly to mirror reported regression (Bruno César -> Tommaso Gallo at 62')
+  const patchedHomePlayers = homePlayers.map((p) =>
+    p.id === starterGk.id
+      ? { ...p, name: 'Bruno César' }
+      : p.id === subGkCandidate.id
+        ? { ...p, name: 'Tommaso Gallo' }
+        : p
+  );
+
+  const syntheticSubMatch: MatchRecord = {
+    id: 'm_sub_gk_62',
+    season: 1,
+    round: 1,
+    homeClubId: homeClub.id,
+    awayClubId: awayClub.id,
+    scheduledAt: Date.now(),
+    status: 'finished',
+    homeScore: 2,
+    awayScore: 1,
+    lineups: {
+      home: startingHomeIds,
+      away: startingAwayIds,
+    },
+    analytics: {
+      homeStats: {
+        possessionPct: 52,
+        shots: 14,
+        shotsOnTarget: 8,
+        fouls: 10,
+        yellowCards: 1,
+        redCards: 1,
+        penaltiesWon: 0,
+        penaltiesScored: 0,
+        saves: 5,
+      },
+      awayStats: {
+        possessionPct: 48,
+        shots: 15,
+        shotsOnTarget: 9,
+        fouls: 11,
+        yellowCards: 1,
+        redCards: 0,
+        penaltiesWon: 1,
+        penaltiesScored: 1,
+        saves: 4,
+      },
+      playerRatings: [],
+      mvpPlayerId: startingHomeIds[9],
+    },
+    timeline: [
+      { minute: 0, kind: 'kickoff', team: 'neutral', ballZone: 0, ballY: 0.5, text: 'Inicio', homeScore: 0, awayScore: 0 },
+      {
+        minute: 22,
+        kind: 'goal',
+        team: 'home',
+        ballZone: 0.94,
+        ballY: 0.48,
+        playerId: startingHomeIds[9],
+        playerName: patchedHomePlayers.find((p) => p.id === startingHomeIds[9])?.name ?? 'Delantero',
+        assistPlayerId: startingHomeIds[7],
+        text: 'Gol 1-0',
+        homeScore: 1,
+        awayScore: 0,
+      },
+      { minute: 45, kind: 'halftime', team: 'neutral', ballZone: 0, ballY: 0.5, text: 'Descanso', homeScore: 1, awayScore: 0 },
+      {
+        minute: 55,
+        kind: 'red_card',
+        team: 'home',
+        ballZone: 0,
+        ballY: 0.5,
+        playerId: sentOffOutfielder.id,
+        playerName: sentOffOutfielder.name,
+        slotIndex: 3,
+        text: `Roja directa para ${sentOffOutfielder.name}`,
+        homeScore: 1,
+        awayScore: 0,
+      },
+      {
+        minute: 62,
+        kind: 'injury',
+        team: 'home',
+        ballZone: -0.6,
+        ballY: 0.5,
+        playerId: starterGk.id,
+        playerName: 'Bruno César',
+        slotIndex: 0,
+        forcedSub: true,
+        text: 'Bruno César queda tocado. No puede seguir.',
+        homeScore: 1,
+        awayScore: 0,
+      },
+      {
+        minute: 62,
+        kind: 'substitution',
+        team: 'home',
+        ballZone: -0.6,
+        ballY: 0.5,
+        playerId: starterGk.id,
+        playerName: 'Bruno César',
+        subInPlayerId: subGkCandidate.id,
+        subInPlayerName: 'Tommaso Gallo',
+        slotIndex: 0,
+        text: 'Cambio automático: entra Tommaso Gallo por Bruno César.',
+        homeScore: 1,
+        awayScore: 0,
+      },
+      {
+        minute: 74,
+        kind: 'penalty_goal',
+        team: 'away',
+        ballZone: -0.95,
+        ballY: 0.5,
+        playerId: startingAwayIds[9],
+        playerName: awayPlayers.find((p) => p.id === startingAwayIds[9])?.name ?? 'Away FW',
+        keeperId: subGkCandidate.id,
+        keeperName: 'Tommaso Gallo',
+        isPenalty: true,
+        text: 'Penalti gol 1-1',
+        homeScore: 1,
+        awayScore: 1,
+      },
+      {
+        minute: 84,
+        kind: 'goal',
+        team: 'home',
+        ballZone: 0.94,
+        ballY: 0.5,
+        playerId: startingHomeIds[10],
+        playerName: patchedHomePlayers.find((p) => p.id === startingHomeIds[10])?.name ?? 'Extremo',
+        assistPlayerId: startingHomeIds[8],
+        text: 'Gol 2-1',
+        homeScore: 2,
+        awayScore: 1,
+      },
+      { minute: 94, kind: 'fulltime', team: 'neutral', ballZone: 0, ballY: 0.5, text: 'Final', homeScore: 2, awayScore: 1 },
+    ],
+  };
+
+  // Verify getActivePlayersAtMinute before & after 62'
+  const activeBefore62 = getActivePlayersAtMinute(
+    syntheticSubMatch.timeline,
+    homeClub,
+    patchedHomePlayers,
+    'home',
+    61,
+    startingHomeIds
+  );
+  assert.equal(activeBefore62.activeKeeper?.id, starterGk.id);
+  assert.ok(activeBefore62.inactiveIds.has(sentOffOutfielder.id));
+
+  const activeAt67 = getActivePlayersAtMinute(
+    syntheticSubMatch.timeline,
+    homeClub,
+    patchedHomePlayers,
+    'home',
+    67,
+    startingHomeIds
+  );
+  assert.equal(activeAt67.activeKeeper?.id, subGkCandidate.id, 'After 62\', Tommaso Gallo must be the active GK');
+  assert.ok(activeAt67.inactiveIds.has(starterGk.id), 'Bruno César must be marked inactive after 62\'');
+  assert.ok(!activeAt67.activePlayers.some((p) => p.id === starterGk.id));
+
+  // Verify across 20 seeds that NO visual event after minute 62 mentions Bruno César or sent-off player
+  let sawSubGkSave = false;
+  for (let s = 0; s < 20; s++) {
+    const variantMatch = { ...syntheticSubMatch, id: `m_sub_gk_62_${s}` };
+    const enriched = buildEnrichedVisualTimeline(
+      variantMatch,
+      variantMatch.timeline,
+      homeClub,
+      awayClub,
+      patchedHomePlayers,
+      awayPlayers
+    );
+    for (const ev of enriched) {
+      if (ev.minute > 62) {
+        assert.notEqual(ev.keeperId, starterGk.id, `Seed ${s}: subbed GK must NEVER be credited after 62'`);
+        assert.notEqual(ev.playerId, starterGk.id, `Seed ${s}: subbed GK must NEVER act after 62'`);
+        assert.ok(
+          !ev.text.includes('Bruno César'),
+          `Seed ${s}: event at ${ev.minute}' still mentions Bruno César: ${ev.text}`
+        );
+        if (ev.visualKind === 'chance_saved' && ev.team === 'away') {
+          assert.equal(ev.keeperId, subGkCandidate.id);
+          assert.ok(ev.text.includes('Tommaso Gallo'));
+          sawSubGkSave = true;
+        }
+      }
+      if (ev.minute > 55 && ev.isVisualDerived) {
+        assert.notEqual(ev.playerId, sentOffOutfielder.id, 'Sent-off player must never act after 55\'');
+      }
+    }
+  }
+  assert.equal(sawSubGkSave, true, 'Saves after GK substitution must credit Tommaso Gallo');
+
+  // ---------------------------------------------------------------------------
+  // 3 & 4. Full frame-by-frame 2.5D Physics: 2nd-half side flip, GK swap on pitch,
+  //        realistic shot zones (<= 28 u, 0% own half), 0 ball teleports & coherent set-piece buildup
+  // ---------------------------------------------------------------------------
+  const enrichedSub = buildEnrichedVisualTimeline(
+    syntheticSubMatch,
+    syntheticSubMatch.timeline,
+    homeClub,
+    awayClub,
+    patchedHomePlayers,
+    awayPlayers
+  );
+
+  const sim = createInitialMatchSimState({
+    matchKey: 'test_25d_full_invariants',
+    homeClub,
+    awayClub,
+    homePlayers: patchedHomePlayers,
+    awayPlayers,
+    homeLineupIds: startingHomeIds,
+    awayLineupIds: startingAwayIds,
+    timeline: enrichedSub,
+    isArcade: true,
+    matchDurationSec: 120,
+    initialMatchSec: 0,
+  });
+
+  // 1st half: Home defends left (x ~ 4.5), attacks right (+1)
+  assert.equal(sim.isSecondHalf, false);
+  assert.equal(getAttackDir(sim, 'home'), 1);
+  assert.ok(sim.home[0].x < 20, '1st half Home GK must defend left goal');
+  assert.ok(sim.away[0].x > 80, '1st half Away GK must defend right goal');
+  assert.equal(sim.home[0].surname, 'CÉSAR');
+
+  const dt = 1 / 60;
+  let clockSec = 0;
+  let verifiedSecondHalfFlip = false;
+  let verifiedPitchGkSwap = false;
+  let sawFulltime = false;
+
+  for (let frame = 0; frame < 60 * 210; frame++) {
+    const prevPhase = sim.phase;
+    const prevBx = sim.ball.x;
+    const prevBy = sim.ball.y;
+
+    const out = stepMatchSimulation(sim, dt, {
+      targetMatchSec: clockSec,
+      isPaused: false,
+    });
+    if (!out.holdMatchClock) {
+      clockSec = Math.min(120, clockSec + dt);
+    }
+
+    // Strict per-frame ball teleport check outside SET_PIECE_CUT
+    if (prevPhase !== 'SET_PIECE_CUT' && sim.phase !== 'SET_PIECE_CUT') {
+      const jump = Math.hypot(sim.ball.x - prevBx, sim.ball.y - prevBy);
+      assert.ok(
+        jump <= MAX_BALL_SPEED_U_PER_SEC * dt + 0.2,
+        `Frame ${frame}: illegal ball teleport ${jump.toFixed(2)} u in phase ${sim.phase} (mode ${sim.ball.mode})`
+      );
+    }
+
+    if (sim.isSecondHalf && sim.phase === 'LIVE_POSSESSION' && !verifiedSecondHalfFlip) {
+      assert.equal(getAttackDir(sim, 'home'), -1, '2nd half Home must attack LEFT (-1)');
+      assert.equal(getAttackDir(sim, 'away'), 1, '2nd half Away must attack RIGHT (+1)');
+      assert.ok(sim.home[0].x > 80, `2nd half Home GK must defend right goal (got x=${sim.home[0].x.toFixed(1)})`);
+      assert.ok(sim.away[0].x < 20, `2nd half Away GK must defend left goal (got x=${sim.away[0].x.toFixed(1)})`);
+      verifiedSecondHalfFlip = true;
+    }
+
+    if (sim.home[0].playerId === subGkCandidate.id) {
+      assert.equal(sim.home[0].surname, 'GALLO', 'Substituted GK must display GALLO surname on pitch');
+      assert.equal(
+        sim.home[0].appearanceKey,
+        getPlayerAppearance(subGkCandidate.avatarSeed).appearanceKey,
+        'Substituted GK must adopt Tommaso Gallo appearance 1:1'
+      );
+      verifiedPitchGkSwap = true;
+    }
+
+    if (out.goalOverlayEvent) {
+      triggerPostOverlayKickoff(sim, out.goalOverlayEvent.team === 'home' ? 'away' : 'home');
+    }
+    if (out.halftimeOverlayEvent) {
+      triggerPostOverlayKickoff(sim, 'away');
+    }
+    if (out.fulltimeReached) {
+      sawFulltime = true;
+      break;
+    }
+  }
+
+  assert.equal(sawFulltime, true, 'Full simulation must reach FULLTIME');
+  assert.equal(verifiedSecondHalfFlip, true, 'Must flip pitch sides cleanly after halftime');
+  assert.equal(verifiedPitchGkSwap, true, 'Must swap GK entity on pitch at 62\' to Tommaso Gallo');
+  assert.equal(sim.ballTeleportClamps, 0, 'Zero ball teleport clamps should be needed in live play');
+  assert.ok(sim.recordedShots.length >= 4, `Expected >= 4 recorded shots, got ${sim.recordedShots.length}`);
+  for (const shot of sim.recordedShots) {
+    assert.equal(shot.fromOwnHalf, false, `Shot (${shot.category} ${shot.minute}') fired from own half!`);
+    assert.ok(
+      shot.distToGoal <= 28.0,
+      `Shot (${shot.category} ${shot.minute}') fired from unrealistic distance ${shot.distToGoal.toFixed(1)} u (> 28 u)`
+    );
+  }
+  assert.ok(sim.recordedSetPieceCuts.length >= 1, 'Expected at least 1 set-piece cut (penalty/corner/FK)');
+  for (const cut of sim.recordedSetPieceCuts) {
+    assert.equal(
+      cut.hadPreBuildupInOppHalf,
+      true,
+      `Set-piece ${cut.kind} (${cut.minute}') jumped without buildup in opponent half!`
+    );
+    assert.ok(
+      cut.ballDistToOppGoalBeforeCut <= 36,
+      `Set-piece ${cut.kind} cut occurred too far from rival goal (${cut.ballDistToOppGoalBeforeCut.toFixed(1)} u)`
+    );
+  }
+
+  // Mid-game Classic sync join in 2nd half (minute ~65' -> 260s of 360s): starts already flipped + GK already Gallo!
+  const midSecondHalf = createInitialMatchSimState({
+    matchKey: 'test_mid_2nd_half',
+    homeClub,
+    awayClub,
+    homePlayers: patchedHomePlayers,
+    awayPlayers,
+    homeLineupIds: startingHomeIds,
+    awayLineupIds: startingAwayIds,
+    timeline: enrichedSub,
+    isArcade: false,
+    matchDurationSec: 360,
+    initialMatchSec: 260,
+  });
+  assert.equal(midSecondHalf.isSecondHalf, true, 'Mid-game join after 45\' must start in 2nd-half orientation');
+  assert.ok(midSecondHalf.home[0].x > 80, 'Mid-game 2nd-half Home GK must immediately defend right goal');
+  assert.equal(midSecondHalf.home[0].playerId, subGkCandidate.id, 'Mid-game join at 65\' must already have sub GK in goal');
+
+  // ---------------------------------------------------------------------------
+  // 5 & 6. Scorer distribution (Strikers/Wingers > Central Mids) + Set-Piece Goals (~15-22%)
+  // ---------------------------------------------------------------------------
+  let totalMatches = 0;
+  let totalGoals = 0;
+  let forwardGoals = 0; // DC, EI, ED
+  let centralMidGoals = 0; // MC, MCD
+  let nonPenaltyGoals = 0;
+  let cornerGoals = 0;
+  let freeKickGoals = 0;
+
+  const allPlayerById = new Map(lg.players.map((p) => [p.id, p]));
+  for (let i = 0; i < 80; i++) {
+    const cH = lg.clubs[i % lg.clubs.length];
+    const cA = lg.clubs[(i + 3 + Math.floor(i / lg.clubs.length)) % lg.clubs.length];
+    if (cH.id === cA.id) continue;
+    const pH = lg.players.filter((p) => p.ownerClubId === cH.id);
+    const pA = lg.players.filter((p) => p.ownerClubId === cA.id);
+    const baseMatch: MatchRecord = {
+      id: `m_dist_${i}`,
+      season: 1,
+      round: (i % 18) + 1,
+      homeClubId: cH.id,
+      awayClubId: cA.id,
+      scheduledAt: Date.now(),
+      status: 'scheduled',
+      homeScore: 0,
+      awayScore: 0,
+      timeline: [],
+    };
+    const simulated = simulateDeterministicMatch(baseMatch, cH, cA, pH, pA, 18);
+    totalMatches++;
+    totalGoals += simulated.homeScore + simulated.awayScore;
+
+    const enriched = buildEnrichedVisualTimeline(simulated, simulated.timeline, cH, cA, pH, pA);
+    for (const ev of enriched) {
+      if (ev.kind === 'goal' || ev.kind === 'penalty_goal') {
+        const scorer = ev.playerId ? allPlayerById.get(ev.playerId) : undefined;
+        if (scorer) {
+          if (scorer.position === 'DC' || scorer.position === 'EI' || scorer.position === 'ED') {
+            forwardGoals++;
+          } else if (scorer.position === 'MC' || scorer.position === 'MCD') {
+            centralMidGoals++;
+          }
+        }
+        if (ev.kind === 'goal' && !ev.isPenalty) {
+          nonPenaltyGoals++;
+          if (ev.setPieceGoalKind === 'corner_goal') cornerGoals++;
+          if (ev.setPieceGoalKind === 'free_kick_goal') freeKickGoals++;
+        }
+      }
+    }
+  }
+
+  const avgGoalsPerMatch = totalGoals / Math.max(1, totalMatches);
+  assert.ok(
+    avgGoalsPerMatch >= 1.6 && avgGoalsPerMatch <= 3.6,
+    `Average goals/match (${avgGoalsPerMatch.toFixed(2)}) drifted outside balanced range [1.6..3.6]`
+  );
+  assert.ok(
+    forwardGoals > centralMidGoals * 2.2,
+    `Forwards/Wingers (${forwardGoals}) must clearly outscore MC/MCD (${centralMidGoals})`
+  );
+  assert.ok(
+    forwardGoals / Math.max(1, totalGoals) >= 0.48,
+    `Forwards/Wingers should account for ~50%+ of goals (got ${((forwardGoals / Math.max(1, totalGoals)) * 100).toFixed(1)}%)`
+  );
+
+  const setPieceGoalRate = (cornerGoals + freeKickGoals) / Math.max(1, nonPenaltyGoals);
+  assert.ok(cornerGoals >= 1, `Expected corner_goal events in sample (got ${cornerGoals})`);
+  assert.ok(freeKickGoals >= 1, `Expected free_kick_goal events in sample (got ${freeKickGoals})`);
+  assert.ok(
+    setPieceGoalRate >= 0.1 && setPieceGoalRate <= 0.3,
+    `Set-piece goal rate ${(setPieceGoalRate * 100).toFixed(1)}% outside expected [10%..30%] band`
+  );
+});
+
+test('2.5D Match Director 30-match stress test: zero deadlocks, strict phase watchdogs, zero lost events & guaranteed 90+4\' fulltime', () => {
+  const lg = createDemoLeagueState('u_stress_30', 'Rubén', 'stress_30_matches_seed');
+  const formations = ['4-4-2', '3-5-2', '4-3-3', '4-2-3-1', '5-3-2'] as const;
+
+  let verifiedMatches = 0;
+  let verifiedLateGoalMatches = 0;
+
+  for (let m = 0; m < 30; m++) {
+    const rawHome = lg.clubs[m % lg.clubs.length];
+    const rawAway = lg.clubs[(m + 1 + Math.floor(m / lg.clubs.length)) % lg.clubs.length];
+    // Mix formations including the exact 4-4-2 vs 3-5-2 pair from the reported deadlock
+    const homeFormation = m % 3 === 0 ? '4-4-2' : formations[m % formations.length];
+    const awayFormation = m % 3 === 0 ? '3-5-2' : formations[(m + 2) % formations.length];
+    const homeClub = { ...rawHome, tactics: { ...rawHome.tactics, formation: homeFormation } };
+    const awayClub = { ...rawAway, tactics: { ...rawAway.tactics, formation: awayFormation } };
+    const homePlayers = lg.players.filter((p) => p.ownerClubId === homeClub.id);
+    const awayPlayers = lg.players.filter((p) => p.ownerClubId === awayClub.id);
+
+    const isArcade = m % 2 === 0;
+    const isReplay = m % 3 === 0;
+    const matchDurationSec = isArcade ? ARCADE_25D_MATCH_DURATION_SEC : CLASSIC_MATCH_DURATION_SEC;
+    const dt = m < 6 ? 1 / 60 : 1 / 30;
+
+    const baseMatch: MatchRecord = {
+      id: `m_stress_${m}`,
+      season: 1,
+      round: (m % 18) + 1,
+      homeClubId: homeClub.id,
+      awayClubId: awayClub.id,
+      scheduledAt: Date.now(),
+      status: 'scheduled',
+      homeScore: 0,
+      awayScore: 0,
+      timeline: [],
+    };
+    const simulated = simulateDeterministicMatch(baseMatch, homeClub, awayClub, homePlayers, awayPlayers, 18);
+
+    // Inject stress edge cases on a few matches: 63' goal + 93' injury-time goal + 78' red card + 62' sub
+    if (m % 6 === 0) {
+      const homeStarterIds = homeClub.tactics.starterIds.filter(Boolean) as string[];
+      const awayStarterIds = awayClub.tactics.starterIds.filter(Boolean) as string[];
+      const homeFwd = homePlayers.find((p) => homeStarterIds.includes(p.id) && p.position !== 'POR') ?? homePlayers[1];
+      const awayFwd = awayPlayers.find((p) => awayStarterIds.includes(p.id) && p.position !== 'POR') ?? awayPlayers[1];
+      const hScore = simulated.homeScore;
+      const aScore = simulated.awayScore;
+      const withoutFt = simulated.timeline.filter((e) => e.kind !== 'fulltime');
+      withoutFt.push(
+        {
+          minute: 63,
+          kind: 'goal',
+          team: 'home',
+          playerId: homeFwd.id,
+          ballZone: 0.9,
+          ballY: 0.48,
+          homeScore: hScore + 1,
+          awayScore: aScore,
+          text: `¡GOL de ${homeClub.clubName}! ${homeFwd.name} marca en el 63'.`,
+        },
+        {
+          minute: 78,
+          kind: 'yellow_card',
+          team: 'away',
+          playerId: awayFwd.id,
+          ballZone: 0.5,
+          ballY: 0.52,
+          homeScore: hScore + 1,
+          awayScore: aScore,
+          text: `Amarilla para ${awayFwd.name}.`,
+        },
+        {
+          minute: 93,
+          kind: 'goal',
+          team: 'away',
+          playerId: awayFwd.id,
+          ballZone: 0.1,
+          ballY: 0.54,
+          homeScore: hScore + 1,
+          awayScore: aScore + 1,
+          text: `¡GOL en el 93' de ${awayFwd.name}!`,
+        },
+        {
+          minute: TOTAL_MATCH_MINUTES,
+          kind: 'fulltime',
+          team: 'neutral',
+          ballZone: 0.5,
+          ballY: 0.5,
+          homeScore: hScore + 1,
+          awayScore: aScore + 1,
+          text: 'Final del partido.',
+        }
+      );
+      withoutFt.sort((a, b) => a.minute - b.minute);
+      simulated.timeline = withoutFt;
+      simulated.homeScore = hScore + 1;
+      simulated.awayScore = aScore + 1;
+      verifiedLateGoalMatches++;
+    }
+
+    const baseTimeline = isReplay
+      ? buildReplayTimelineForMatch(simulated, homeClub, awayClub)
+      : simulated.timeline;
+
+    const enriched = buildEnrichedVisualTimeline(
+      simulated,
+      baseTimeline,
+      homeClub,
+      awayClub,
+      homePlayers,
+      awayPlayers
+    );
+
+    const sim = createInitialMatchSimState({
+      matchKey: `stress_match_${m}`,
+      homeClub,
+      awayClub,
+      homePlayers,
+      awayPlayers,
+      timeline: enriched,
+      isArcade,
+      matchDurationSec,
+      initialMatchSec: 0,
+    });
+
+    let clockSec = 0;
+    let wallAfterFullSec = 0;
+    let sawFulltime = false;
+    let trapAnchorX = sim.ball.x;
+    let trapAnchorY = sim.ball.y;
+    let ballTrapSec = 0;
+    let maxBallTrapSec = 0;
+    let scrumSec = 0;
+    let maxScrumSec = 0;
+
+    // Max frames = enough for full match + pauses + goal holds (never infinite)
+    const maxFrames = Math.ceil((matchDurationSec + 80) / dt);
+    for (let f = 0; f < maxFrames; f++) {
+      const out = stepMatchSimulation(sim, dt, {
+        targetMatchSec: clockSec,
+        isPaused: false,
+      });
+
+      if (!out.holdMatchClock) {
+        clockSec = Math.min(matchDurationSec, clockSec + dt);
+      }
+      if (clockSec >= matchDurationSec) {
+        wallAfterFullSec += dt;
+      }
+
+      if (out.goalOverlayEvent) {
+        triggerPostOverlayKickoff(sim, out.goalOverlayEvent.team === 'home' ? 'away' : 'home');
+      }
+      if (out.halftimeOverlayEvent) {
+        triggerPostOverlayKickoff(sim, 'away');
+      }
+      if (out.fulltimeReached) {
+        sawFulltime = true;
+        break;
+      }
+
+      // Active play anti-scrum / trapped-ball telemetry (outside goal/halftime pauses & cuts)
+      const isActivePlay =
+        sim.phase === 'LIVE_POSSESSION' ||
+        sim.phase === 'EVENT_BUILDUP' ||
+        sim.phase === 'EVENT_CLIMAX';
+      if (isActivePlay) {
+        if (Math.hypot(sim.ball.x - trapAnchorX, sim.ball.y - trapAnchorY) >= 3.0) {
+          trapAnchorX = sim.ball.x;
+          trapAnchorY = sim.ball.y;
+          ballTrapSec = 0;
+        } else {
+          ballTrapSec += dt;
+          if (ballTrapSec > maxBallTrapSec) maxBallTrapSec = ballTrapSec;
+        }
+
+        let playersNearBall = 0;
+        for (const ent of sim.home) {
+          if (ent.active && Math.hypot(ent.x - sim.ball.x, ent.y - sim.ball.y) < 4.5) {
+            playersNearBall++;
+          }
+        }
+        for (const ent of sim.away) {
+          if (ent.active && Math.hypot(ent.x - sim.ball.x, ent.y - sim.ball.y) < 4.5) {
+            playersNearBall++;
+          }
+        }
+        if (playersNearBall >= 4) {
+          scrumSec += dt;
+          if (scrumSec > maxScrumSec) maxScrumSec = scrumSec;
+        } else {
+          scrumSec = 0;
+        }
+      } else {
+        trapAnchorX = sim.ball.x;
+        trapAnchorY = sim.ball.y;
+        ballTrapSec = 0;
+        scrumSec = 0;
+      }
+    }
+
+    // 1. Guaranteed fulltime within durationSec + 4s
+    assert.equal(
+      sawFulltime,
+      true,
+      `Match ${m} (${homeFormation} vs ${awayFormation}, ${isArcade ? 'Arcade' : 'Classic'}): hung without reaching FULLTIME!`
+    );
+    assert.ok(
+      wallAfterFullSec <= WATCHDOG_OVERTIME_GOAL_GRACE_SEC + 0.35,
+      `Match ${m}: fulltime took ${wallAfterFullSec.toFixed(2)}s past durationSec (limit <= 4.0s)`
+    );
+
+    // 2. All official goals, penalties & cards emitted before fulltime (zero lost events)
+    enriched.forEach((ev, idx) => {
+      if (
+        !ev.isVisualDerived &&
+        (ev.kind === 'goal' ||
+          ev.kind === 'penalty_goal' ||
+          ev.kind === 'penalty_missed' ||
+          ev.kind === 'yellow_card' ||
+          ev.kind === 'red_card')
+      ) {
+        const id = getVisualEventId(ev, idx);
+        assert.ok(
+          sim.revealedIds.has(id),
+          `Match ${m}: official ${ev.kind} at ${ev.minute}' was NEVER revealed before fulltime!`
+        );
+      }
+    });
+
+    // 3. Strict phase watchdog limits never exceeded
+    const buildupCeiling = (isArcade ? WATCHDOG_BUILDUP_ARCADE_SEC : WATCHDOG_BUILDUP_CLASSIC_SEC) + 0.1;
+    assert.ok(
+      sim.maxPhaseDurations.SET_PIECE_CUT <= WATCHDOG_SET_PIECE_CUT_SEC + 0.1,
+      `Match ${m}: SET_PIECE_CUT exceeded watchdog (${sim.maxPhaseDurations.SET_PIECE_CUT.toFixed(2)}s)`
+    );
+    assert.ok(
+      sim.maxPhaseDurations.SET_PIECE_EXECUTE <= WATCHDOG_SET_PIECE_EXECUTE_SEC + 0.1,
+      `Match ${m}: SET_PIECE_EXECUTE exceeded watchdog (${sim.maxPhaseDurations.SET_PIECE_EXECUTE.toFixed(2)}s)`
+    );
+    assert.ok(
+      sim.maxPhaseDurations.EVENT_BUILDUP <= buildupCeiling,
+      `Match ${m}: EVENT_BUILDUP exceeded watchdog (${sim.maxPhaseDurations.EVENT_BUILDUP.toFixed(2)}s > ${buildupCeiling.toFixed(2)}s)`
+    );
+    assert.ok(
+      sim.maxPhaseDurations.EVENT_CLIMAX <= WATCHDOG_CLIMAX_SEC + 0.1,
+      `Match ${m}: EVENT_CLIMAX exceeded watchdog (${sim.maxPhaseDurations.EVENT_CLIMAX.toFixed(2)}s)`
+    );
+    assert.ok(
+      sim.maxPhaseDurations.EVENT_RESOLUTION <= WATCHDOG_RESOLUTION_SEC + 0.1,
+      `Match ${m}: EVENT_RESOLUTION exceeded watchdog (${sim.maxPhaseDurations.EVENT_RESOLUTION.toFixed(2)}s)`
+    );
+
+    // 4. Anti-scrum & trapped ball invariant: never stuck >= 8s in < 3 u radius or >= 4 players piled up
+    assert.ok(
+      maxBallTrapSec < 8.0,
+      `Match ${m}: ball stayed trapped within < 3 u for ${maxBallTrapSec.toFixed(2)}s (>= 8s)!`
+    );
+    assert.ok(
+      maxScrumSec < 8.0,
+      `Match ${m}: >= 4 players stayed piled on the ball for ${maxScrumSec.toFixed(2)}s (>= 8s)!`
+    );
+
+    // 5. Preserve 0-teleport ball invariant across all 30 matches
+    assert.equal(
+      sim.ballTeleportClamps,
+      0,
+      `Match ${m}: ${sim.ballTeleportClamps} illegal ball teleport clamp(s) occurred!`
+    );
+
+    verifiedMatches++;
+  }
+
+  assert.equal(verifiedMatches, 30, 'All 30/30 stress matches must complete cleanly');
+  assert.ok(verifiedLateGoalMatches >= 5, 'Must include late 93\' injury-time goal stress matches');
+});
+
+test('Arcade Mode 1-Ready-Check settles round, rotates market exactly once (deterministic across retries), and performs 0 rotations on season close', () => {
+  let lg = createNewLeagueLobby({
+    leagueName: 'Liga Single Rotation',
+    gameMode: 'arcade',
+    maxTeams: 10,
+    matchesPerDay: 1,
+    marketSize: 16,
+    adminId: 'u_rot_1',
+    managerName: 'Admin',
+    clubName: 'Rotación FC',
+    primaryColor: '#15803D',
+    secondaryColor: '#FFFFFF',
+  });
+  lg = requestJoinLeague(lg, 'u_rot_2', 'Amigo', 'Espejo CF', '#1D4ED8', '#FDE047');
+  const pending = lg.clubs.find((c) => c.userId === 'u_rot_2')!;
+  lg = approvePendingMember(lg, pending.id);
+  lg = startLeagueSeason(lg);
+
+  const c1 = lg.clubs.find((c) => c.userId === 'u_rot_1')!;
+  const c2 = lg.clubs.find((c) => c.userId === 'u_rot_2')!;
+
+  const marketBeforePrep = lg.players
+    .filter((p) => p.ownerClubId === null)
+    .map((p) => p.id)
+    .sort();
+
+  // First manager readies up -> market must NOT rotate yet
+  lg = toggleArcadeReady(lg, c1.id, 'prep', 1, 10_000);
+  assert.deepEqual(
+    lg.players.filter((p) => p.ownerClubId === null).map((p) => p.id).sort(),
+    marketBeforePrep,
+    'Market must not rotate before all managers confirm Ready'
+  );
+
+  // Determinism across repeated evaluation / Firestore transaction retries on identical state
+  const evalA = toggleArcadeReady(lg, c2.id, 'prep', 1, 10_500);
+  const evalB = toggleArcadeReady(lg, c2.id, 'prep', 1, 12_900);
+  const freeA = evalA.players
+    .filter((p) => p.ownerClubId === null)
+    .map((p) => `${p.id}:${p.name}:${p.ovr}`)
+    .sort();
+  const freeB = evalB.players
+    .filter((p) => p.ownerClubId === null)
+    .map((p) => `${p.id}:${p.name}:${p.ovr}`)
+    .sort();
+  assert.deepEqual(
+    freeA,
+    freeB,
+    'Market rotation on the same state must be deterministic (no preview vs server-commit mismatch)'
+  );
+
+  // Single Ready-Check settles Round 1, rotates market once, clears Ready list, and advances directly to Round 2
+  lg = evalA;
+  assert.equal(lg.currentRound, 2);
+  assert.equal(getArcadeRoundPhase(lg), 'prep');
+  assert.deepEqual(lg.arcadeReadyClubIds, []);
+  assert.ok(
+    lg.matches.filter((m) => m.season === 1 && m.round === 1).every((m) => m.status === 'finished'),
+    'All Round 1 matches must be finished after single Ready-Check'
+  );
+  const marketAfterRound1 = lg.players
+    .filter((p) => p.ownerClubId === null)
+    .map((p) => `${p.id}:${p.name}:${p.ovr}`)
+    .sort();
+  assert.notDeepEqual(
+    lg.players.filter((p) => p.ownerClubId === null).map((p) => p.id).sort(),
+    marketBeforePrep,
+    'Market must rotate once when all managers confirm Ready'
+  );
+
+  // Stale legacy 'live' or Round 1 calls are strict no-ops (zero second rotation)
+  const staleCall = toggleArcadeReady(lg, c1.id, 'live', 1, 70_000);
+  assert.deepEqual(
+    staleCall.players.filter((p) => p.ownerClubId === null).map((p) => `${p.id}:${p.name}:${p.ovr}`).sort(),
+    marketAfterRound1,
+    'Stale legacy live Ready-Check must not rotate the market a second time'
+  );
+
+  // Next round Ready-Check produces a fresh distinct market rotation and advances to Round 3
+  lg = toggleArcadeReady(lg, c1.id, 'prep', 2, 80_000);
+  lg = toggleArcadeReady(lg, c2.id, 'prep', 2, 81_000);
+  assert.equal(lg.currentRound, 3);
+  assert.equal(getArcadeRoundPhase(lg), 'prep');
+  const marketAfterRound2 = lg.players
+    .filter((p) => p.ownerClubId === null)
+    .map((p) => p.id)
+    .sort();
+  assert.notDeepEqual(
+    marketAfterRound2,
+    evalA.players.filter((p) => p.ownerClubId === null).map((p) => p.id).sort(),
+    'Round 2 Ready-Check must produce a fresh distinct market rotation'
+  );
+
+  // Play to final round -> season close in Arcade Mode performs 0 market rotations
+  while (lg.currentRound < lg.totalRounds) {
+    lg = advanceArcadePhase(lg, 'prep', lg.currentRound, 200_000 + lg.currentRound * 1000, true);
+  }
+  const marketBeforeFinalClose = lg.players
+    .filter((p) => p.ownerClubId === null)
+    .map((p) => p.id)
+    .sort();
+  lg = advanceArcadePhase(lg, 'prep', lg.totalRounds, 560_000, true);
+  assert.equal(lg.status, 'offseason');
+  assert.deepEqual(
+    lg.players.filter((p) => p.ownerClubId === null).map((p) => p.id).sort(),
+    marketBeforeFinalClose,
+    'Final round season close in Arcade Mode must perform 0 market rotations'
+  );
+
+  // Consecutive manual rotations in offseason still produce fresh distinct players each time
+  const manual1 = resolveManualMarketAndRotate(lg);
+  const manual2 = resolveManualMarketAndRotate(manual1);
+  assert.notDeepEqual(
+    manual1.players.filter((p) => p.ownerClubId === null).map((p) => p.id).sort(),
+    marketBeforeFinalClose,
+    'Manual offseason rotation #1 must generate fresh players'
+  );
+  assert.notDeepEqual(
+    manual2.players.filter((p) => p.ownerClubId === null).map((p) => p.id).sort(),
+    manual1.players.filter((p) => p.ownerClubId === null).map((p) => p.id).sort(),
+    'Manual offseason rotation #2 must generate fresh players even at the same timestamp'
+  );
+});
+
+test('filterMarketPlayers filters accurately by minAge, maxAge, combined age range, and (age ?? 24) fallback', () => {
+  const baseMarket = generateDailyMarketPlayers(24, 'age_filter_seed');
+  // Assign known ages spanning prospects, prime, and veterans
+  const sampleAges = [18, 20, 22, 24, 27, 30, 33, 36];
+  const players = baseMarket.map((p, idx) => ({
+    ...p,
+    age: sampleAges[idx % sampleAges.length],
+  }));
+
+  const youngOnly = filterMarketPlayers(players, {
+    line: 'ALL',
+    position: 'ALL',
+    tier: 'ALL',
+    withinBudgetOnly: false,
+    availableBudget: 99_000_000,
+    maxPrice: null,
+    minAge: null,
+    maxAge: 22,
+  });
+  assert.equal(youngOnly.length, 9);
+  assert.ok(youngOnly.every((p) => p.age <= 22));
+
+  const primeOnly = filterMarketPlayers(players, {
+    line: 'ALL',
+    position: 'ALL',
+    tier: 'ALL',
+    withinBudgetOnly: false,
+    availableBudget: 99_000_000,
+    maxPrice: null,
+    minAge: 24,
+    maxAge: 30,
+  });
+  assert.equal(primeOnly.length, 9);
+  assert.ok(primeOnly.every((p) => p.age >= 24 && p.age <= 30));
+
+  const veteransOnly = filterMarketPlayers(players, {
+    line: 'ALL',
+    position: 'ALL',
+    tier: 'ALL',
+    withinBudgetOnly: false,
+    availableBudget: 99_000_000,
+    maxPrice: null,
+    minAge: 33,
+    maxAge: null,
+  });
+  assert.equal(veteransOnly.length, 6);
+  assert.ok(veteransOnly.every((p) => p.age >= 33));
+
+  // Defensive guard: partial payload with missing age defaults safely to 24
+  const missingAgePlayer = { ...players[0], id: 'p_missing_age', age: undefined as unknown as number };
+  const includesFallback = filterMarketPlayers([missingAgePlayer], {
+    line: 'ALL',
+    position: 'ALL',
+    tier: 'ALL',
+    withinBudgetOnly: false,
+    availableBudget: 99_000_000,
+    maxPrice: null,
+    minAge: 20,
+    maxAge: 28,
+  });
+  assert.equal(includesFallback.length, 1, 'Player without age must default to 24 and match 20-28 filter');
+
+  const excludesFallback = filterMarketPlayers([missingAgePlayer], {
+    line: 'ALL',
+    position: 'ALL',
+    tier: 'ALL',
+    withinBudgetOnly: false,
+    availableBudget: 99_000_000,
+    maxPrice: null,
+    minAge: 30,
+    maxAge: null,
+  });
+  assert.equal(excludesFallback.length, 0, 'Player without age (fallback 24) must not match minAge 30');
+});
+
+test('Same-round market signings NEVER play in Round N (Arcade & Classic) and resolveMatchParticipantsForClub preserves sold players & excludes new signings', () => {
+  // 1. Arcade Mode: winning bid placed before Round 1 Ready-Check
+  let arc = createNewLeagueLobby({
+    leagueName: 'Liga No Eligible Same Round',
+    gameMode: 'arcade',
+    maxTeams: 10,
+    matchesPerDay: 1,
+    marketSize: 16,
+    adminId: 'u_noel',
+    managerName: 'Rubén',
+    clubName: 'Invariante FC',
+    primaryColor: '#15803D',
+    secondaryColor: '#FFFFFF',
+  });
+  arc = startLeagueSeason(arc);
+  const myClub = arc.clubs.find((c) => c.userId === 'u_noel')!;
+  const targetSigning = arc.players
+    .filter((p) => p.ownerClubId === null)
+    .sort((a, b) => b.ovr - a.ovr)[0];
+  assert.ok(targetSigning, 'Market must have at least one free agent');
+
+  // Ensure human club has enough budget and wins the blind auction unambiguously
+  arc = {
+    ...arc,
+    clubs: arc.clubs.map((c) => (c.id === myClub.id ? { ...c, budget: 50_000_000 } : c)),
+  };
+  arc = placeBlindMarketBid(arc, myClub.id, targetSigning.id, Math.max(targetSigning.marketValue * 2, 10_000_000));
+
+  // Single Ready-Check settles Round 1 FIRST, then resolves market & awards targetSigning for Round 2
+  arc = toggleArcadeReady(arc, myClub.id, 'prep', 1, 50_000);
+  assert.equal(arc.currentRound, 2);
+
+  const signedPlayer = arc.players.find((p) => p.id === targetSigning.id)!;
+  assert.equal(signedPlayer.ownerClubId, myClub.id, 'Winning bid must award player to club for Round N+1');
+
+  const r1Match = arc.matches.find(
+    (m) => m.season === 1 && m.round === 1 && (m.homeClubId === myClub.id || m.awayClubId === myClub.id)
+  )!;
+  assert.equal(r1Match.status, 'finished');
+  const mySide: 'home' | 'away' = r1Match.homeClubId === myClub.id ? 'home' : 'away';
+  const sideLineup = mySide === 'home' ? r1Match.lineups?.home ?? [] : r1Match.lineups?.away ?? [];
+  assert.ok(!sideLineup.includes(targetSigning.id), 'New signing must NOT appear in Round N lineup');
+  assert.ok(
+    !(r1Match.analytics?.playerRatings ?? []).some((r) => r.playerId === targetSigning.id),
+    'New signing must NOT appear in Round N playerRatings (not even as an injury sub)'
+  );
+  assert.ok(
+    !(r1Match.timeline ?? []).some(
+      (ev) =>
+        ev.playerId === targetSigning.id ||
+        ev.assistPlayerId === targetSigning.id ||
+        ev.subInPlayerId === targetSigning.id
+    ),
+    'New signing must NOT appear anywhere in Round N match timeline'
+  );
+
+  // Visual integrity: resolveMatchParticipantsForClub excludes the new Round N+1 signing
+  // AND preserves a Round N starter even if sold to another club or purged from league.players
+  const myClubAfter = arc.clubs.find((c) => c.id === myClub.id)!;
+  const participantsAfterMarket = resolveMatchParticipantsForClub(r1Match, mySide, myClubAfter, arc.players);
+  assert.ok(
+    !participantsAfterMarket.some((p) => p.id === targetSigning.id),
+    'MatchSimulatorModal participants must never leak a Round N+1 signing into Round N playback'
+  );
+
+  const soldStarterId = sideLineup[0];
+  assert.ok(soldStarterId, 'Round 1 lineup must contain a starter');
+  const purgedLeaguePlayers = arc.players.filter((p) => p.id !== soldStarterId);
+  const participantsWithPurgedStarter = resolveMatchParticipantsForClub(
+    r1Match,
+    mySide,
+    myClubAfter,
+    purgedLeaguePlayers
+  );
+  assert.ok(
+    participantsWithPurgedStarter.some((p) => p.id === soldStarterId),
+    'MatchSimulatorModal participants must synthesize fallback player from match report if a Round N starter was sold/purged'
+  );
+
+  // 2. Classic Mode: winning bid placed before completeCurrentRound also NEVER plays in Round 1
+  let cls = createNewLeagueLobby({
+    leagueName: 'Liga Clásica No Eligible',
+    gameMode: 'classic',
+    maxTeams: 10,
+    matchesPerDay: 1,
+    marketSize: 16,
+    adminId: 'u_cls_noel',
+    managerName: 'Rubén',
+    clubName: 'Clásico FC',
+    primaryColor: '#15803D',
+    secondaryColor: '#FFFFFF',
+  });
+  cls = startLeagueSeason(cls);
+  const clsClub = cls.clubs.find((c) => c.userId === 'u_cls_noel')!;
+  const clsTarget = cls.players.filter((p) => p.ownerClubId === null).sort((a, b) => b.ovr - a.ovr)[0];
+  cls = {
+    ...cls,
+    clubs: cls.clubs.map((c) => (c.id === clsClub.id ? { ...c, budget: 50_000_000 } : c)),
+  };
+  cls = placeBlindMarketBid(cls, clsClub.id, clsTarget.id, Math.max(clsTarget.marketValue * 2, 10_000_000));
+  cls = completeCurrentRound(cls);
+
+  const clsSigned = cls.players.find((p) => p.id === clsTarget.id)!;
+  assert.equal(clsSigned.ownerClubId, clsClub.id);
+  const clsR1 = cls.matches.find(
+    (m) => m.season === 1 && m.round === 1 && (m.homeClubId === clsClub.id || m.awayClubId === clsClub.id)
+  )!;
+  const clsLineup = clsR1.homeClubId === clsClub.id ? clsR1.lineups?.home ?? [] : clsR1.lineups?.away ?? [];
+  assert.ok(!clsLineup.includes(clsTarget.id), 'Classic Mode new signing must NOT appear in Round N lineup');
+  assert.ok(
+    !(clsR1.analytics?.playerRatings ?? []).some((r) => r.playerId === clsTarget.id),
+    'Classic Mode new signing must NOT appear in Round N playerRatings'
+  );
+});
+
+test('1-human Arcade league settles normal rounds and final round in 1 single Ready click without deadlock', () => {
+  let lg = createNewLeagueLobby({
+    leagueName: 'Liga Demo Solo',
+    gameMode: 'arcade',
+    maxTeams: 10,
+    matchesPerDay: 1,
+    marketSize: 12,
+    adminId: 'u_solo',
+    managerName: 'Solo',
+    clubName: 'Solo CF',
+    primaryColor: '#15803D',
+    secondaryColor: '#FFFFFF',
+  });
+  lg = startLeagueSeason(lg);
+  const soloClub = lg.clubs.find((c) => c.userId === 'u_solo')!;
+
+  // Step through entire season with 1 click per round
+  const totalRounds = lg.totalRounds;
+  for (let r = 1; r <= totalRounds; r++) {
+    assert.equal(lg.currentRound, r);
+    assert.equal(lg.status, 'active');
+    lg = toggleArcadeReady(lg, soloClub.id, 'prep', r, 10_000 + r * 1000);
+  }
+  assert.equal(lg.status, 'offseason', '1-human Arcade final round must close directly to offseason in 1 click');
+  assert.equal(lg.currentSeason, 2);
+  assert.deepEqual(lg.arcadeReadyClubIds, []);
+});
+
+test('migrateLeagueState recovers legacy Arcade leagues saved mid-old-live phase back to prep cleanly', () => {
+  let lg = createNewLeagueLobby({
+    leagueName: 'Liga Legacy Live Arcade',
+    gameMode: 'arcade',
+    maxTeams: 10,
+    matchesPerDay: 1,
+    marketSize: 12,
+    adminId: 'u_leg_live',
+    managerName: 'Rubén',
+    clubName: 'Legacy FC',
+    primaryColor: '#15803D',
+    secondaryColor: '#FFFFFF',
+  });
+  lg = startLeagueSeason(lg);
+  const myClub = lg.clubs.find((c) => c.userId === 'u_leg_live')!;
+
+  // Simulate a legacy Arcade league saved mid-old-'live' phase with partial ready list
+  const stuckLiveState: LeagueState = {
+    ...lg,
+    arcadeReadyClubIds: [myClub.id],
+    matches: lg.matches.map((m) =>
+      m.season === 1 && m.round === 1 ? { ...m, status: 'live' as const } : m
+    ),
+  };
+
+  const recovered = migrateLeagueState(stuckLiveState);
+  assert.equal(recovered.currentRound, 1, 'Current round must be preserved');
+  assert.equal(getArcadeRoundPhase(recovered), 'prep', 'Legacy Arcade live phase must migrate back to prep');
+  assert.deepEqual(recovered.arcadeReadyClubIds, [], 'Legacy ready list must be cleared on migration');
+  assert.ok(
+    recovered.matches.filter((m) => m.season === 1 && m.round === 1).every((m) => m.status === 'scheduled'),
+    'Legacy unsettled live matches in Arcade must reset cleanly to scheduled'
   );
 });

@@ -31,7 +31,7 @@ export const AuthLanding: React.FC<AuthLandingProps> = ({
             <BrandLogo variant="horizontal" forceDark className="mb-5" />
 
             <h1 className="font-display text-4xl sm:text-5xl lg:text-[56px] font-extrabold leading-[0.98] text-white text-balance mb-3.5">
-              <span className="sr-only">GolClub — </span>
+              <span className="sr-only">Footbito — </span>
               Gestiona tu club y compite cada día contra tus amigos.
             </h1>
 
@@ -135,7 +135,7 @@ export const AuthLanding: React.FC<AuthLandingProps> = ({
       </main>
 
       <footer className="relative z-10 border-t border-[#1B2E24]/80 py-3 px-6 text-center text-xs text-[#8DA497]">
-        GolClub · Gestión multijugador de ligas privadas de fútbol
+        Footbito · Gestión multijugador de ligas privadas de fútbol
       </footer>
     </div>
   );

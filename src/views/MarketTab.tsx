@@ -57,7 +57,7 @@ import { CurrencyInput } from '../components/CurrencyInput';
 import { CustomSelect } from '../components/CustomSelect';
 import { PlayerProgressionBadge } from '../components/PlayerProgressionBadge';
 import { PlayerStatusBadges } from '../components/PlayerStatusBadges';
-import { PriceRangeSlider } from '../components/PriceRangeSlider';
+import { RangeSlider } from '../components/RangeSlider';
 import { ClosedPackVisual } from '../components/packs/PackVisual';
 import { PACK_DEFINITIONS, PUBLIC_PACK_TYPES } from '../config/packBalance';
 import { DraftLockBadge } from '../components/draft/DraftBadges';
@@ -69,6 +69,7 @@ interface MarketTabProps {
   isAdmin: boolean;
   isDemo: boolean;
   busyAction?: string | null;
+  classicLiveLocked?: boolean;
   navTarget?: { subTab: MarketSubTab; rivalClubId?: string; nonce: number } | null;
   onConsumeNavTarget?: () => void;
   onPlaceBid: (playerId: string, amount: number) => void;
@@ -120,6 +121,7 @@ export const MarketTab: React.FC<MarketTabProps> = ({
   isAdmin,
   isDemo,
   busyAction,
+  classicLiveLocked = false,
   navTarget,
   onConsumeNavTarget,
   onPlaceBid,
@@ -162,6 +164,7 @@ export const MarketTab: React.FC<MarketTabProps> = ({
   const [marketSource, setMarketSource] = useState<MarketSourceFilter>('all');
   const [withinBudgetOnly, setWithinBudgetOnly] = useState(false);
   const [priceRange, setPriceRange] = useState<[number | null, number | null]>([null, null]);
+  const [ageRange, setAgeRange] = useState<[number | null, number | null]>([null, null]);
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
   const [bidInputs, setBidInputs] = useState<Record<string, string>>({});
   const [offerInputs, setOfferInputs] = useState<Record<string, string>>({});
@@ -256,6 +259,24 @@ export const MarketTab: React.FC<MarketTabProps> = ({
   const minPriceFilter = effectiveMinPrice > 0 ? effectiveMinPrice : null;
   const maxPriceFilter = effectiveMaxPrice < sliderMaxBound ? effectiveMaxPrice : null;
 
+  const { minAgeBound, maxAgeBound } = useMemo(() => {
+    let lo = 17;
+    let hi = 38;
+    for (const p of allMarketPool) {
+      if (p.age < lo) lo = Math.floor(p.age);
+      if (p.age > hi) hi = Math.ceil(p.age);
+    }
+    return { minAgeBound: lo, maxAgeBound: Math.max(lo + 1, hi) };
+  }, [allMarketPool]);
+  const effectiveMinAge =
+    ageRange[0] !== null ? Math.max(minAgeBound, Math.min(ageRange[0], maxAgeBound)) : minAgeBound;
+  const effectiveMaxAge =
+    ageRange[1] !== null
+      ? Math.max(effectiveMinAge, Math.min(ageRange[1], maxAgeBound))
+      : maxAgeBound;
+  const minAgeFilter = effectiveMinAge > minAgeBound ? effectiveMinAge : null;
+  const maxAgeFilter = effectiveMaxAge < maxAgeBound ? effectiveMaxAge : null;
+
   const marketPlayers = useMemo(
     () =>
       filterMarketPlayers(league.players, {
@@ -266,6 +287,8 @@ export const MarketTab: React.FC<MarketTabProps> = ({
         availableBudget: availableBidBudget,
         minPrice: minPriceFilter,
         maxPrice: maxPriceFilter,
+        minAge: minAgeFilter,
+        maxAge: maxAgeFilter,
         includeClubListed: true,
         source: activeSourceFilter,
         approvedClubIds,
@@ -279,6 +302,8 @@ export const MarketTab: React.FC<MarketTabProps> = ({
       availableBidBudget,
       minPriceFilter,
       maxPriceFilter,
+      minAgeFilter,
+      maxAgeFilter,
       activeSourceFilter,
       approvedClubIds,
     ]
@@ -305,13 +330,16 @@ export const MarketTab: React.FC<MarketTabProps> = ({
     activeSourceFilter !== 'all' ||
     withinBudgetOnly ||
     minPriceFilter !== null ||
-    maxPriceFilter !== null;
+    maxPriceFilter !== null ||
+    minAgeFilter !== null ||
+    maxAgeFilter !== null;
 
   const activeAdvancedFilterCount =
     (tierFilter !== 'ALL' ? 1 : 0) +
     (activeSourceFilter !== 'all' ? 1 : 0) +
     (withinBudgetOnly ? 1 : 0) +
-    (minPriceFilter !== null || maxPriceFilter !== null ? 1 : 0);
+    (minPriceFilter !== null || maxPriceFilter !== null ? 1 : 0) +
+    (minAgeFilter !== null || maxAgeFilter !== null ? 1 : 0);
 
   const clearMarketFilters = () => {
     setPosFilter('ALL');
@@ -320,6 +348,7 @@ export const MarketTab: React.FC<MarketTabProps> = ({
     setMarketSource('all');
     setWithinBudgetOnly(false);
     setPriceRange([null, null]);
+    setAgeRange([null, null]);
   };
 
   const rivalClubs = useMemo(
@@ -566,6 +595,18 @@ export const MarketTab: React.FC<MarketTabProps> = ({
           onToggleReady={onTogglePostDraftReady}
           onAdminCloseRotation={onAdminClosePostDraftRotation}
         />
+      )}
+
+      {classicLiveLocked && (
+        <div
+          data-testid="market-live-lock-banner"
+          className="px-4 py-3 rounded-xl bg-[#FEE2E2]/85 dark:bg-[#7F1D1D]/35 border border-[#EF4444]/60 flex items-center gap-2.5 text-xs sm:text-sm font-semibold text-[#991B1B] dark:text-[#FECACA]"
+        >
+          <AlertTriangle className="w-4 h-4 shrink-0" />
+          <span>
+            Partido en curso · Cambios bloqueados hasta el final (pujas, ventas y ofertas pausadas).
+          </span>
+        </div>
       )}
 
       {/* Header & Sub-Navigation (Responsive 5-tab switcher) */}
@@ -996,16 +1037,36 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                   <span>Dentro de mi presupuesto</span>
                 </button>
 
-                <PriceRangeSlider
+                <RangeSlider
                   minBound={0}
                   maxBound={sliderMaxBound}
                   step={sliderStep}
                   minValue={effectiveMinPrice}
                   maxValue={effectiveMaxPrice}
+                  className="w-full sm:w-auto sm:min-w-[240px]"
                   onChange={(nextMin, nextMax) => {
                     setPriceRange([
                       nextMin <= 0 ? null : nextMin,
                       nextMax >= sliderMaxBound ? null : nextMax,
+                    ]);
+                  }}
+                />
+
+                <RangeSlider
+                  label="Rango de edad"
+                  minAriaLabel="Edad mínima"
+                  maxAriaLabel="Edad máxima"
+                  formatRange={(minVal, maxVal) => `${minVal} – ${maxVal} años`}
+                  minBound={minAgeBound}
+                  maxBound={maxAgeBound}
+                  step={1}
+                  minValue={effectiveMinAge}
+                  maxValue={effectiveMaxAge}
+                  className="w-full sm:w-auto sm:min-w-[215px]"
+                  onChange={(nextMin, nextMax) => {
+                    setAgeRange([
+                      nextMin <= minAgeBound ? null : nextMin,
+                      nextMax >= maxAgeBound ? null : nextMax,
                     ]);
                   }}
                 />
@@ -1061,7 +1122,7 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                 No hay jugadores en el mercado que coincidan con tus filtros.
               </p>
               <p className="text-xs text-[var(--text-secondary)]">
-                Prueba a ampliar el rango de precio o cambiar de posición.
+                Prueba a ampliar el rango de precio, la edad o cambiar de posición.
               </p>
               {hasActiveMarketFilters && (
                 <button
