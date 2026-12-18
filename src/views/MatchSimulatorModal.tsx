@@ -35,7 +35,7 @@ import { MatchSummaryView } from './MatchSummaryView';
 
 interface MatchSimulatorModalProps {
   match: MatchRecord;
-  mode?: 'default' | 'replay';
+  mode?: 'default' | 'replay' | 'broadcast';
   homeClub: Club;
   awayClub: Club;
   homePlayers: Player[];
@@ -169,6 +169,7 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
   onClose,
 }) => {
   const isReplay = mode === 'replay';
+  const isDeferredPlayback = mode === 'replay' || mode === 'broadcast';
   const visualMode: MatchVisualMode = matchVisualMode === '25d' ? '25d' : '2d';
   const is2D = visualMode === '2d';
   const durationConfig = { gameMode: isArcade ? ('arcade' as const) : ('classic' as const), matchVisualMode: visualMode };
@@ -187,8 +188,8 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
     : HALFTIME_PAUSE_MS;
 
   const baseTimeline = useMemo(
-    () => (isReplay ? buildReplayTimelineForMatch(match, homeClub, awayClub) : match.timeline),
-    [awayClub, homeClub, isReplay, match]
+    () => (isDeferredPlayback ? buildReplayTimelineForMatch(match, homeClub, awayClub) : match.timeline),
+    [awayClub, homeClub, isDeferredPlayback, match]
   );
 
   // 2.5D enriches on the fly with 5..9 suspense chances; 2D keeps the pure official match acta
@@ -213,7 +214,7 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
   );
 
   const computeInitialSec = (): number => {
-    if (isReplay) return 0;
+    if (isDeferredPlayback) return 0;
     if (match.status === 'finished') return matchDurationSec;
     if (match.status === 'live') {
       return Math.max(0, Math.min(matchDurationSec, (getTrustedNow() - match.scheduledAt) / 1000));
@@ -222,7 +223,7 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
   };
 
   const computeInitialMinute = (): number => {
-    if (isReplay) return 0;
+    if (isDeferredPlayback) return 0;
     if (match.status === 'finished') return TOTAL_MATCH_MINUTES;
     if (match.status === 'live') {
       return getSynchronizedMatchMinute(match.scheduledAt, getTrustedNow(), 1, matchDurationMs);
@@ -252,10 +253,10 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
     team: 'home' | 'away';
   } | null>(null);
   const [muted, setMuted] = useState(isAudioMuted());
-  const [settledClicked, setSettledClicked] = useState(isReplay || match.status === 'finished');
-  const [skippedToEnd, setSkippedToEnd] = useState(!isReplay && match.status === 'finished');
+  const [settledClicked, setSettledClicked] = useState(isDeferredPlayback || isArcade || match.status === 'finished');
+  const [skippedToEnd, setSkippedToEnd] = useState(!isDeferredPlayback && match.status === 'finished');
   const [fulltimeReached, setFulltimeReached] = useState(
-    () => !isReplay && (match.status === 'finished' || computeInitialSec() >= matchDurationSec)
+    () => !isDeferredPlayback && (match.status === 'finished' || computeInitialSec() >= matchDurationSec)
   );
 
   // Refs for pause accounting & clock holding (never re-trigger simulation restarts!)
@@ -307,7 +308,7 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
     setVisualPause(null);
     setPostOverlayKickoff(null);
 
-    if (isReplay) {
+    if (isDeferredPlayback) {
       replayStartedAtRef.current = Date.now();
       triggered2DKeysRef.current = new Set();
       setInitialMatchSec(0);
@@ -377,11 +378,11 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isArcade, isReplay, match.id, matchDurationMs, visualMode]);
+  }, [isArcade, isDeferredPlayback, match.id, matchDurationMs, visualMode]);
 
   // Smooth transition when Previa -> Live occurs inside the same open modal
   useEffect(() => {
-    if (isReplay) return;
+    if (isDeferredPlayback) return;
     if (prevMatchStatusRef.current === 'scheduled' && match.status === 'live') {
       pausedOffsetMsRef.current = 0;
       pauseStartedAtRef.current = null;
@@ -413,7 +414,7 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
       setFulltimeReached(true);
     }
     prevMatchStatusRef.current = match.status;
-  }, [activeTimeline, is2D, isReplay, match.status]);
+  }, [activeTimeline, is2D, isDeferredPlayback, match.status]);
 
   const playerLookup = useMemo(() => {
     const map = new Map<string, Player>();
@@ -422,7 +423,7 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
     return map;
   }, [awayPlayers, homePlayers]);
 
-  const viewPhase: 'preview' | 'live' | 'summary' = isReplay
+  const viewPhase: 'preview' | 'live' | 'summary' = isDeferredPlayback
     ? match.forfeit || skippedToEnd || (fulltimeReached && !visualPause)
       ? 'summary'
       : 'live'
@@ -449,8 +450,8 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
     const timer = window.setInterval(() => {
       if (visualPauseRef.current !== null) return;
 
-      const startRefMs = isReplay ? replayStartedAtRef.current : match.scheduledAt;
-      const clockNow = isReplay ? Date.now() : getTrustedNow();
+      const startRefMs = isDeferredPlayback ? replayStartedAtRef.current : match.scheduledAt;
+      const clockNow = isDeferredPlayback ? Date.now() : getTrustedNow();
 
       // Safety cap on holdMatchClockRef (<= 4.5s) so a goal buildup can NEVER freeze the match clock forever
       if (holdMatchClockRef.current) {
@@ -538,7 +539,7 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
             if (pauseTimeoutRef.current !== null) window.clearTimeout(pauseTimeoutRef.current);
             pauseTimeoutRef.current = window.setTimeout(() => {
               if (pauseStartedAtRef.current !== null) {
-                const resumeNow = isReplay ? Date.now() : getTrustedNow();
+                const resumeNow = isDeferredPlayback ? Date.now() : getTrustedNow();
                 pausedOffsetMsRef.current += Math.max(0, resumeNow - pauseStartedAtRef.current);
                 pauseStartedAtRef.current = null;
               }
@@ -559,7 +560,7 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
             if (pauseTimeoutRef.current !== null) window.clearTimeout(pauseTimeoutRef.current);
             pauseTimeoutRef.current = window.setTimeout(() => {
               if (pauseStartedAtRef.current !== null) {
-                const resumeNow = isReplay ? Date.now() : getTrustedNow();
+                const resumeNow = isDeferredPlayback ? Date.now() : getTrustedNow();
                 pausedOffsetMsRef.current += Math.max(0, resumeNow - pauseStartedAtRef.current);
                 pauseStartedAtRef.current = null;
               }
@@ -600,7 +601,7 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
     goalPauseMs,
     halftimePauseMs,
     is2D,
-    isReplay,
+    isDeferredPlayback,
     match.scheduledAt,
     matchDurationMs,
     matchDurationSec,
@@ -619,7 +620,7 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
 
   const handleHoldClockChange = useCallback(
     (hold: boolean) => {
-      const clockNow = isReplay ? Date.now() : getTrustedNow();
+      const clockNow = isDeferredPlayback ? Date.now() : getTrustedNow();
       if (hold && !holdMatchClockRef.current) {
         holdMatchClockRef.current = true;
         holdStartedAtRef.current = clockNow;
@@ -631,7 +632,7 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
         }
       }
     },
-    [isReplay]
+    [isDeferredPlayback]
   );
 
   const handleGoalOverlay = useCallback(
@@ -639,7 +640,7 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
       if (pauseTimeoutRef.current !== null) {
         window.clearTimeout(pauseTimeoutRef.current);
       }
-      const clockNow = isReplay ? Date.now() : getTrustedNow();
+      const clockNow = isDeferredPlayback ? Date.now() : getTrustedNow();
       // Fold any pre-overlay goal celebration hold cleanly into pausedOffsetMsRef
       if (holdMatchClockRef.current && holdStartedAtRef.current !== null) {
         pausedOffsetMsRef.current += Math.max(0, clockNow - holdStartedAtRef.current);
@@ -652,7 +653,7 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
 
       pauseTimeoutRef.current = window.setTimeout(() => {
         if (pauseStartedAtRef.current !== null) {
-          const resumeNow = isReplay ? Date.now() : getTrustedNow();
+          const resumeNow = isDeferredPlayback ? Date.now() : getTrustedNow();
           pausedOffsetMsRef.current += Math.max(0, resumeNow - pauseStartedAtRef.current);
           pauseStartedAtRef.current = null;
         }
@@ -664,7 +665,7 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
         }));
       }, goalPauseMs);
     },
-    [goalPauseMs, isReplay]
+    [goalPauseMs, isDeferredPlayback]
   );
 
   const handleHalftimeOverlay = useCallback(
@@ -672,7 +673,7 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
       if (pauseTimeoutRef.current !== null) {
         window.clearTimeout(pauseTimeoutRef.current);
       }
-      const clockNow = isReplay ? Date.now() : getTrustedNow();
+      const clockNow = isDeferredPlayback ? Date.now() : getTrustedNow();
       pauseStartedAtRef.current = clockNow;
       setCurrentMinute(45);
       setVisualPause({
@@ -683,7 +684,7 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
 
       pauseTimeoutRef.current = window.setTimeout(() => {
         if (pauseStartedAtRef.current !== null) {
-          const resumeNow = isReplay ? Date.now() : getTrustedNow();
+          const resumeNow = isDeferredPlayback ? Date.now() : getTrustedNow();
           pausedOffsetMsRef.current += Math.max(0, resumeNow - pauseStartedAtRef.current);
           pauseStartedAtRef.current = null;
         }
@@ -696,7 +697,7 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
         }));
       }, halftimePauseMs);
     },
-    [halftimePauseMs, isReplay]
+    [halftimePauseMs, isDeferredPlayback]
   );
 
   const handleFulltimeReached = useCallback(() => {
@@ -1349,17 +1350,17 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
               homePlayers={homePlayers}
               awayPlayers={awayPlayers}
               myClubId={myClubId}
-              canSettle={!isReplay && (isDemo || (isAdmin && (isArcade || match.status === 'live')))}
+              canSettle={!isDeferredPlayback && !isArcade && (isDemo || (isAdmin && match.status === 'live'))}
               isReadOnlyReplay={isReplay}
               isClassicOnline={!isDemo && !isArcade}
               isArcade={isArcade}
               isFeaturedMatch={isFeaturedMatch}
               extraRevenueEnabled={extraRevenueEnabled}
-              arcadeReady={isReplay ? undefined : arcadeReady}
-              settledClicked={isReplay ? true : settledClicked}
+              arcadeReady={undefined}
+              settledClicked={isDeferredPlayback || isArcade ? true : settledClicked}
               busyAction={busyAction}
               onSettleRound={() => {
-                if (isReplay) return;
+                if (isDeferredPlayback || isArcade) return;
                 void (async () => {
                   const ok = await onSettleRound();
                   if (ok !== false) {

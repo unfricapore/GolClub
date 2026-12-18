@@ -1,6 +1,6 @@
 import React from 'react';
 
-interface PriceRangeSliderProps {
+interface RangeSliderProps {
   minBound: number;
   maxBound: number;
   step: number;
@@ -32,7 +32,7 @@ function formatCompactPrice(amount: number): string {
 /**
  * Accessible dual-thumb min/max range slider styled with Footbito semantic tokens.
  */
-export const PriceRangeSlider: React.FC<PriceRangeSliderProps> = ({
+export const RangeSlider: React.FC<RangeSliderProps> = ({
   minBound,
   maxBound,
   step,
@@ -43,7 +43,7 @@ export const PriceRangeSlider: React.FC<PriceRangeSliderProps> = ({
   formatRange = (minVal, maxVal) => `${formatCompactPrice(minVal)} – ${formatCompactPrice(maxVal)}`,
   minAriaLabel = 'Precio mínimo',
   maxAriaLabel = 'Precio máximo',
-  className = 'min-w-[210px] sm:min-w-[260px]',
+  className = 'w-full sm:w-auto sm:min-w-[240px]',
 }) => {
   const safeMaxBound = Math.max(minBound + step, maxBound);
   const clampedMin = Math.max(minBound, Math.min(minValue, maxValue));

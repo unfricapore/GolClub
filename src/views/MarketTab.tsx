@@ -56,7 +56,7 @@ import { CurrencyInput } from '../components/CurrencyInput';
 import { CustomSelect } from '../components/CustomSelect';
 import { PlayerProgressionBadge } from '../components/PlayerProgressionBadge';
 import { PlayerStatusBadges } from '../components/PlayerStatusBadges';
-import { PriceRangeSlider } from '../components/PriceRangeSlider';
+import { RangeSlider } from '../components/RangeSlider';
 import { ClosedPackVisual } from '../components/packs/PackVisual';
 import { PACK_DEFINITIONS, PUBLIC_PACK_TYPES } from '../config/packBalance';
 
@@ -1018,12 +1018,13 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                   <span>Dentro de mi presupuesto</span>
                 </button>
 
-                <PriceRangeSlider
+                <RangeSlider
                   minBound={0}
                   maxBound={sliderMaxBound}
                   step={sliderStep}
                   minValue={effectiveMinPrice}
                   maxValue={effectiveMaxPrice}
+                  className="w-full sm:w-auto sm:min-w-[240px]"
                   onChange={(nextMin, nextMax) => {
                     setPriceRange([
                       nextMin <= 0 ? null : nextMin,
@@ -1032,7 +1033,7 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                   }}
                 />
 
-                <PriceRangeSlider
+                <RangeSlider
                   label="Rango de edad"
                   minAriaLabel="Edad mínima"
                   maxAriaLabel="Edad máxima"
@@ -1042,7 +1043,7 @@ export const MarketTab: React.FC<MarketTabProps> = ({
                   step={1}
                   minValue={effectiveMinAge}
                   maxValue={effectiveMaxAge}
-                  className="min-w-[180px] sm:min-w-[215px]"
+                  className="w-full sm:w-auto sm:min-w-[215px]"
                   onChange={(nextMin, nextMax) => {
                     setAgeRange([
                       nextMin <= minAgeBound ? null : nextMin,

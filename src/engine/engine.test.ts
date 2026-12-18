@@ -250,6 +250,7 @@ import {
   pickBestInjurySubstitute,
   REAL_MATCH_DURATION_MS,
   resolveEffectiveMatchLineup,
+  resolveMatchParticipantsForClub,
   rollMedicalIncident,
   rollStraightRedSuspensionRounds,
   simulateDeterministicMatch,
@@ -1144,7 +1145,7 @@ test('Country catalog, country-matched player names, nationality inference and r
   }
 });
 
-test('Arcade Mode: 3-friend Ready-Check rotates market + starts 1-min matches, then 2nd Ready-Check settles round with performance stats', () => {
+test('Arcade Mode: 3-friend single Ready-Check settles round, evolves performance stats, rotates market once, and advances to Round 2', () => {
   // 1. Create an Arcade league with 3 human friends and bots
   let lg = createNewLeagueLobby({
     leagueName: 'Liga Arcade Amigos',
@@ -1207,19 +1208,26 @@ test('Arcade Mode: 3-friend Ready-Check rotates market + starts 1-min matches, t
   assert.equal(unpackedMidPrep.gameMode, 'arcade');
   assert.deepEqual(unpackedMidPrep.arcadeReadyClubIds, [c1.id, c2.id]);
 
-  // Friend 3 clicks Ready -> 3/3! Market rotates + Round 1 matches kick off atomically
+  // Snapshot player stats before single Ready-Check settlement to verify performance-based stat evolution
+  const statsBefore = new Map(
+    lg.players.filter((p) => p.ownerClubId !== null).map((p) => [p.id, { ...p.stats }])
+  );
+
+  // Friend 3 clicks Ready -> 3/3! Single atomic Ready-Check simulates Round 1, settles, evolves stats, rotates market once, and advances to Round 2
   const kickoffMs = 50_000;
   lg = toggleArcadeReady(lg, c3.id, 'prep', 1, kickoffMs);
-  assert.equal(getArcadeRoundPhase(lg), 'live');
-  assert.deepEqual(lg.arcadeReadyClubIds, [], 'Ready list must reset after phase transition');
-  assert.equal(lg.marketBids.length, 0, 'Market bids must be resolved on prep -> live');
-  const round1Matches = lg.matches.filter((m) => m.season === 1 && m.round === 1);
-  assert.ok(round1Matches.length > 0 && round1Matches.every((m) => m.status === 'live'));
-  assert.ok(round1Matches.every((m) => m.scheduledAt === kickoffMs));
+  assert.equal(lg.currentRound, 2, 'Round 1 settles and advances directly to Round 2 when 3/3 confirm');
+  assert.equal(getArcadeRoundPhase(lg), 'prep');
+  assert.deepEqual(lg.arcadeReadyClubIds, [], 'Ready list must reset after round settlement');
+  assert.equal(lg.marketBids.length, 0, 'Market bids must be resolved after Round 1 settlement');
+  const settledR1 = lg.matches.filter((m) => m.season === 1 && m.round === 1);
+  assert.ok(settledR1.length > 0 && settledR1.every((m) => m.status === 'finished'));
 
-  // Stale phase guard: a late 'prep' ready click is ignored safely once 'live'
-  const stale = toggleArcadeReady(lg, c1.id, 'prep', 1, kickoffMs + 500);
-  assert.deepEqual(stale.arcadeReadyClubIds, []);
+  // Stale round guard: a late Round 1 'prep' or legacy 'live' ready click is ignored safely once on Round 2
+  const stalePrep = toggleArcadeReady(lg, c1.id, 'prep', 1, kickoffMs + 500);
+  assert.deepEqual(stalePrep.arcadeReadyClubIds, []);
+  const staleLive = toggleArcadeReady(lg, c1.id, 'live', 1, kickoffMs + 500);
+  assert.deepEqual(staleLive.arcadeReadyClubIds, []);
 
   // 2-minute Arcade synchronized clock check
   assert.equal(ARCADE_MATCH_DURATION_MS, 120_000);
@@ -1232,24 +1240,6 @@ test('Arcade Mode: 3-friend Ready-Check rotates market + starts 1-min matches, t
     getSynchronizedMatchMinute(kickoffMs, kickoffMs + 120_000, 1, ARCADE_MATCH_DURATION_MS),
     TOTAL_MATCH_MINUTES
   );
-
-  // Snapshot player stats before settlement to verify performance-based stat evolution
-  const statsBefore = new Map(
-    lg.players.filter((p) => p.ownerClubId !== null).map((p) => [p.id, { ...p.stats }])
-  );
-
-  // Phase 2: Post-match Ready-Check to settle Round 1
-  lg = toggleArcadeReady(lg, c1.id, 'live', 1, kickoffMs + 60_000);
-  lg = toggleArcadeReady(lg, c2.id, 'live', 1, kickoffMs + 60_500);
-  assert.equal(lg.currentRound, 1, 'Round must not settle until all 3 friends confirm');
-  assert.equal(lg.arcadeReadyClubIds?.length, 2);
-
-  lg = toggleArcadeReady(lg, c3.id, 'live', 1, kickoffMs + 61_000);
-  assert.equal(lg.currentRound, 2, 'Round 1 settles and advances to Round 2 when 3/3 confirm');
-  assert.equal(getArcadeRoundPhase(lg), 'prep');
-  assert.deepEqual(lg.arcadeReadyClubIds, []);
-  const settledR1 = lg.matches.filter((m) => m.season === 1 && m.round === 1);
-  assert.ok(settledR1.every((m) => m.status === 'finished'));
 
   // Verify at least one starter evolved (up or down) from match performance ratings
   let changedPlayers = 0;
@@ -1284,12 +1274,13 @@ test('Arcade Mode: 3-friend Ready-Check rotates market + starts 1-min matches, t
   const dipped = applyMatchPerformanceDeltaToPlayer(dc, 'atk', -1);
   assert.equal(dipped.stats.atk, Math.max(30, dc.stats.atk - 1));
 
-  // Admin force fallback & mode switch locked during active season (only editable in lobby/offseason)
-  const forcedLive = advanceArcadePhase(lg, 'prep', 2, kickoffMs + 120_000, true);
-  assert.equal(getArcadeRoundPhase(forcedLive), 'live');
-  const blockedMidSeason = setLeagueGameMode(forcedLive, 'classic');
+  // Admin force fallback advances Round 2 directly to Round 3 & mode switch locks mid-season
+  const forcedNext = advanceArcadePhase(lg, 'prep', 2, kickoffMs + 120_000, true);
+  assert.equal(forcedNext.currentRound, 3);
+  assert.equal(getArcadeRoundPhase(forcedNext), 'prep');
+  const blockedMidSeason = setLeagueGameMode(forcedNext, 'classic');
   assert.equal(blockedMidSeason.gameMode, 'arcade');
-  const switchedInOffseason = setLeagueGameMode({ ...forcedLive, status: 'offseason' }, 'classic');
+  const switchedInOffseason = setLeagueGameMode({ ...forcedNext, status: 'offseason' }, 'classic');
   assert.equal(switchedInOffseason.gameMode, 'classic');
   assert.deepEqual(switchedInOffseason.arcadeReadyClubIds, []);
 });
@@ -1310,7 +1301,6 @@ test('Player progression history tracks match, training, and aging deltas, caps 
   });
   lg = startLeagueSeason(lg);
   lg = advanceArcadePhase(lg, 'prep', 1, 10_000, false);
-  lg = advanceArcadePhase(lg, 'live', 1, 70_000, false);
 
   const evolvedAfterMatch = lg.players.filter(
     (p) => p.progression && p.progression.events.some((e) => e.source === 'match')
@@ -1588,27 +1578,25 @@ test('Arcade final-round requires Admin close after N/N Ready, mode switch locks
 
   // 4. Final round in Arcade Mode: N/N Ready holds without auto-closing until Admin confirms season close
   const [adminClub, friendClub] = getArcadeRequiredReadyClubs(lg);
-  // Jump to final round in 'live' phase
+  // Step straight to final round via single-step Ready-Check
   while (lg.currentRound < lg.totalRounds) {
     lg = advanceArcadePhase(lg, 'prep', lg.currentRound, Date.now(), true);
-    lg = advanceArcadePhase(lg, 'live', lg.currentRound, Date.now(), true);
   }
   assert.equal(lg.currentRound, lg.totalRounds);
-  lg = advanceArcadePhase(lg, 'prep', lg.currentRound, Date.now(), true);
-  assert.equal(getArcadeRoundPhase(lg), 'live');
+  assert.equal(getArcadeRoundPhase(lg), 'prep');
 
   // Both managers mark Ready on final round -> must NOT auto-close season
-  lg = toggleArcadeReady(lg, friendClub.id, 'live', lg.totalRounds);
+  lg = toggleArcadeReady(lg, friendClub.id, 'prep', lg.totalRounds);
   assert.equal(lg.status, 'active');
   assert.equal(lg.arcadeReadyClubIds?.length, 1);
 
-  lg = toggleArcadeReady(lg, adminClub.id, 'live', lg.totalRounds);
+  lg = toggleArcadeReady(lg, adminClub.id, 'prep', lg.totalRounds);
   assert.equal(lg.status, 'active', 'Final round must wait for explicit Admin close after N/N Ready');
   assert.equal(lg.currentSeason, 1);
   assert.equal(lg.arcadeReadyClubIds?.length, 2);
 
   // Admin explicitly closes Season 1 -> transitions cleanly to offseason + Season 2
-  lg = advanceArcadePhase(lg, 'live', lg.totalRounds, Date.now(), true);
+  lg = advanceArcadePhase(lg, 'prep', lg.totalRounds, Date.now(), true);
   assert.equal(lg.status, 'offseason');
   assert.equal(lg.currentSeason, 2);
   assert.deepEqual(lg.arcadeReadyClubIds, []);
@@ -2322,9 +2310,8 @@ test('Round-synced 1:1 training (Classic 1 & 2/day + Arcade), idempotency, pract
   arc = startLeagueSeason(arc);
   const arcClub = arc.clubs.find((c) => c.userId === 'u_a1')!;
   arc = toggleArcadeReady(arc, arcClub.id, 'prep', 1, 10_000);
-  assert.equal(getArcadeRoundPhase(arc), 'live');
-  arc = toggleArcadeReady(arc, arcClub.id, 'live', 1, 70_000);
   assert.equal(arc.currentRound, 2);
+  assert.equal(getArcadeRoundPhase(arc), 'prep');
   assert.equal(arc.lastSettledTrainingKey, 'T1-J1');
   assert.ok(
     !arc.feed.some((f) => f.message.includes('Penalizados (-1)')),
@@ -7611,11 +7598,11 @@ test('2.5D Match Director 30-match stress test: zero deadlocks, strict phase wat
   assert.ok(verifiedLateGoalMatches >= 5, 'Must include late 93\' injury-time goal stress matches');
 });
 
-test('Arcade Mode rotates market exactly once on prep Ready-Check (deterministic across retries) and NEVER rotates on match end', () => {
+test('Arcade Mode 1-Ready-Check settles round, rotates market exactly once (deterministic across retries), and performs 0 rotations on season close', () => {
   let lg = createNewLeagueLobby({
     leagueName: 'Liga Single Rotation',
     gameMode: 'arcade',
-    maxTeams: 4,
+    maxTeams: 10,
     matchesPerDay: 1,
     marketSize: 16,
     adminId: 'u_rot_1',
@@ -7662,10 +7649,16 @@ test('Arcade Mode rotates market exactly once on prep Ready-Check (deterministic
     'Market rotation on the same state must be deterministic (no preview vs server-commit mismatch)'
   );
 
-  // Market DID rotate once on prep -> live
+  // Single Ready-Check settles Round 1, rotates market once, clears Ready list, and advances directly to Round 2
   lg = evalA;
-  assert.equal(getArcadeRoundPhase(lg), 'live');
-  const marketAfterPrep = lg.players
+  assert.equal(lg.currentRound, 2);
+  assert.equal(getArcadeRoundPhase(lg), 'prep');
+  assert.deepEqual(lg.arcadeReadyClubIds, []);
+  assert.ok(
+    lg.matches.filter((m) => m.season === 1 && m.round === 1).every((m) => m.status === 'finished'),
+    'All Round 1 matches must be finished after single Ready-Check'
+  );
+  const marketAfterRound1 = lg.players
     .filter((p) => p.ownerClubId === null)
     .map((p) => `${p.id}:${p.name}:${p.ovr}`)
     .sort();
@@ -7675,51 +7668,43 @@ test('Arcade Mode rotates market exactly once on prep Ready-Check (deterministic
     'Market must rotate once when all managers confirm Ready'
   );
 
-  // Match ends and settles (live -> prep, Round 2) -> market MUST stay 100% identical (zero second rotation)
-  lg = toggleArcadeReady(lg, c1.id, 'live', 1, 70_000);
-  lg = toggleArcadeReady(lg, c2.id, 'live', 1, 71_000);
-  assert.equal(lg.currentRound, 2);
-  assert.equal(getArcadeRoundPhase(lg), 'prep');
-  const marketAfterMatchEnd = lg.players
-    .filter((p) => p.ownerClubId === null)
-    .map((p) => `${p.id}:${p.name}:${p.ovr}`)
-    .sort();
+  // Stale legacy 'live' or Round 1 calls are strict no-ops (zero second rotation)
+  const staleCall = toggleArcadeReady(lg, c1.id, 'live', 1, 70_000);
   assert.deepEqual(
-    marketAfterMatchEnd,
-    marketAfterPrep,
-    'Arcade match settlement must NOT rotate the market a second time'
+    staleCall.players.filter((p) => p.ownerClubId === null).map((p) => `${p.id}:${p.name}:${p.ovr}`).sort(),
+    marketAfterRound1,
+    'Stale legacy live Ready-Check must not rotate the market a second time'
   );
 
-  // Next round prep Ready-Check produces a fresh distinct market rotation
+  // Next round Ready-Check produces a fresh distinct market rotation and advances to Round 3
   lg = toggleArcadeReady(lg, c1.id, 'prep', 2, 80_000);
   lg = toggleArcadeReady(lg, c2.id, 'prep', 2, 81_000);
-  const marketAfterRound2Prep = lg.players
+  assert.equal(lg.currentRound, 3);
+  assert.equal(getArcadeRoundPhase(lg), 'prep');
+  const marketAfterRound2 = lg.players
     .filter((p) => p.ownerClubId === null)
     .map((p) => p.id)
     .sort();
   assert.notDeepEqual(
-    marketAfterRound2Prep,
+    marketAfterRound2,
     evalA.players.filter((p) => p.ownerClubId === null).map((p) => p.id).sort(),
     'Round 2 Ready-Check must produce a fresh distinct market rotation'
   );
 
-  // Play to final round -> season close in Arcade Mode also preserves the post-ready market
-  lg = advanceArcadePhase(lg, 'live', 2, 140_000, true);
+  // Play to final round -> season close in Arcade Mode performs 0 market rotations
   while (lg.currentRound < lg.totalRounds) {
     lg = advanceArcadePhase(lg, 'prep', lg.currentRound, 200_000 + lg.currentRound * 1000, true);
-    lg = advanceArcadePhase(lg, 'live', lg.currentRound, 260_000 + lg.currentRound * 1000, true);
   }
-  lg = advanceArcadePhase(lg, 'prep', lg.totalRounds, 500_000, true);
-  const finalRoundMarketAfterPrep = lg.players
+  const marketBeforeFinalClose = lg.players
     .filter((p) => p.ownerClubId === null)
     .map((p) => p.id)
     .sort();
-  lg = advanceArcadePhase(lg, 'live', lg.totalRounds, 560_000, true);
+  lg = advanceArcadePhase(lg, 'prep', lg.totalRounds, 560_000, true);
   assert.equal(lg.status, 'offseason');
   assert.deepEqual(
     lg.players.filter((p) => p.ownerClubId === null).map((p) => p.id).sort(),
-    finalRoundMarketAfterPrep,
-    'Final round season close in Arcade Mode must NOT rotate the market a second time'
+    marketBeforeFinalClose,
+    'Final round season close in Arcade Mode must perform 0 market rotations'
   );
 
   // Consecutive manual rotations in offseason still produce fresh distinct players each time
@@ -7727,7 +7712,7 @@ test('Arcade Mode rotates market exactly once on prep Ready-Check (deterministic
   const manual2 = resolveManualMarketAndRotate(manual1);
   assert.notDeepEqual(
     manual1.players.filter((p) => p.ownerClubId === null).map((p) => p.id).sort(),
-    finalRoundMarketAfterPrep,
+    marketBeforeFinalClose,
     'Manual offseason rotation #1 must generate fresh players'
   );
   assert.notDeepEqual(
@@ -7737,7 +7722,7 @@ test('Arcade Mode rotates market exactly once on prep Ready-Check (deterministic
   );
 });
 
-test('filterMarketPlayers filters accurately by minAge, maxAge, and combined age range', () => {
+test('filterMarketPlayers filters accurately by minAge, maxAge, combined age range, and (age ?? 24) fallback', () => {
   const baseMarket = generateDailyMarketPlayers(24, 'age_filter_seed');
   // Assign known ages spanning prospects, prime, and veterans
   const sampleAges = [18, 20, 22, 24, 27, 30, 33, 36];
@@ -7784,4 +7769,208 @@ test('filterMarketPlayers filters accurately by minAge, maxAge, and combined age
   });
   assert.equal(veteransOnly.length, 6);
   assert.ok(veteransOnly.every((p) => p.age >= 33));
+
+  // Defensive guard: partial payload with missing age defaults safely to 24
+  const missingAgePlayer = { ...players[0], id: 'p_missing_age', age: undefined as unknown as number };
+  const includesFallback = filterMarketPlayers([missingAgePlayer], {
+    line: 'ALL',
+    position: 'ALL',
+    tier: 'ALL',
+    withinBudgetOnly: false,
+    availableBudget: 99_000_000,
+    maxPrice: null,
+    minAge: 20,
+    maxAge: 28,
+  });
+  assert.equal(includesFallback.length, 1, 'Player without age must default to 24 and match 20-28 filter');
+
+  const excludesFallback = filterMarketPlayers([missingAgePlayer], {
+    line: 'ALL',
+    position: 'ALL',
+    tier: 'ALL',
+    withinBudgetOnly: false,
+    availableBudget: 99_000_000,
+    maxPrice: null,
+    minAge: 30,
+    maxAge: null,
+  });
+  assert.equal(excludesFallback.length, 0, 'Player without age (fallback 24) must not match minAge 30');
+});
+
+test('Same-round market signings NEVER play in Round N (Arcade & Classic) and resolveMatchParticipantsForClub preserves sold players & excludes new signings', () => {
+  // 1. Arcade Mode: winning bid placed before Round 1 Ready-Check
+  let arc = createNewLeagueLobby({
+    leagueName: 'Liga No Eligible Same Round',
+    gameMode: 'arcade',
+    maxTeams: 10,
+    matchesPerDay: 1,
+    marketSize: 16,
+    adminId: 'u_noel',
+    managerName: 'Rubén',
+    clubName: 'Invariante FC',
+    primaryColor: '#15803D',
+    secondaryColor: '#FFFFFF',
+  });
+  arc = startLeagueSeason(arc);
+  const myClub = arc.clubs.find((c) => c.userId === 'u_noel')!;
+  const targetSigning = arc.players
+    .filter((p) => p.ownerClubId === null)
+    .sort((a, b) => b.ovr - a.ovr)[0];
+  assert.ok(targetSigning, 'Market must have at least one free agent');
+
+  // Ensure human club has enough budget and wins the blind auction unambiguously
+  arc = {
+    ...arc,
+    clubs: arc.clubs.map((c) => (c.id === myClub.id ? { ...c, budget: 50_000_000 } : c)),
+  };
+  arc = placeBlindMarketBid(arc, myClub.id, targetSigning.id, Math.max(targetSigning.marketValue * 2, 10_000_000));
+
+  // Single Ready-Check settles Round 1 FIRST, then resolves market & awards targetSigning for Round 2
+  arc = toggleArcadeReady(arc, myClub.id, 'prep', 1, 50_000);
+  assert.equal(arc.currentRound, 2);
+
+  const signedPlayer = arc.players.find((p) => p.id === targetSigning.id)!;
+  assert.equal(signedPlayer.ownerClubId, myClub.id, 'Winning bid must award player to club for Round N+1');
+
+  const r1Match = arc.matches.find(
+    (m) => m.season === 1 && m.round === 1 && (m.homeClubId === myClub.id || m.awayClubId === myClub.id)
+  )!;
+  assert.equal(r1Match.status, 'finished');
+  const mySide: 'home' | 'away' = r1Match.homeClubId === myClub.id ? 'home' : 'away';
+  const sideLineup = mySide === 'home' ? r1Match.lineups?.home ?? [] : r1Match.lineups?.away ?? [];
+  assert.ok(!sideLineup.includes(targetSigning.id), 'New signing must NOT appear in Round N lineup');
+  assert.ok(
+    !(r1Match.analytics?.playerRatings ?? []).some((r) => r.playerId === targetSigning.id),
+    'New signing must NOT appear in Round N playerRatings (not even as an injury sub)'
+  );
+  assert.ok(
+    !(r1Match.timeline ?? []).some(
+      (ev) =>
+        ev.playerId === targetSigning.id ||
+        ev.assistPlayerId === targetSigning.id ||
+        ev.subInPlayerId === targetSigning.id
+    ),
+    'New signing must NOT appear anywhere in Round N match timeline'
+  );
+
+  // Visual integrity: resolveMatchParticipantsForClub excludes the new Round N+1 signing
+  // AND preserves a Round N starter even if sold to another club or purged from league.players
+  const myClubAfter = arc.clubs.find((c) => c.id === myClub.id)!;
+  const participantsAfterMarket = resolveMatchParticipantsForClub(r1Match, mySide, myClubAfter, arc.players);
+  assert.ok(
+    !participantsAfterMarket.some((p) => p.id === targetSigning.id),
+    'MatchSimulatorModal participants must never leak a Round N+1 signing into Round N playback'
+  );
+
+  const soldStarterId = sideLineup[0];
+  assert.ok(soldStarterId, 'Round 1 lineup must contain a starter');
+  const purgedLeaguePlayers = arc.players.filter((p) => p.id !== soldStarterId);
+  const participantsWithPurgedStarter = resolveMatchParticipantsForClub(
+    r1Match,
+    mySide,
+    myClubAfter,
+    purgedLeaguePlayers
+  );
+  assert.ok(
+    participantsWithPurgedStarter.some((p) => p.id === soldStarterId),
+    'MatchSimulatorModal participants must synthesize fallback player from match report if a Round N starter was sold/purged'
+  );
+
+  // 2. Classic Mode: winning bid placed before completeCurrentRound also NEVER plays in Round 1
+  let cls = createNewLeagueLobby({
+    leagueName: 'Liga Clásica No Eligible',
+    gameMode: 'classic',
+    maxTeams: 10,
+    matchesPerDay: 1,
+    marketSize: 16,
+    adminId: 'u_cls_noel',
+    managerName: 'Rubén',
+    clubName: 'Clásico FC',
+    primaryColor: '#15803D',
+    secondaryColor: '#FFFFFF',
+  });
+  cls = startLeagueSeason(cls);
+  const clsClub = cls.clubs.find((c) => c.userId === 'u_cls_noel')!;
+  const clsTarget = cls.players.filter((p) => p.ownerClubId === null).sort((a, b) => b.ovr - a.ovr)[0];
+  cls = {
+    ...cls,
+    clubs: cls.clubs.map((c) => (c.id === clsClub.id ? { ...c, budget: 50_000_000 } : c)),
+  };
+  cls = placeBlindMarketBid(cls, clsClub.id, clsTarget.id, Math.max(clsTarget.marketValue * 2, 10_000_000));
+  cls = completeCurrentRound(cls);
+
+  const clsSigned = cls.players.find((p) => p.id === clsTarget.id)!;
+  assert.equal(clsSigned.ownerClubId, clsClub.id);
+  const clsR1 = cls.matches.find(
+    (m) => m.season === 1 && m.round === 1 && (m.homeClubId === clsClub.id || m.awayClubId === clsClub.id)
+  )!;
+  const clsLineup = clsR1.homeClubId === clsClub.id ? clsR1.lineups?.home ?? [] : clsR1.lineups?.away ?? [];
+  assert.ok(!clsLineup.includes(clsTarget.id), 'Classic Mode new signing must NOT appear in Round N lineup');
+  assert.ok(
+    !(clsR1.analytics?.playerRatings ?? []).some((r) => r.playerId === clsTarget.id),
+    'Classic Mode new signing must NOT appear in Round N playerRatings'
+  );
+});
+
+test('1-human Arcade league settles normal rounds and final round in 1 single Ready click without deadlock', () => {
+  let lg = createNewLeagueLobby({
+    leagueName: 'Liga Demo Solo',
+    gameMode: 'arcade',
+    maxTeams: 10,
+    matchesPerDay: 1,
+    marketSize: 12,
+    adminId: 'u_solo',
+    managerName: 'Solo',
+    clubName: 'Solo CF',
+    primaryColor: '#15803D',
+    secondaryColor: '#FFFFFF',
+  });
+  lg = startLeagueSeason(lg);
+  const soloClub = lg.clubs.find((c) => c.userId === 'u_solo')!;
+
+  // Step through entire season with 1 click per round
+  const totalRounds = lg.totalRounds;
+  for (let r = 1; r <= totalRounds; r++) {
+    assert.equal(lg.currentRound, r);
+    assert.equal(lg.status, 'active');
+    lg = toggleArcadeReady(lg, soloClub.id, 'prep', r, 10_000 + r * 1000);
+  }
+  assert.equal(lg.status, 'offseason', '1-human Arcade final round must close directly to offseason in 1 click');
+  assert.equal(lg.currentSeason, 2);
+  assert.deepEqual(lg.arcadeReadyClubIds, []);
+});
+
+test('migrateLeagueState recovers legacy Arcade leagues saved mid-old-live phase back to prep cleanly', () => {
+  let lg = createNewLeagueLobby({
+    leagueName: 'Liga Legacy Live Arcade',
+    gameMode: 'arcade',
+    maxTeams: 10,
+    matchesPerDay: 1,
+    marketSize: 12,
+    adminId: 'u_leg_live',
+    managerName: 'Rubén',
+    clubName: 'Legacy FC',
+    primaryColor: '#15803D',
+    secondaryColor: '#FFFFFF',
+  });
+  lg = startLeagueSeason(lg);
+  const myClub = lg.clubs.find((c) => c.userId === 'u_leg_live')!;
+
+  // Simulate a legacy Arcade league saved mid-old-'live' phase with partial ready list
+  const stuckLiveState: LeagueState = {
+    ...lg,
+    arcadeReadyClubIds: [myClub.id],
+    matches: lg.matches.map((m) =>
+      m.season === 1 && m.round === 1 ? { ...m, status: 'live' as const } : m
+    ),
+  };
+
+  const recovered = migrateLeagueState(stuckLiveState);
+  assert.equal(recovered.currentRound, 1, 'Current round must be preserved');
+  assert.equal(getArcadeRoundPhase(recovered), 'prep', 'Legacy Arcade live phase must migrate back to prep');
+  assert.deepEqual(recovered.arcadeReadyClubIds, [], 'Legacy ready list must be cleared on migration');
+  assert.ok(
+    recovered.matches.filter((m) => m.season === 1 && m.round === 1).every((m) => m.status === 'scheduled'),
+    'Legacy unsettled live matches in Arcade must reset cleanly to scheduled'
+  );
 });

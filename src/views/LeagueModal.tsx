@@ -1254,7 +1254,7 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                       Modo Arcade (Entre Amigos)
                     </div>
                     <p className="text-[11px] text-[var(--text-secondary)] mt-1 leading-snug">
-                      Ready-Check para rotar mercado y jugar (
+                      1 solo Listo por jornada para jugar y rotar mercado (
                       {getMatchDurationMinutesLabel({ gameMode: 'arcade', matchVisualMode })}). Sin
                       minijuegos: los stats suben o bajan según rendimiento.
                     </p>

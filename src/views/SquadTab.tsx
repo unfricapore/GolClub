@@ -2072,12 +2072,15 @@ export const SquadTab: React.FC<SquadTabProps> = ({
                                   : `Poner a ${p.name} en venta`
                               }
                               aria-pressed={p.isForSale}
-                              className={`inline-flex items-center justify-center px-2 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${p.isForSale
+                              className={`inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${p.isForSale
                                 ? 'tier-ovr-bronze hover:opacity-90'
                                 : 'bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-[var(--border-subtle)]'
                                 }`}
                             >
-                              <Tag className="w-4 h-4 shrink-0" />
+                              <Tag className="w-3.5 h-3.5 shrink-0" />
+                              {p.isForSale && (
+                                <span className="text-[11px] font-bold leading-none">En venta</span>
+                              )}
                             </button>
                           </div>
                         </td>

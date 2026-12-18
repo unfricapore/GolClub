@@ -2418,3 +2418,124 @@ export function buildReplayTimelineForMatch(
     };
   });
 }
+
+/**
+ * Resolves the exact list of `Player` participants for one side (`home` or `away`) of a match.
+ * - For `scheduled` matches (Previa): returns the club's current squad.
+ * - For `live` or `finished` matches: builds participants strictly from the recorded
+ *   `match.lineups`, `match.analytics.playerRatings`, and `match.timeline`, searching across ALL
+ *   league players (so a player sold or transferred right after the match still renders with their
+ *   real avatar/nationality/name) and synthesizing a deterministic fallback from `playerRatings` /
+ *   `timeline` if the player was purged/retired. Never leaks new post-match signings into a
+ *   previously played match!
+ */
+export function resolveMatchParticipantsForClub(
+  match: MatchRecord,
+  side: 'home' | 'away',
+  club: Club,
+  allLeaguePlayers: Player[]
+): Player[] {
+  if (match.status === 'scheduled') {
+    return allLeaguePlayers.filter((p) => p.ownerClubId === club.id);
+  }
+
+  const byId = new Map<string, Player>();
+  for (const p of allLeaguePlayers) {
+    byId.set(p.id, p);
+  }
+
+  const orderedIds: string[] = [];
+  const seenIds = new Set<string>();
+  const addId = (id: string | null | undefined) => {
+    if (!id || seenIds.has(id)) return;
+    seenIds.add(id);
+    orderedIds.push(id);
+  };
+
+  // 1. Exact starting XI recorded on the match
+  const recordedLineup = match.lineups?.[side];
+  if (Array.isArray(recordedLineup)) {
+    for (const id of recordedLineup) addId(id);
+  }
+
+  // 2. All rated participants for this club (covers starters + injury auto-substitutes)
+  const ratingsByPlayerId = new Map<string, MatchPlayerRating>();
+  if (match.analytics?.playerRatings) {
+    for (const r of match.analytics.playerRatings) {
+      if (r.clubId === club.id) {
+        ratingsByPlayerId.set(r.playerId, r);
+        addId(r.playerId);
+      }
+    }
+  }
+
+  // 3. Any additional participants referenced in the match timeline
+  const timelineNameById = new Map<string, string>();
+  const timelinePosById = new Map<string, Position>();
+  for (const ev of match.timeline) {
+    if (ev.team === side) {
+      if (ev.playerId) {
+        addId(ev.playerId);
+        if (ev.playerName) timelineNameById.set(ev.playerId, ev.playerName);
+      }
+      if (ev.assistPlayerId) {
+        addId(ev.assistPlayerId);
+        if (ev.assistPlayerName) timelineNameById.set(ev.assistPlayerId, ev.assistPlayerName);
+      }
+      if (ev.subInPlayerId) {
+        addId(ev.subInPlayerId);
+      }
+    } else if (ev.team !== 'neutral' && ev.keeperId) {
+      addId(ev.keeperId);
+      if (ev.keeperName) timelineNameById.set(ev.keeperId, ev.keeperName);
+      timelinePosById.set(ev.keeperId, 'POR');
+    }
+  }
+
+  // Legacy fallback if a forfeit or ancient match had no recorded participant IDs
+  if (orderedIds.length === 0) {
+    return allLeaguePlayers.filter((p) => p.ownerClubId === club.id);
+  }
+
+  const formationSlots = (FORMATIONS[club.tactics.formation] ?? FORMATIONS['4-4-2']).slots;
+  const slotPosById = new Map<string, Position>();
+  if (Array.isArray(recordedLineup)) {
+    recordedLineup.forEach((id, idx) => {
+      if (id && formationSlots[idx]) slotPosById.set(id, formationSlots[idx].position);
+    });
+  }
+
+  return orderedIds.map((id) => {
+    const livePlayer = byId.get(id);
+    if (livePlayer) return livePlayer;
+
+    const rating = ratingsByPlayerId.get(id);
+    const pos: Position =
+      rating?.position ?? slotPosById.get(id) ?? timelinePosById.get(id) ?? 'MC';
+    const name = rating?.name ?? timelineNameById.get(id) ?? 'Jugador';
+    const fallbackOvr = rating?.ovr ?? 62;
+    return {
+      id,
+      ownerClubId: club.id,
+      name,
+      position: pos,
+      nationality: rating?.nationality ?? 'ES',
+      age: rating?.age ?? 24,
+      avatarSeed: rating?.avatarSeed ?? `match_arch_${id}`,
+      stats: {
+        gk: pos === 'POR' ? fallbackOvr : 40,
+        def: fallbackOvr,
+        pas: fallbackOvr,
+        dri: fallbackOvr,
+        atk: fallbackOvr,
+      },
+      ovr: fallbackOvr,
+      tier: rating?.tier ?? 'silver',
+      marketValue: 500_000,
+      seasonSalary: 100_000,
+      stamina: 80,
+      isForSale: false,
+      cpuOfferAmount: null,
+    };
+  });
+}

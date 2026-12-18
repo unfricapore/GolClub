@@ -127,6 +127,7 @@ import { SquadTab } from './views/SquadTab';
 import {
   getMatchDurationMinutesLabel,
   getMatchVisualMode,
+  resolveMatchParticipantsForClub,
 } from './engine/matchSimulator';
 import { TrainingTab } from './views/TrainingTab';
 import { MarketTab } from './views/MarketTab';
@@ -229,8 +230,11 @@ export default function App() {
   const [activeMinigame, setActiveMinigame] = useState<MinigameType | null>(null);
   const [activeMatchModal, setActiveMatchModal] = useState<{
     matchId: string;
-    mode: 'default' | 'replay';
+    mode: 'default' | 'replay' | 'broadcast';
   } | null>(null);
+  const activeMatchModalRef = useRef(activeMatchModal);
+  activeMatchModalRef.current = activeMatchModal;
+  const pendingSeasonEndToastRef = useRef<string | null>(null);
   const [nowMs, setNowMs] = useState(() => getTrustedNow());
   const [spoilerFreeEnabled, setSpoilerFreeEnabled] = useState(false);
   const [seenMatchIds, setSeenMatchIds] = useState<Set<string>>(() => new Set());
@@ -1636,7 +1640,7 @@ export default function App() {
     const raw = activeLeague.matches.find((m) => m.id === activeMatchModal.matchId) ?? null;
     if (!raw) return null;
     if (
-      activeMatchModal.mode !== 'replay' &&
+      activeMatchModal.mode === 'default' &&
       !user?.isDemo &&
       !isArcade &&
       raw.status === 'scheduled' &&
@@ -1740,8 +1744,9 @@ export default function App() {
 
   const prevArcadeSnapRef = useRef<{
     leagueId: string;
+    season: number;
     round: number;
-    phase: string;
+    status: LeagueState['status'];
     readyCount: number;
   } | null>(null);
 
@@ -1753,32 +1758,53 @@ export default function App() {
     const prev = prevArcadeSnapRef.current;
     const cur = {
       leagueId: activeLeague.id,
+      season: activeLeague.currentSeason,
       round: activeLeague.currentRound,
-      phase: arcadePhase,
+      status: activeLeague.status,
       readyCount: arcadeReadyClubIds.length,
     };
     prevArcadeSnapRef.current = cur;
 
     if (!prev || prev.leagueId !== cur.leagueId) return;
 
-    if (prev.phase === 'prep' && cur.phase === 'live') {
-      sfx.whistle();
-      showToast(
-        'info',
-        `¡Todos listos! Mercado rotado y Jornada ${cur.round} en juego (${getMatchDurationMinutesLabel(activeLeague)} · Modo Arcade).`
-      );
-    } else if (prev.phase === 'live' && (cur.phase === 'prep' || cur.round > prev.round || activeLeague.status === 'offseason')) {
-      sfx.score();
-      showToast(
-        'info',
-        activeLeague.status === 'offseason'
-          ? `¡Temporada finalizada! Premios repartidos y evolución de stats aplicada.`
-          : `¡Jornada ${prev.round} liquidada! Stats actualizados y Jornada ${cur.round} lista para preparar.`
-      );
-    } else if (prev.phase === cur.phase && cur.readyCount > prev.readyCount) {
+    const roundAdvanced =
+      prev.status === 'active' &&
+      (cur.round > prev.round || cur.status === 'offseason');
+
+    if (roundAdvanced) {
+      const finishedMatch = myClub
+        ? activeLeague.matches.find(
+            (m) =>
+              m.season === prev.season &&
+              m.round === prev.round &&
+              m.status === 'finished' &&
+              (m.homeClubId === myClub.id || m.awayClubId === myClub.id)
+          )
+        : undefined;
+
+      const curModal = activeMatchModalRef.current;
+      const shouldAutoOpen =
+        Boolean(finishedMatch) &&
+        (curModal === null ||
+          (curModal.matchId === finishedMatch!.id && curModal.mode === 'default'));
+
+      if (shouldAutoOpen && finishedMatch) {
+        sfx.whistle();
+        setActiveMatchModal({ matchId: finishedMatch.id, mode: 'broadcast' });
+        if (cur.status === 'offseason') {
+          pendingSeasonEndToastRef.current = `¡Fin de la Temporada ${prev.season}! Premios repartidos y pretemporada abierta.`;
+        }
+      } else if (cur.status === 'offseason') {
+        sfx.score();
+        showToast(
+          'info',
+          `¡Fin de la Temporada ${prev.season}! Premios repartidos y pretemporada abierta.`
+        );
+      }
+    } else if (cur.readyCount > prev.readyCount) {
       sfx.uiClick();
     }
-  }, [activeLeague, arcadePhase, arcadeReadyClubIds.length, isArcade, showToast]);
+  }, [activeLeague, arcadeReadyClubIds.length, isArcade, myClub, showToast]);
 
   const arcadeReadySet = useMemo(
     () => new Set(arcadeReadyClubIds),
@@ -1795,34 +1821,16 @@ export default function App() {
       const lg = activeLeagueRef.current;
       if (!lg || !myClub || lg.gameMode !== 'arcade') return;
       const expectedRound = lg.currentRound;
-      const myCurrentMatch = lg.matches.find(
-        (m) =>
-          m.season === lg.currentSeason &&
-          m.round === expectedRound &&
-          (m.homeClubId === myClub.id || m.awayClubId === myClub.id)
-      );
 
-      void (async () => {
-        const ok = await mutateActiveLeague(
-          (cur) => toggleArcadeReady(cur, myClub.id, phase, expectedRound, getTrustedNow()),
-          {
-            conflictMode: 'merge_retry',
-            optimistic: false,
-            actionKey: 'arcade_ready',
-            actionName: `arcade_ready_${phase}`,
-          }
-        );
-        if (!ok || phase !== 'prep' || !myCurrentMatch) return;
-        const committed =
-          confirmedLeaguesRef.current.get(lg.id) ?? activeLeagueRef.current;
-        if (
-          committed &&
-          committed.currentRound === expectedRound &&
-          getArcadeRoundPhase(committed) === 'live'
-        ) {
-          setActiveMatchModal({ matchId: myCurrentMatch.id, mode: 'default' });
+      void mutateActiveLeague(
+        (cur) => toggleArcadeReady(cur, myClub.id, phase, expectedRound, getTrustedNow()),
+        {
+          conflictMode: 'merge_retry',
+          optimistic: false,
+          actionKey: 'arcade_ready',
+          actionName: `arcade_ready_${phase}`,
         }
-      })();
+      );
     },
     [mutateActiveLeague, myClub]
   );
@@ -1832,26 +1840,15 @@ export default function App() {
       const lg = activeLeagueRef.current;
       if (!lg || !myClub || lg.gameMode !== 'arcade') return;
       const expectedRound = lg.currentRound;
-      const myCurrentMatch = lg.matches.find(
-        (m) =>
-          m.season === lg.currentSeason &&
-          m.round === expectedRound &&
-          (m.homeClubId === myClub.id || m.awayClubId === myClub.id)
-      );
-      void (async () => {
-        const ok = await mutateActiveLeague(
-          (cur) => advanceArcadePhase(cur, phase, expectedRound, getTrustedNow(), true),
-          {
-            conflictMode: 'strict_conflict',
-            requireAdmin: true,
-            actionKey: 'arcade_force',
-            actionName: `arcade_force_${phase}`,
-          }
-        );
-        if (ok && phase === 'prep' && myCurrentMatch) {
-          setActiveMatchModal({ matchId: myCurrentMatch.id, mode: 'default' });
+      void mutateActiveLeague(
+        (cur) => advanceArcadePhase(cur, phase, expectedRound, getTrustedNow(), true),
+        {
+          conflictMode: 'strict_conflict',
+          requireAdmin: true,
+          actionKey: 'arcade_force',
+          actionName: `arcade_force_${phase}`,
         }
-      })();
+      );
     },
     [mutateActiveLeague, myClub]
   );
@@ -1947,9 +1944,8 @@ export default function App() {
 
   const countdownLabel = useMemo(() => {
     if (isArcade) {
-      if (arcadePhase === 'live') return `En juego · ${getMatchDurationMinutesLabel(activeLeague)}`;
       if (arcadePhase === 'prep') {
-        return `Ready-Check · ${arcadeReadyClubIds.length}/${arcadeRequiredClubs.length}`;
+        return `Listo · ${arcadeReadyClubIds.length}/${arcadeRequiredClubs.length}`;
       }
       return 'Pretemporada';
     }
@@ -1997,17 +1993,27 @@ export default function App() {
   );
   const homePlayersForModal = useMemo(
     () =>
-      activeLeague && homeClubForModal
-        ? activeLeague.players.filter((p) => p.ownerClubId === homeClubForModal.id)
+      activeLeague && activeMatchObj && homeClubForModal
+        ? resolveMatchParticipantsForClub(
+            activeMatchObj,
+            'home',
+            homeClubForModal,
+            activeLeague.players
+          )
         : [],
-    [activeLeague, homeClubForModal]
+    [activeLeague, activeMatchObj, homeClubForModal]
   );
   const awayPlayersForModal = useMemo(
     () =>
-      activeLeague && awayClubForModal
-        ? activeLeague.players.filter((p) => p.ownerClubId === awayClubForModal.id)
+      activeLeague && activeMatchObj && awayClubForModal
+        ? resolveMatchParticipantsForClub(
+            activeMatchObj,
+            'away',
+            awayClubForModal,
+            activeLeague.players
+          )
         : [],
-    [activeLeague, awayClubForModal]
+    [activeLeague, activeMatchObj, awayClubForModal]
   );
 
   // Loading state while auth initializes
@@ -2381,16 +2387,16 @@ export default function App() {
           </div>
         </section>
 
-        {/* Persistent Arcade Ready-Check Bar (visible on every tab while league is active) */}
+        {/* Persistent Arcade Ready-Check Bar (1 single Ready per round, visible on every tab while league is active) */}
         {isArcade &&
           activeLeague.status === 'active' &&
-          (arcadePhase === 'prep' || arcadePhase === 'live') && (() => {
+          arcadePhase === 'prep' && (() => {
             const amIReady = arcadeReadySet.has(myClub.id);
             const readyCount = arcadeReadyClubIds.length;
             const totalRequired = arcadeRequiredClubs.length;
-            const isFinalClosePhase = isArcadeFinalRound && arcadePhase === 'live';
+            const isFinalClosePhase = isArcadeFinalRound && totalRequired > 1;
             const allReadyForSeasonClose =
-              isFinalClosePhase && totalRequired > 0 && readyCount >= totalRequired;
+              isFinalClosePhase && readyCount >= totalRequired;
             return (
               <section
                 aria-label="Ready-Check Modo Arcade"
@@ -2403,15 +2409,13 @@ export default function App() {
                     ARCADE · J{activeLeague.currentRound}
                   </span>
                   <span className="text-[11px] sm:text-xs text-[var(--text-secondary)]">
-                    {arcadePhase === 'prep'
-                      ? `Listos para rotar mercado e iniciar partido (${getMatchDurationMinutesLabel(activeLeague)}):`
-                      : allReadyForSeasonClose
-                        ? isLeagueAdmin
-                          ? `¡Todos listos! Cierra la Temporada ${activeLeague.currentSeason} para repartir premios:`
-                          : `¡Todos listos! Esperando a que el administrador cierre la Temporada ${activeLeague.currentSeason}:`
-                        : isFinalClosePhase
-                          ? `Última jornada · Confirmad para cerrar la Temporada ${activeLeague.currentSeason}:`
-                          : 'Listos para liquidar jornada y aplicar stats:'}
+                    {allReadyForSeasonClose
+                      ? isLeagueAdmin
+                        ? `¡Todos listos! Cierra la Temporada ${activeLeague.currentSeason} para jugar la última jornada y repartir premios:`
+                        : `¡Todos listos! Esperando a que el administrador cierre la Temporada ${activeLeague.currentSeason}:`
+                      : isFinalClosePhase
+                        ? `Última jornada (${getMatchDurationMinutesLabel(activeLeague)}) · Confirmad para cerrar la Temporada ${activeLeague.currentSeason}:`
+                        : `Listos para jugar la Jornada ${activeLeague.currentRound} (${getMatchDurationMinutesLabel(activeLeague)}) y rotar mercado:`}
                   </span>
                   <div className="flex flex-wrap items-center gap-1 sm:gap-1.5">
                     {arcadeRequiredClubs.map((club) => {
@@ -2437,7 +2441,7 @@ export default function App() {
                   <button
                     type="button"
                     disabled={Boolean(busyAction)}
-                    onClick={() => handleToggleArcadeReady(arcadePhase)}
+                    onClick={() => handleToggleArcadeReady('prep')}
                     data-testid="arcade-ready-btn"
                     className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3 sm:px-3.5 py-2 sm:py-1.5 min-h-[38px] sm:min-h-0 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
                       busyAction
@@ -2450,17 +2454,15 @@ export default function App() {
                     <Check className="w-3.5 h-3.5" />
                     {amIReady
                       ? `Listo (${readyCount}/${totalRequired}) · Cancelar`
-                      : arcadePhase === 'prep'
-                        ? `Estoy Listo (${readyCount}/${totalRequired})`
-                        : isFinalClosePhase
-                          ? `Confirmar cierre (${readyCount}/${totalRequired})`
-                          : `Liquidar J${activeLeague.currentRound} (${readyCount}/${totalRequired})`}
+                      : isFinalClosePhase
+                        ? `Confirmar cierre (${readyCount}/${totalRequired})`
+                        : `Estoy Listo (${readyCount}/${totalRequired})`}
                   </button>
                   {isLeagueAdmin && allReadyForSeasonClose && (
                     <button
                       type="button"
                       disabled={Boolean(busyAction)}
-                      onClick={() => handleAdminForceArcadePhase('live')}
+                      onClick={() => handleAdminForceArcadePhase('prep')}
                       data-testid="arcade-close-season-btn"
                       className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-2 sm:py-1.5 min-h-[38px] sm:min-h-0 rounded-lg text-xs font-semibold whitespace-nowrap ${
                         busyAction
@@ -2476,13 +2478,13 @@ export default function App() {
                     <button
                       type="button"
                       disabled={Boolean(busyAction)}
-                      onClick={() => handleAdminForceArcadePhase(arcadePhase)}
+                      onClick={() => handleAdminForceArcadePhase('prep')}
                       className={`inline-flex items-center justify-center gap-1 px-2.5 py-2 sm:py-1.5 min-h-[38px] sm:min-h-0 rounded-lg text-[11px] font-semibold border border-[#F5C84B] dark:border-[#F5C542]/55 text-[#854D0E] dark:text-[#FDE047] whitespace-nowrap ${
                         busyAction
                           ? 'opacity-60 cursor-not-allowed bg-[#FEF3C7]/50'
                           : 'bg-[#FEF3C7] hover:bg-[#FDE68A] dark:bg-[#EAB308]/20 dark:hover:bg-[#EAB308]/30 cursor-pointer'
                       }`}
-                      title="Forzar avance sin esperar al resto de mánagers (Admin)"
+                      title="Forzar avance de jornada sin esperar al resto de mánagers (Admin)"
                     >
                       <FastForward className="w-3 h-3" />
                       Forzar
@@ -2955,7 +2957,15 @@ export default function App() {
               actionKey: 'settle_round',
             })
           }
-          onClose={() => setActiveMatchModal(null)}
+          onClose={() => {
+            setActiveMatchModal(null);
+            if (pendingSeasonEndToastRef.current) {
+              const msg = pendingSeasonEndToastRef.current;
+              pendingSeasonEndToastRef.current = null;
+              sfx.score();
+              showToast('info', msg);
+            }
+          }}
         />
       )}
       {/* Club Mailbox Modal (Pixel Art 32-bit, localStorage read state) */}
