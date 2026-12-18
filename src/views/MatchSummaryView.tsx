@@ -92,9 +92,7 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
 }) => {
   const [summaryTab, setSummaryTab] = useState<'stats' | 'ratings'>('stats');
   const isSettling = busyAction === 'settle_round';
-  const arcadeSettleActive = Boolean(
-    !isReadOnlyReplay && isArcade && !settledClicked && arcadeReady && arcadeReady.phase === 'live'
-  );
+  const arcadeSettleActive = false;
   const arcadeReadySet = useMemo(
     () => new Set(arcadeReady?.readyClubIds ?? []),
     [arcadeReady?.readyClubIds]
@@ -442,9 +440,9 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
             <p className="text-xs text-[#9BB0A4]">
               {isReadOnlyReplay
                 ? `Reproducción en diferido (solo lectura) · Acta oficial de la Jornada ${match.round}.`
-                : settledClicked
+                : settledClicked || isArcade
                   ? isArcade
-                    ? 'Jornada liquidada: puntos, economía y evolución de stats por rendimiento aplicados.'
+                    ? 'Jornada liquidada automáticamente: puntos, economía, mercado y evolución de stats aplicados.'
                     : 'Jornada liquidada: puntos, taquilla, patrocinadores y salarios aplicados.'
                   : arcadeSettleActive && arcadeReady?.isFinalRound
                     ? totalRequired > 0 && readyCount >= totalRequired
@@ -518,7 +516,7 @@ export const MatchSummaryView: React.FC<MatchSummaryViewProps> = ({
                 )}
               </div>
             );
-          })() : !isReadOnlyReplay && !settledClicked && canSettle ? (
+          })() : !isReadOnlyReplay && !isArcade && !settledClicked && canSettle ? (
           <button
             type="button"
             disabled={Boolean(busyAction)}

@@ -531,43 +531,64 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
                         )}
 
                         <div className="flex flex-1 sm:flex-none flex-wrap items-center justify-end gap-2 sm:gap-2.5">
-                          {arcadePrepActive && arcadeReady ? (
-                            <>
-                              <button
-                                type="button"
-                                disabled={Boolean(busyAction)}
-                                onClick={() => arcadeReady.onToggleReady('prep')}
-                                className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2.5 min-h-[42px] sm:min-h-0 text-xs sm:text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
-                                  busyAction
-                                    ? 'opacity-65 cursor-not-allowed bg-[#1F3429] text-[#9BB0A4]'
-                                    : amIReady
-                                      ? 'bg-[#14532D] hover:bg-[#166534] border border-[#4ADE80]/60 text-[#DCFCE7]'
-                                      : 'bg-[#15803D] hover:bg-[#16A34A] text-white'
-                                }`}
-                              >
-                                <Check className="w-4 h-4 shrink-0" />
-                                {amIReady
-                                  ? `Listo (${readyCount}/${totalRequired})`
-                                  : `Estoy Listo (${readyCount}/${totalRequired})`}
-                              </button>
-                              {isAdmin && totalRequired > 1 && (
+                          {arcadePrepActive && arcadeReady ? (() => {
+                            const isFinalClose = arcadeReady.isFinalRound && totalRequired > 1;
+                            const allReadyForClose = isFinalClose && readyCount >= totalRequired;
+                            return (
+                              <>
                                 <button
                                   type="button"
                                   disabled={Boolean(busyAction)}
-                                  onClick={() => arcadeReady.onAdminForce('prep')}
-                                  className={`inline-flex items-center justify-center gap-1.5 px-3 sm:px-3.5 py-2.5 min-h-[42px] sm:min-h-0 text-[#854D0E] text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                                  onClick={() => arcadeReady.onToggleReady('prep')}
+                                  className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2.5 min-h-[42px] sm:min-h-0 text-xs sm:text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
                                     busyAction
-                                      ? 'bg-[#FEF3C7]/60 opacity-65 cursor-not-allowed'
-                                      : 'bg-[#FEF3C7] hover:bg-[#FDE68A] cursor-pointer'
+                                      ? 'opacity-65 cursor-not-allowed bg-[#1F3429] text-[#9BB0A4]'
+                                      : amIReady
+                                        ? 'bg-[#14532D] hover:bg-[#166534] border border-[#4ADE80]/60 text-[#DCFCE7]'
+                                        : 'bg-[#15803D] hover:bg-[#16A34A] text-white'
                                   }`}
-                                  title="Forzar rotación de mercado e inicio de partido sin esperar"
                                 >
-                                  <FastForward className="w-3.5 h-3.5" />
-                                  Forzar
+                                  <Check className="w-4 h-4 shrink-0" />
+                                  {amIReady
+                                    ? `Listo (${readyCount}/${totalRequired})`
+                                    : isFinalClose
+                                      ? `Confirmar cierre (${readyCount}/${totalRequired})`
+                                      : `Estoy Listo (${readyCount}/${totalRequired})`}
                                 </button>
-                              )}
-                            </>
-                          ) : canStartNow ? (
+                                {isAdmin && allReadyForClose && (
+                                  <button
+                                    type="button"
+                                    disabled={Boolean(busyAction)}
+                                    onClick={() => arcadeReady.onAdminForce('prep')}
+                                    className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 min-h-[42px] sm:min-h-0 text-[#14201A] text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                                      busyAction
+                                        ? 'bg-[#EAB308]/50 opacity-65 cursor-not-allowed'
+                                        : 'bg-[#EAB308] hover:bg-[#FACC15] cursor-pointer'
+                                    }`}
+                                  >
+                                    <FastForward className="w-3.5 h-3.5" />
+                                    Cerrar T{arcadeReady.currentSeason}
+                                  </button>
+                                )}
+                                {isAdmin && !allReadyForClose && totalRequired > 1 && (
+                                  <button
+                                    type="button"
+                                    disabled={Boolean(busyAction)}
+                                    onClick={() => arcadeReady.onAdminForce('prep')}
+                                    className={`inline-flex items-center justify-center gap-1.5 px-3 sm:px-3.5 py-2.5 min-h-[42px] sm:min-h-0 text-[#854D0E] text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                                      busyAction
+                                        ? 'bg-[#FEF3C7]/60 opacity-65 cursor-not-allowed'
+                                        : 'bg-[#FEF3C7] hover:bg-[#FDE68A] cursor-pointer'
+                                    }`}
+                                    title="Forzar cierre de jornada y rotación de mercado sin esperar (Admin)"
+                                  >
+                                    <FastForward className="w-3.5 h-3.5" />
+                                    Forzar
+                                  </button>
+                                )}
+                              </>
+                            );
+                          })() : canStartNow ? (
                             <button
                               type="button"
                               onClick={() => onStartMatch(false)}

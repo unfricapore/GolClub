@@ -1880,13 +1880,36 @@ function generateBotMarketBids(
   return generatedBids;
 }
 
+/**
+ * Computes a compact, deterministic base36 hash token from a seed string (FNV-1a 32-bit).
+ * Ensures market rotation outputs are identical if the same state is evaluated more than once
+ * (e.g. optimistic preview vs Firestore transaction or transaction retry), while still producing
+ * a fresh rotation whenever the current free-agent pool, round, season, or status changes.
+ */
+function hashRotationSeed(input: string): string {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h.toString(36);
+}
+
 export function resolveDailyMarketAndRotate(league: LeagueState): LeagueState {
   let clubs = [...league.clubs];
   let players = [...league.players];
   const newFeeds: FeedEvent[] = [];
   const newTransfers: TransferHistoryEntry[] = [];
+  const currentFreeIdsSig = players
+    .filter((p) => p.ownerClubId === null)
+    .map((p) => p.id)
+    .sort()
+    .join(',');
+  const rotationToken = hashRotationSeed(
+    `market_rot_${league.id}_s${league.currentSeason}_r${league.currentRound}_${league.status}_${currentFreeIdsSig}`
+  );
   const rng = createSeededRng(
-    `market_close_${league.id}_s${league.currentSeason}_r${league.currentRound}_${Date.now()}`
+    `market_close_${league.id}_s${league.currentSeason}_r${league.currentRound}_${rotationToken}`
   );
 
   // Inject competitive AI Bot bids before resolving blind bids
@@ -2184,7 +2207,7 @@ export function resolveDailyMarketAndRotate(league: LeagueState): LeagueState {
   const usedNames = collectUsedPlayerNames(ownedPlayers);
   const freshMarket = generateDailyMarketPlayers(
     league.marketSize,
-    `${league.id}_${Date.now().toString(36)}`,
+    `${league.id}_s${league.currentSeason}r${league.currentRound}_${rotationToken}`,
     usedNames
   );
 
@@ -2817,35 +2840,33 @@ export function advanceArcadePhase(
   league: LeagueState,
   expectedPhase: 'prep' | 'live',
   expectedRound: number,
-  nowMs = Date.now(),
+  _nowMs = Date.now(),
   forcedByAdmin = false
 ): LeagueState {
   if (league.status !== 'active') return league;
   if (league.currentRound !== expectedRound) return league;
-  if (getArcadeRoundPhase(league) !== expectedPhase) return league;
+  const currentPhase = getArcadeRoundPhase(league);
+  if (currentPhase !== expectedPhase) return league;
 
-  if (expectedPhase === 'prep') {
-    const afterMarket = resolveDailyMarketAndRotate(league);
-    const afterStart = startCurrentRoundMatches(afterMarket, nowMs);
-    const durationLabel = getMatchDurationMinutesLabel(league);
-    return {
-      ...afterStart,
-      arcadeReadyClubIds: [],
-      feed: [
-        makeFeed(
-          'league',
-          forcedByAdmin
-            ? `Modo Arcade: el administrador forzó la rotación de mercado y el inicio de la Jornada ${expectedRound} (${durationLabel}).`
-            : `Modo Arcade: ¡todos listos! Mercado rotado y Jornada ${expectedRound} en juego (${durationLabel}).`,
-          '_arcade_go'
-        ),
-        ...afterStart.feed,
-      ].slice(0, 45),
-    };
-  }
+  // Single-Ready-Check Arcade flow:
+  // 1) Simulate & settle Round N using strictly pre-market squads (`completeCurrentRound`)
+  // 2) Rotate market EXACTLY ONCE after settlement on non-final rounds (0 rotations on season close -> offseason)
+  // 3) Advance directly to Round N+1 with cleared `arcadeReadyClubIds`
+  const settled = completeCurrentRound(league);
+  const feedMsg =
+    settled.status === 'offseason'
+      ? forcedByAdmin
+        ? `Modo Arcade: el administrador cerró la Jornada ${expectedRound} y la Temporada ${league.currentSeason}.`
+        : `Modo Arcade: ¡todos listos! Jornada ${expectedRound} disputada y Temporada ${league.currentSeason} finalizada.`
+      : forcedByAdmin
+        ? `Modo Arcade: el administrador avanzó la Jornada ${expectedRound} y rotó el mercado para la Jornada ${settled.currentRound}.`
+        : `Modo Arcade: ¡todos listos! Jornada ${expectedRound} disputada y mercado actualizado para la Jornada ${settled.currentRound}.`;
 
-  // expectedPhase === 'live' -> settle round & advance
-  return completeCurrentRound(league);
+  return {
+    ...settled,
+    arcadeReadyClubIds: [],
+    feed: [makeFeed('league', feedMsg, '_arcade_go'), ...settled.feed].slice(0, 45),
+  };
 }
 
 export function toggleArcadeReady(
@@ -2870,15 +2891,14 @@ export function toggleArcadeReady(
     ? currentValidReady.filter((id) => id !== clubId)
     : [...currentValidReady, clubId];
 
-  // On the final round of a season, settling transitions the league to 'offseason' and increments currentSeason.
-  // Keep final season closure under explicit Admin confirmation (after all managers confirm Ready)
-  // so Firestore top-level status/currentSeason and inviteCodes stay 100% synchronized.
-  const isFinalRoundSettle =
-    expectedPhase === 'live' &&
-    league.totalRounds > 0 &&
-    expectedRound >= league.totalRounds;
+  // On the final round of a multi-human season, settling transitions the league to 'offseason' and increments currentSeason.
+  // Keep multi-human final season closure under explicit Admin confirmation (after N/N confirm Ready)
+  // so Firestore top-level status/currentSeason and inviteCodes stay 100% synchronized under firestore.rules.
+  const isFinalRound =
+    league.totalRounds > 0 && expectedRound >= league.totalRounds;
+  const requiresAdminFinalClose = isFinalRound && requiredClubs.length > 1;
 
-  if (nextReady.length >= requiredClubs.length && !isFinalRoundSettle) {
+  if (nextReady.length >= requiredClubs.length && !requiresAdminFinalClose) {
     return advanceArcadePhase(
       { ...league, arcadeReadyClubIds: nextReady },
       expectedPhase,
@@ -3358,8 +3378,9 @@ export function completeCurrentRound(leagueInput: LeagueState): LeagueState {
   nextRoundState = refreshScoutPrivateOffersForRound(nextRoundState, upcomingRound);
   nextRoundState = rollNextRoundDilemmas(nextRoundState, upcomingRound);
 
-  // Classic Mode: 1 round settled = 1 market close & rotation in the same atomic transaction
-  return arcadeMode ? nextRoundState : resolveDailyMarketAndRotate(nextRoundState);
+  // Both Classic & Arcade: matches of Round N settled FIRST using pre-market squads,
+  // then market bids/offers/rotation resolve EXACTLY ONCE for Round N+1 (0 rotations on Arcade offseason close).
+  return resolveDailyMarketAndRotate(nextRoundState);
 }
 
 // ============================================================================

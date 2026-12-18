@@ -2014,6 +2014,8 @@ export interface MarketFilterCriteria {
   availableBudget: number;
   minPrice?: number | null;
   maxPrice: number | null;
+  minAge?: number | null;
+  maxAge?: number | null;
   /** When true, includes club players marked as `isForSale` alongside free agents. */
   includeClubListed?: boolean;
   /** Optional pool filter when club-listed players are included. */
@@ -2024,7 +2026,8 @@ export interface MarketFilterCriteria {
 
 /**
  * Pure filter for Mercado Diario players (free agents and optionally club-listed players)
- * supporting line, specific 12-position, player tier, available budget, and min–max price range.
+ * supporting line, specific 12-position, player tier, available budget, min–max price range,
+ * and min–max age range.
  */
 export function filterMarketPlayers(
   players: Player[],
@@ -2033,6 +2036,8 @@ export function filterMarketPlayers(
   const includeClubListed = Boolean(criteria.includeClubListed);
   const source = criteria.source ?? 'all';
   const minPrice = criteria.minPrice ?? null;
+  const minAge = criteria.minAge ?? null;
+  const maxAge = criteria.maxAge ?? null;
 
   return players
     .filter((p) => {
@@ -2058,6 +2063,8 @@ export function filterMarketPlayers(
     })
     .filter((p) => (minPrice !== null ? p.marketValue >= minPrice : true))
     .filter((p) => (criteria.maxPrice !== null ? p.marketValue <= criteria.maxPrice : true))
+    .filter((p) => (minAge !== null ? (p.age ?? 24) >= minAge : true))
+    .filter((p) => (maxAge !== null ? (p.age ?? 24) <= maxAge : true))
     .sort((a, b) => b.ovr - a.ovr || b.marketValue - a.marketValue);
 }
 
@@ -2511,6 +2518,42 @@ export function migrateLeagueState(league: LeagueState): LeagueState {
   const hasMatchVisualMode = league.matchVisualMode === '2d' || league.matchVisualMode === '25d';
   const hasReadyIds = Array.isArray(league.arcadeReadyClubIds);
 
+  // Retrocompatibility: recover any legacy Arcade league saved mid-old-2-phase ('live' unsettled round)
+  // cleanly back into 'scheduled' prep state with cleared Ready flags so it works with 1-Ready-Check without losing the round.
+  const hasLegacyArcadeLiveMatches =
+    league.gameMode === 'arcade' &&
+    league.status === 'active' &&
+    Array.isArray(league.matches) &&
+    league.matches.some(
+      (m) =>
+        m.season === league.currentSeason &&
+        m.round === league.currentRound &&
+        m.status === 'live'
+    );
+  const migratedMatches = hasLegacyArcadeLiveMatches
+    ? league.matches.map((m) => {
+        if (
+          m.season === league.currentSeason &&
+          m.round === league.currentRound &&
+          m.status === 'live'
+        ) {
+          return {
+            id: m.id,
+            season: m.season,
+            round: m.round,
+            homeClubId: m.homeClubId,
+            awayClubId: m.awayClubId,
+            scheduledAt: m.scheduledAt,
+            status: 'scheduled' as const,
+            homeScore: 0,
+            awayScore: 0,
+            timeline: [],
+          };
+        }
+        return m;
+      })
+    : league.matches;
+
   // Migrate legacy ISO calendar-date minigameScores (YYYY-MM-DD) to round-based keys ("T{season}-J{round}")
   const rawScores = Array.isArray(league.minigameScores) ? league.minigameScores : [];
   const hasLegacyDateScores = rawScores.some((s) => isLegacyIsoDateKey(s.date));
@@ -2562,6 +2605,7 @@ export function migrateLeagueState(league: LeagueState): LeagueState {
     !changed &&
     !clubsChanged &&
     !scoresChanged &&
+    !hasLegacyArcadeLiveMatches &&
     hasHistory &&
     hasOffers &&
     hasInitialBudget &&
@@ -2579,7 +2623,12 @@ export function migrateLeagueState(league: LeagueState): LeagueState {
     ...league,
     gameMode: league.gameMode === 'arcade' ? 'arcade' : 'classic',
     matchVisualMode: league.matchVisualMode === '25d' ? '25d' : '2d',
-    arcadeReadyClubIds: hasReadyIds ? league.arcadeReadyClubIds : [],
+    arcadeReadyClubIds: hasLegacyArcadeLiveMatches
+      ? []
+      : hasReadyIds
+        ? league.arcadeReadyClubIds
+        : [],
+    matches: migratedMatches,
     initialBudget: hasInitialBudget ? league.initialBudget : DEFAULT_INITIAL_BUDGET,
     franchisePlayerEnabled: hasFranchiseFlag ? league.franchisePlayerEnabled : false,
     dynamicTicketingEnabled: typeof league.dynamicTicketingEnabled === 'boolean' ? league.dynamicTicketingEnabled : false,

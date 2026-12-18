@@ -537,17 +537,15 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                 )}
               </div>
               <p className="text-xs text-[var(--text-secondary)] mt-1 leading-relaxed">
-                {arcadeReady?.phase === 'live'
-                  ? arcadeReady.isFinalRound
-                    ? arcadeTotalRequired > 0 && arcadeReadyCount >= arcadeTotalRequired
+                {arcadeReady?.phase === 'prep'
+                  ? arcadeReady.isFinalRound && arcadeTotalRequired > 1
+                    ? arcadeReadyCount >= arcadeTotalRequired
                       ? isAdmin
-                        ? `¡Todos los mánagers confirmaron el cierre! Pulsa Cerrar Temporada ${league.currentSeason} para repartir premios y abrir pretemporada.`
+                        ? `¡Todos listos! Pulsa Cerrar Temporada ${league.currentSeason} para jugar la última jornada, repartir premios y abrir pretemporada.`
                         : `¡Todos listos! Esperando a que el administrador cierre la Temporada ${league.currentSeason}.`
-                      : `Última jornada en juego (${getMatchDurationMinutesLabel(league)}). Cuando todos confirmen, el administrador cerrará la Temporada ${league.currentSeason}.`
-                    : `Jornada ${league.currentRound} en juego (${getMatchDurationMinutesLabel(league)}). Cuando todos confirmen, se liquidarán puntos, economía y cambios de stats.`
-                  : arcadeReady?.phase === 'prep'
-                    ? `Prepara tu alineación y tus pujas. Cuando los ${arcadeTotalRequired} mánagers marquen Listo, rotará el mercado y empezará la Jornada ${league.currentRound}.`
-                    : 'Inicia la temporada desde el panel de Liga para activar el Ready-Check entre amigos.'}
+                      : `Última jornada (${getMatchDurationMinutesLabel(league)}). Cuando todos confirmen Listo, el administrador cerrará la Temporada ${league.currentSeason}.`
+                    : `Prepara tu alineación, consumibles y pujas. Con 1 solo Listo de los ${arcadeTotalRequired} mánagers se juega la Jornada ${league.currentRound}, se liquidan puntos y stats, y rota el mercado para la siguiente.`
+                  : 'Inicia la temporada desde el panel de Liga para activar el Ready-Check entre amigos.'}
               </p>
 
               {arcadeReady && arcadeReady.requiredClubs.length > 0 && (
@@ -579,17 +577,16 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                 </div>
               )}
 
-              {arcadeReady && (arcadeReady.phase === 'prep' || arcadeReady.phase === 'live') && (() => {
-                const activePhase = arcadeReady.phase;
-                const isFinalClose = activePhase === 'live' && arcadeReady.isFinalRound;
+              {arcadeReady && arcadeReady.phase === 'prep' && (() => {
+                const isFinalClose = arcadeReady.isFinalRound && arcadeTotalRequired > 1;
                 const allReadyForClose =
-                  isFinalClose && arcadeTotalRequired > 0 && arcadeReadyCount >= arcadeTotalRequired;
+                  isFinalClose && arcadeReadyCount >= arcadeTotalRequired;
                 return (
                   <div className="mt-4 flex flex-wrap items-center gap-2">
                     <button
                       type="button"
                       disabled={Boolean(busyAction)}
-                      onClick={() => arcadeReady.onToggleReady(activePhase)}
+                      onClick={() => arcadeReady.onToggleReady('prep')}
                       className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs sm:text-sm font-semibold rounded-lg transition-colors ${busyAction
                         ? 'opacity-65 cursor-not-allowed bg-[var(--bg-elevated)] text-[var(--text-muted)]'
                         : amIReady
@@ -600,17 +597,15 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                       <Check className="w-4 h-4" />
                       {amIReady
                         ? 'Listo · Cancelar'
-                        : activePhase === 'prep'
-                          ? 'Estoy Listo (Mercado + Partido)'
-                          : isFinalClose
-                            ? `Confirmar cierre T${league.currentSeason}`
-                            : `Listo para Liquidar J${league.currentRound}`}
+                        : isFinalClose
+                          ? `Confirmar última jornada T${league.currentSeason}`
+                          : `Estoy Listo · Jugar J${league.currentRound}`}
                     </button>
                     {isAdmin && allReadyForClose && (
                       <button
                         type="button"
                         disabled={Boolean(busyAction)}
-                        onClick={() => arcadeReady.onAdminForce('live')}
+                        onClick={() => arcadeReady.onAdminForce('prep')}
                         className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold bg-[#CA8A04] hover:bg-[#A16207] dark:bg-[#EAB308] dark:hover:bg-[#FACC15] text-white dark:text-[#14201A] cursor-pointer"
                       >
                         <Trophy className="w-4 h-4" />
@@ -621,9 +616,9 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                       <button
                         type="button"
                         disabled={Boolean(busyAction)}
-                        onClick={() => arcadeReady.onAdminForce(activePhase)}
+                        onClick={() => arcadeReady.onAdminForce('prep')}
                         className="inline-flex items-center gap-1 px-3 py-2 rounded-lg text-xs font-semibold border border-[#F5C84B] dark:border-[#F5C542]/55 bg-[#FEF3C7] hover:bg-[#FDE68A] dark:bg-[#EAB308]/20 dark:hover:bg-[#EAB308]/30 text-[#854D0E] dark:text-[#FDE047] cursor-pointer"
-                        title="Forzar avance sin esperar al resto (Admin)"
+                        title="Forzar avance de jornada sin esperar al resto (Admin)"
                       >
                         <FastForward className="w-3.5 h-3.5" />
                         Forzar
