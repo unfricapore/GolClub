@@ -84,7 +84,7 @@ service cloud.firestore {
           'id', 'name', 'inviteCode', 'adminId', 'status',
           'maxTeams', 'matchesPerDay', 'marketSize', 'currentSeason',
           'totalRounds', 'currentRound', 'memberUids', 'pendingUids',
-          'stateSnapshot', 'nextClassicSettleAt', 'createdAt', 'updatedAt'
+          'stateSnapshot', 'nextClassicSettleAt', 'draftTurnDeadlineAt', 'draftActiveUid', 'createdAt', 'updatedAt'
         ])
         && data.id is string && data.id == leagueId && isValidId(data.id)
         && data.name is string && data.name.size() >= 2 && data.name.size() <= 60
@@ -101,6 +101,8 @@ service cloud.firestore {
         && isValidUidList(data.pendingUids, 20)
         && (!('stateSnapshot' in data) || data.stateSnapshot is map)
         && (!('nextClassicSettleAt' in data) || data.nextClassicSettleAt == null || data.nextClassicSettleAt is timestamp)
+        && (!('draftTurnDeadlineAt' in data) || data.draftTurnDeadlineAt == null || data.draftTurnDeadlineAt is timestamp)
+        && (!('draftActiveUid' in data) || data.draftActiveUid == null || (data.draftActiveUid is string && isValidId(data.draftActiveUid)))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -280,14 +282,15 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Action 1: Admin manages league status, rounds, members, admin transfer, and state snapshot
+          // Action 1: Admin manages league status, rounds, members, admin transfer, Draft force auto-pick, and state snapshot
           (
             isLeagueAdminDoc(existing())
             && (incoming().adminId == existing().adminId || incoming().adminId in incoming().memberUids)
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'adminId', 'status', 'maxTeams', 'matchesPerDay', 'marketSize',
               'currentSeason', 'totalRounds', 'currentRound', 'memberUids',
-              'pendingUids', 'stateSnapshot', 'nextClassicSettleAt', 'updatedAt'
+              'pendingUids', 'stateSnapshot', 'nextClassicSettleAt',
+              'draftTurnDeadlineAt', 'draftActiveUid', 'updatedAt'
             ])
           )
           // Action 2: Approved member syncs live league gameplay snapshot (tactics, bids, training, matches)
@@ -329,7 +332,8 @@ service cloud.firestore {
             && incoming().currentSeason == existing().currentSeason + 1
             && incoming().nextClassicSettleAt == null
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'stateSnapshot', 'status', 'currentSeason', 'currentRound', 'nextClassicSettleAt', 'updatedAt'
+              'stateSnapshot', 'status', 'currentSeason', 'currentRound', 'nextClassicSettleAt',
+              'draftTurnDeadlineAt', 'draftActiveUid', 'updatedAt'
             ])
           )
           // Action 3: Outsider requests to join while league is in lobby or offseason
@@ -342,14 +346,48 @@ service cloud.firestore {
             && incoming().pendingUids.size() == existing().pendingUids.size() + 1
             && incoming().diff(existing()).affectedKeys().hasOnly(['pendingUids', 'updatedAt'])
           )
-          // Action 4: Approved member customizes own club identity during lobby or offseason
+          // Action 4: Approved member acts during lobby or offseason (identity, Post-Draft market, packs, Draft queue/pick/expired auto-pick)
+          // Anti-cheat: during active Draft, a non-admin member may advance the turn ONLY if it is their own turn (draftActiveUid)
+          // OR after real server `request.time >= existing().draftTurnDeadlineAt` (Admin force auto-pick uses Action 1).
           || (
             incoming().adminId == existing().adminId
             && request.auth.uid in existing().memberUids
             && existing().status in ['lobby', 'offseason']
-            && incoming().diff(existing()).affectedKeys().hasOnly(['stateSnapshot', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'stateSnapshot', 'draftTurnDeadlineAt', 'draftActiveUid', 'updatedAt'
+            ])
+            && (
+              (
+                (!('draftTurnDeadlineAt' in existing()) || existing().draftTurnDeadlineAt == null)
+                && (!('draftTurnDeadlineAt' in incoming()) || incoming().draftTurnDeadlineAt == null)
+                && (!('draftActiveUid' in incoming()) || incoming().draftActiveUid == null)
+              )
+              || (
+                ('draftTurnDeadlineAt' in existing())
+                && existing().draftTurnDeadlineAt != null
+                && (
+                  (
+                    incoming().draftTurnDeadlineAt == existing().draftTurnDeadlineAt
+                    && (
+                      !('draftActiveUid' in existing())
+                        ? (!('draftActiveUid' in incoming()) || incoming().draftActiveUid == null)
+                        : incoming().draftActiveUid == existing().draftActiveUid
+                    )
+                  )
+                  || (
+                    ('draftActiveUid' in existing())
+                    && existing().draftActiveUid != null
+                    && request.auth.uid == existing().draftActiveUid
+                  )
+                  || (
+                    request.time >= existing().draftTurnDeadlineAt
+                  )
+                )
+              )
+            )
           )
-          // Action 5a: Non-admin approved member safely leaves the league (removes self from memberUids & updates snapshot)
+          // Action 5a: Non-admin approved member safely leaves the league (removes self from memberUids & updates snapshot;
+          // if leaving during their active Draft turn, also allows advancing draftTurnDeadlineAt/draftActiveUid via converted Bot)
           || (
             incoming().adminId == existing().adminId
             && existing().adminId != request.auth.uid
@@ -357,7 +395,27 @@ service cloud.firestore {
             && !(request.auth.uid in incoming().memberUids)
             && incoming().memberUids.size() == existing().memberUids.size() - 1
             && incoming().memberUids.hasOnly(existing().memberUids)
-            && incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'stateSnapshot', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'memberUids', 'stateSnapshot', 'draftTurnDeadlineAt', 'draftActiveUid', 'updatedAt'
+            ])
+            && (
+              (!('draftTurnDeadlineAt' in existing()) || existing().draftTurnDeadlineAt == null)
+              || (
+                incoming().draftTurnDeadlineAt == existing().draftTurnDeadlineAt
+                && (
+                  !('draftActiveUid' in existing())
+                    ? (!('draftActiveUid' in incoming()) || incoming().draftActiveUid == null)
+                    : incoming().draftActiveUid == existing().draftActiveUid
+                )
+              )
+              || (
+                ('draftActiveUid' in existing())
+                && existing().draftActiveUid == request.auth.uid
+              )
+              || (
+                request.time >= existing().draftTurnDeadlineAt
+              )
+            )
           )
           // Action 5b: Pending user cancels their own join request
           || (

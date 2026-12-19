@@ -7,7 +7,9 @@ import {
   getPlayerSuspensionRounds,
   getPlayerYellowCards,
   getSuspensionReasonLabel,
+  isPlayerProtectedRookie,
 } from '../engine/calculations';
+import { DRAFT_SPRITES } from '../config/draftBalance';
 
 interface PlayerStatusBadgesProps {
   player: Pick<
@@ -20,6 +22,9 @@ interface PlayerStatusBadgesProps {
     | 'suspensionReason'
     | 'retiringAfterSeason'
     | 'isFranchisePlayer'
+    | 'isRookie'
+    | 'rookieSeasonsLeft'
+    | 'draftPickNumber'
   >;
   compact?: boolean;
   className?: string;
@@ -29,6 +34,7 @@ interface PlayerStatusBadgesProps {
 interface StatusBadgeItem {
   key: string;
   icon: string;
+  spriteSrc?: string;
   label: string;
   title: string;
   detail: string;
@@ -63,6 +69,7 @@ export const PlayerStatusBadges: React.FC<PlayerStatusBadgesProps> = ({
   const showCaution = yellows === 4 && !showSuspended;
   const showRetiring = Boolean(player.retiringAfterSeason);
   const showFranchise = Boolean(player.isFranchisePlayer);
+  const showRookie = isPlayerProtectedRookie(player);
 
   useEffect(() => {
     if (!openKey) return;
@@ -144,6 +151,32 @@ export const PlayerStatusBadges: React.FC<PlayerStatusBadgesProps> = ({
         'font-bold bg-[#FEF3C7] dark:bg-[#2B2210] border border-[#D97706] dark:border-[#7A5B1A] text-[#92400E] dark:text-[#F5C451]',
     });
   }
+  if (showRookie) {
+    const pickNote = player.draftPickNumber ? ` (Pick #${player.draftPickNumber})` : '';
+    items.push({
+      key: 'rookie',
+      icon: '★',
+      spriteSrc: DRAFT_SPRITES.badgeRookieSeal,
+      label: 'Rookie',
+      title: `Rookie del Draft${pickNote}`,
+      detail: `Contrato Rookie activo${pickNote}: salario al 50% e intransferible durante su primera temporada completa.`,
+      pillClass:
+        'font-bold bg-[#DCFCE7] dark:bg-[#1A3526] border border-[#15803D]/60 dark:border-[#56D382]/60 text-[#15803D] dark:text-[#56D382]',
+    });
+    if (!compact) {
+      items.push({
+        key: 'rookie_lock',
+        icon: '🔒',
+        spriteSrc: DRAFT_SPRITES.badgeDraftLock,
+        label: 'Protegido Draft',
+        title: 'Protegido Draft (1 temp.)',
+        detail:
+          'Intransferible durante 1 temporada (incluida la ventana de mercado post-Draft). Al finalizar el curso pasa a ser transferible con salario normal.',
+        pillClass:
+          'font-semibold bg-[#FEF3C7] dark:bg-[#2B2210] border border-[#D97706]/60 text-[#92400E] dark:text-[#FACC15]',
+      });
+    }
+  }
   if (showRetiring) {
     items.push({
       key: 'retiring',
@@ -203,7 +236,17 @@ export const PlayerStatusBadges: React.FC<PlayerStatusBadgesProps> = ({
             interactive ? 'cursor-pointer' : 'cursor-help'
           } ${item.pillClass} ${sizeClass}`}
         >
-          <span aria-hidden="true">{item.icon}</span>
+          {item.spriteSrc ? (
+            <img
+              src={item.spriteSrc}
+              alt=""
+              aria-hidden="true"
+              style={{ width: compact ? 14 : 16, height: compact ? 14 : 16, imageRendering: 'pixelated' }}
+              className="inline-block shrink-0 object-contain"
+            />
+          ) : (
+            <span aria-hidden="true">{item.icon}</span>
+          )}
           <span>{item.label}</span>
         </span>
       ))}
@@ -220,7 +263,17 @@ export const PlayerStatusBadges: React.FC<PlayerStatusBadgesProps> = ({
             className="fixed z-[90] w-[248px] max-w-[calc(100vw-16px)] rounded-xl bg-[var(--bg-card)] border border-[var(--border-strong)] shadow-xl p-2.5 text-left"
           >
             <div className="flex items-center gap-1.5 text-xs font-bold text-[var(--text-primary)]">
-              <span aria-hidden="true">{openItem.icon}</span>
+              {openItem.spriteSrc ? (
+                <img
+                  src={openItem.spriteSrc}
+                  alt=""
+                  aria-hidden="true"
+                  style={{ width: 18, height: 18, imageRendering: 'pixelated' }}
+                  className="inline-block shrink-0 object-contain"
+                />
+              ) : (
+                <span aria-hidden="true">{openItem.icon}</span>
+              )}
               <span>{openItem.title}</span>
             </div>
             <p className="mt-1 text-[11px] text-[var(--text-secondary)] leading-snug">

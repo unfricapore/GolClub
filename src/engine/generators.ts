@@ -33,6 +33,7 @@ import {
   DEFAULT_NEW_LEAGUE_ECONOMY_MODULES,
   DYNAMIC_SPONSOR_CATALOG,
 } from '../config/economyBalance';
+import { DEFAULT_NEW_LEAGUE_DRAFT_SETTINGS } from '../config/draftBalance';
 import { STAFF_EFFECT_TABLES } from '../config/staffBalance';
 import {
   ALL_COUNTRY_CODES,
@@ -1565,6 +1566,7 @@ export function createDemoLeagueState(
     matchHours: ['13:00', '20:00'],
     marketSize: 16,
     initialBudget: DEFAULT_INITIAL_BUDGET,
+    ...DEFAULT_NEW_LEAGUE_DRAFT_SETTINGS,
     ...DEFAULT_NEW_LEAGUE_ECONOMY_MODULES,
     stateVersion: 1,
     currentSeason: season,

@@ -307,3 +307,84 @@ export function buildYouthTrialAvailableMail(
     body: `Míster ${club.managerName},\n\nHemos cerrado la convocatoria de las Pruebas del Equipo B (Director de Cantera Niv. ${youthDirectorLevel}). Hay 3 promesas de 17–19 años listas para tu evaluación.\n\nAccede a la pestaña Club → Cuerpo Técnico para comparar sus informes y subir 1 gratis al primer equipo.\n\nDirector de Cantera · ${club.clubName}`,
   };
 }
+
+/**
+ * Ephemeral refusal message shown when a manager attempts to list a protected Draft Rookie
+ * (`isRookie === true` & `rookieSeasonsLeft > 0`) for sale during their first protected season.
+ * NEVER persisted to mailbox or Firestore.
+ */
+export function buildRookieStayMessage(player: Player, club: Club): MailDraft {
+  const pickTag = player.draftPickNumber ? ` (Pick #${player.draftPickNumber})` : '';
+  return {
+    subject: `${player.name} está protegido por su Contrato Rookie`,
+    body: `Míster ${club.managerName}, ${player.name}${pickTag} acaba de llegar desde el Draft con contrato Rookie protegido (salario al 50% e intransferible durante su primera temporada completa en ${club.clubName}).\n\nNo puede ponerse en venta ni recibir ofertas rivales hasta el próximo cierre de temporada, momento en el que pasará a ser transferible con salario normal al 100%.`,
+  };
+}
+
+/**
+ * Single consolidated official mail ("Acta del Draft · Temporada T{X}") sent once per human club
+ * upon Draft completion, respecting the 25-mail mailbox hygiene cap.
+ */
+export function buildDraftActaMail(params: {
+  club: Club;
+  season: number;
+  lotteryLines: string[];
+  topStarLines: string[];
+  myPickLines: string[];
+  myCashBonusFormatted: string | null;
+  aiBoostedClubCount: number;
+  postDraftRotations: number;
+}): MailDraft {
+  const {
+    club,
+    season,
+    lotteryLines,
+    topStarLines,
+    myPickLines,
+    myCashBonusFormatted,
+    aiBoostedClubCount,
+    postDraftRotations,
+  } = params;
+
+  const sections: string[] = [
+    `Hola ${club.managerName},`,
+    `El Draft de la Temporada ${season} ha concluido oficialmente. Aquí tienes el acta consolidada de la gala:`,
+  ];
+
+  if (lotteryLines.length > 0) {
+    sections.push(`🎲 SORTEO LOTERÍA 6★\n${lotteryLines.map((l) => `• ${l}`).join('\n')}`);
+  }
+
+  if (topStarLines.length > 0) {
+    sections.push(`⭐ DESTINOS DE LAS ESTRELLAS (4★–5★)\n${topStarLines.map((l) => `• ${l}`).join('\n')}`);
+  }
+
+  sections.push(
+    myPickLines.length > 0
+      ? `🛡️ TUS PICKS (${club.clubName})\n${myPickLines.map((l) => `• ${l}`).join('\n')}`
+      : `🛡️ TUS PICKS (${club.clubName})\n• No seleccionaste rookies en esta edición.`
+  );
+
+  if (myCashBonusFormatted) {
+    sections.push(`💰 CAJA POR ESTRELLAS SOBRANTES\n• Ingresaste ${myCashBonusFormatted} en el balance de ${club.clubName}.`);
+  }
+
+  if (aiBoostedClubCount > 0) {
+    sections.push(
+      `⚙️ AJUSTE DE PRETEMPORADA IA\n• ${aiBoostedClubCount} ${aiBoostedClubCount === 1 ? 'club Bot IA' : 'clubes Bot IA'} de la mitad inferior realizaron ajustes orgánicos de pretemporada (sin afectar a Rookies recién drafteados).`
+    );
+  }
+
+  sections.push(
+    postDraftRotations > 0
+      ? `🛒 VENTANA DE MERCADO POST-DRAFT ABIERTA\n• Se han habilitado ${postDraftRotations} rotaciones rápidas de mercado con Ready-Check antes de la Jornada 1 de la T${season}. Recuerda que los Rookies recién llegados son intransferibles durante toda la temporada (salario al 50%).`
+      : `⚽ RUMBO A LA JORNADA 1\n• La liga queda lista para arrancar la Temporada ${season}. Tus Rookies debutan con contrato al 50% de salario y blindaje intransferible durante 1 temporada.`
+  );
+
+  sections.push(`Comisión del Draft · Footbito`);
+
+  return {
+    subject: `Acta del Draft · Temporada T${season}`,
+    body: sections.join('\n\n'),
+  };
+}

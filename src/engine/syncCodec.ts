@@ -10,6 +10,9 @@ import type {
   ConsumableItem,
   ConsumableResultContext,
   CountryCode,
+  DraftPickLogEntry,
+  DraftProspect,
+  DraftState,
   DynamicSponsorContract,
   LeagueState,
   MatchEvent,
@@ -31,9 +34,11 @@ import type {
 import {
   calculateMarketValue,
   calculatePlayerTier,
+  calculateRookieSeasonSalary,
   calculateSeasonSalary,
   compactLeagueForStorage,
   DEFAULT_CLUB_CREST_CONFIG,
+  isPlayerProtectedRookie,
   migrateLeagueState,
   pruneClubMailbox,
   resolveClubCrestConfig,
@@ -170,13 +175,15 @@ function decodeProgression(raw: CompactProgressionTuple): PlayerProgression {
   };
 }
 
-// Compact medical + disciplinary + retirement tuple (omitted completely for healthy/clean non-retiring players => 0 extra bytes):
-// [healthCode (0=healthy,1=knock,2=injured), injuryRounds, yellowCards, suspRounds, suspReasonCode (0..3), injuryType?, retiringFlag?]
+// Compact medical + disciplinary + retirement + franchise + rookie tuple (omitted completely for healthy/clean non-special players => 0 extra bytes):
+// [healthCode (0=healthy,1=knock,2=injured), injuryRounds, yellowCards, suspRounds, suspReasonCode (0..3), injuryType?, retiringFlag?, franchiseFlag?, rookieSeasonsLeft?, draftPickNumber?]
 type CompactMedDiscTuple =
   | [0 | 1 | 2, number, number, number, 0 | 1 | 2 | 3]
   | [0 | 1 | 2, number, number, number, 0 | 1 | 2 | 3, string]
   | [0 | 1 | 2, number, number, number, 0 | 1 | 2 | 3, string, 1]
-  | [0 | 1 | 2, number, number, number, 0 | 1 | 2 | 3, string, 0 | 1, 1];
+  | [0 | 1 | 2, number, number, number, 0 | 1 | 2 | 3, string, 0 | 1, 1]
+  | [0 | 1 | 2, number, number, number, 0 | 1 | 2 | 3, string, 0 | 1, 0 | 1, number]
+  | [0 | 1 | 2, number, number, number, 0 | 1 | 2 | 3, string, 0 | 1, 0 | 1, number, number];
 
 const HEALTH_CODES: PlayerHealthStatus[] = ['healthy', 'knock', 'injured'];
 const SUSP_REASONS: (SuspensionReason | undefined)[] = [
@@ -197,7 +204,14 @@ function encodeMedDisc(p: Player): CompactMedDiscTuple | null {
   const yellows = Math.max(0, Math.floor(p.yellowCardsSeason ?? 0));
   const suspRounds = Math.max(0, Math.floor(p.suspensionRoundsRemaining ?? 0));
   const retiring: 0 | 1 = p.retiringAfterSeason ? 1 : 0;
-  const franchise = Boolean(p.isFranchisePlayer);
+  const franchise: 0 | 1 = p.isFranchisePlayer ? 1 : 0;
+  const rookieSeasons = isPlayerProtectedRookie(p)
+    ? Math.max(1, Math.floor(p.rookieSeasonsLeft ?? 1))
+    : 0;
+  const pickNum =
+    typeof p.draftPickNumber === 'number' && p.draftPickNumber > 0
+      ? Math.floor(p.draftPickNumber)
+      : 0;
   const healthCode = (health === 'injured' ? 2 : health === 'knock' ? 1 : 0) as 0 | 1 | 2;
   if (
     healthCode === 0 &&
@@ -205,7 +219,9 @@ function encodeMedDisc(p: Player): CompactMedDiscTuple | null {
     yellows === 0 &&
     suspRounds === 0 &&
     retiring === 0 &&
-    !franchise
+    franchise === 0 &&
+    rookieSeasons === 0 &&
+    pickNum === 0
   ) {
     return null;
   }
@@ -217,7 +233,34 @@ function encodeMedDisc(p: Player): CompactMedDiscTuple | null {
         : 0;
   const suspReasonCode = reasonIdx as 0 | 1 | 2 | 3;
   const injLabel = healthCode !== 0 && p.injuryType ? p.injuryType : '';
-  if (franchise) {
+  if (pickNum > 0) {
+    return [
+      healthCode,
+      injRounds,
+      yellows,
+      suspRounds,
+      suspReasonCode,
+      injLabel,
+      retiring,
+      franchise,
+      rookieSeasons,
+      pickNum,
+    ];
+  }
+  if (rookieSeasons > 0) {
+    return [
+      healthCode,
+      injRounds,
+      yellows,
+      suspRounds,
+      suspReasonCode,
+      injLabel,
+      retiring,
+      franchise,
+      rookieSeasons,
+    ];
+  }
+  if (franchise === 1) {
     return [healthCode, injRounds, yellows, suspRounds, suspReasonCode, injLabel, retiring, 1];
   }
   if (retiring === 1) {
@@ -239,6 +282,9 @@ function decodeMedDisc(raw?: CompactMedDiscTuple): Pick<
   | 'suspensionReason'
   | 'retiringAfterSeason'
   | 'isFranchisePlayer'
+  | 'isRookie'
+  | 'rookieSeasonsLeft'
+  | 'draftPickNumber'
 > {
   if (!raw) {
     return {
@@ -256,6 +302,8 @@ function decodeMedDisc(raw?: CompactMedDiscTuple): Pick<
   const injuryType = healthStatus !== 'healthy' && raw.length > 5 && raw[5] ? raw[5] : undefined;
   const retiringAfterSeason = raw.length > 6 && raw[6] === 1;
   const isFranchisePlayer = raw.length > 7 && raw[7] === 1;
+  const rookieSeasonsLeft = raw.length > 8 && typeof raw[8] === 'number' && raw[8] > 0 ? raw[8] : 0;
+  const draftPickNumber = raw.length > 9 && typeof raw[9] === 'number' && raw[9] > 0 ? raw[9] : undefined;
   return {
     healthStatus,
     injuryRoundsRemaining,
@@ -265,6 +313,8 @@ function decodeMedDisc(raw?: CompactMedDiscTuple): Pick<
     ...(suspensionReason ? { suspensionReason } : {}),
     ...(retiringAfterSeason ? { retiringAfterSeason: true } : {}),
     ...(isFranchisePlayer ? { isFranchisePlayer: true } : {}),
+    ...(rookieSeasonsLeft > 0 ? { isRookie: true, rookieSeasonsLeft } : {}),
+    ...(draftPickNumber ? { draftPickNumber } : {}),
   };
 }
 
@@ -390,9 +440,46 @@ interface CompactLeagueWireV3 extends Omit<LeagueState, 'players' | 'matches'> {
   _m: CompactMatchEntry[];
 }
 
-interface CompactLeagueWireV4 extends Omit<LeagueState, 'players' | 'matches' | 'matchVisualMode'> {
+type CompactDraftProspectWire =
+  | [1 | 2 | 3 | 4 | 5, CompactPlayerTupleV4]
+  | [1 | 2 | 3 | 4 | 5, CompactPlayerTupleV4, string, number];
+
+type CompactDraftPickLogTuple =
+  | [number, number, string, string, 1 | 2 | 3 | 4 | 5]
+  | [number, number, string, string, 1 | 2 | 3 | 4 | 5, 0 | 1]
+  | [number, number, string, string, 1 | 2 | 3 | 4 | 5, 0 | 1, number];
+
+type CompactDraftLotteryTuple =
+  | [string, number, number, number]
+  | [string, number, number, number, 1];
+
+interface CompactDraftStateWire
+  extends Omit<
+    DraftState,
+    | 'pool'
+    | 'picksLog'
+    | 'lotteryResult'
+    | 'clubBudgets'
+    | 'clubInitialBudgets'
+    | 'clubPickCounts'
+    | 'queues'
+    | 'cashAwardedByClubId'
+  > {
+  _pool: CompactDraftProspectWire[];
+  _log: CompactDraftPickLogTuple[];
+  _lot: [DraftState['lotteryResult']['weightMode'], CompactDraftLotteryTuple[]];
+  _b: number[];
+  _bi: number[];
+  _pc: number[];
+  _q?: DraftState['queues'];
+  _ca?: Record<string, number>;
+}
+
+interface CompactLeagueWireV4
+  extends Omit<LeagueState, 'players' | 'matches' | 'draftState' | 'matchVisualMode'> {
   _p: CompactPlayerTupleV4[];
   _m: CompactMatchEntry[];
+  _dr?: CompactDraftStateWire;
   /** Compact matchVisualMode wire flag: 1 => '25d', omitted/0 => '2d' */
   _mv?: 0 | 1;
   matchVisualMode?: LeagueState['matchVisualMode'];
@@ -440,7 +527,9 @@ function encodePlayerV4(p: Player): CompactPlayerTupleV4 {
         p.progression.statDeltas.dri !== 0)
   );
   const medDisc = encodeMedDisc(p);
-  const defaultSalary = calculateSeasonSalary(p.ovr);
+  const defaultSalary = isPlayerProtectedRookie(p)
+    ? calculateRookieSeasonSalary(p.ovr)
+    : calculateSeasonSalary(p.ovr);
   const hasCustomSalary =
     typeof p.seasonSalary === 'number' &&
     p.seasonSalary > 0 &&
@@ -502,7 +591,9 @@ function decodePlayerV4(t: CompactPlayerTupleV4): Player {
     ovr,
     tier: calculatePlayerTier(ovr),
     marketValue: calculateMarketValue(ovr),
-    seasonSalary: customSalary ?? calculateSeasonSalary(ovr),
+    seasonSalary:
+      customSalary ??
+      (medDisc.isRookie ? calculateRookieSeasonSalary(ovr) : calculateSeasonSalary(ovr)),
     stamina: t[11],
     nationality: t[12],
     age: t[13],
@@ -1254,17 +1345,161 @@ function inflateClubFromWire(
   return club;
 }
 
+function encodeDraftStateForWire(draft: DraftState): CompactDraftStateWire {
+  const {
+    pool,
+    picksLog,
+    lotteryResult,
+    clubBudgets,
+    clubInitialBudgets,
+    clubPickCounts,
+    queues,
+    cashAwardedByClubId,
+    ...rest
+  } = draft;
+  const _pool: CompactDraftProspectWire[] = pool.map((pr) => {
+    // Strip default pool Rookie flags before encoding (restored losslessly on decode -> saves ~20B per prospect)
+    const stripped: Player = {
+      ...pr.player,
+      seasonSalary: calculateSeasonSalary(pr.player.ovr),
+    };
+    delete stripped.isRookie;
+    delete stripped.rookieSeasonsLeft;
+    const encodedPlayer = encodePlayerV4(stripped);
+    return pr.pickedByClubId && pr.pickNumber
+      ? [pr.cost, encodedPlayer, pr.pickedByClubId, pr.pickNumber]
+      : [pr.cost, encodedPlayer];
+  });
+  const _log: CompactDraftPickLogTuple[] = picksLog.map((e) => {
+    const autoFlag: 0 | 1 = e.isAutoPick ? 1 : 0;
+    if (typeof e.unusedStarsCash === 'number' && e.unusedStarsCash > 0) {
+      return [e.pickNumber, e.round, e.clubId, e.prospectId, e.cost, autoFlag, e.unusedStarsCash];
+    }
+    if (autoFlag === 1) {
+      return [e.pickNumber, e.round, e.clubId, e.prospectId, e.cost, 1];
+    }
+    return [e.pickNumber, e.round, e.clubId, e.prospectId, e.cost];
+  });
+  const _lot: CompactDraftStateWire['_lot'] = [
+    lotteryResult.weightMode,
+    lotteryResult.entries.map((e) =>
+      e.blockedFirstPick
+        ? [e.clubId, e.finishPos, e.oddsFirstPickPct, e.drawnPick, 1]
+        : [e.clubId, e.finishPos, e.oddsFirstPickPct, e.drawnPick]
+    ),
+  ];
+  const _b = rest.turnOrder.map((cid) => clubBudgets[cid] ?? 0);
+  const _bi = rest.turnOrder.map((cid) => clubInitialBudgets[cid] ?? 0);
+  const _pc = rest.turnOrder.map((cid) => clubPickCounts[cid] ?? 0);
+  const hasQueues = queues && Object.keys(queues).length > 0;
+  const hasCash = cashAwardedByClubId && Object.keys(cashAwardedByClubId).length > 0;
+  return {
+    ...rest,
+    _pool,
+    _log,
+    _lot,
+    _b,
+    _bi,
+    _pc,
+    ...(hasQueues ? { _q: queues } : {}),
+    ...(hasCash ? { _ca: cashAwardedByClubId } : {}),
+  };
+}
+
+function decodeDraftStateFromWire(raw: CompactDraftStateWire): DraftState {
+  const { _pool, _log, _lot, _b, _bi, _pc, _q, _ca, ...rest } = raw;
+  const pool: DraftProspect[] = Array.isArray(_pool)
+    ? _pool.map((t) => {
+        const basePlayer = decodePlayerV4(t[1]);
+        const rookiePlayer: Player = {
+          ...basePlayer,
+          isRookie: true,
+          rookieSeasonsLeft: 1,
+          seasonSalary: calculateRookieSeasonSalary(basePlayer.ovr),
+        };
+        return {
+          id: rookiePlayer.id,
+          cost: t[0],
+          player: rookiePlayer,
+          ...(t.length > 2 && t[2] ? { pickedByClubId: t[2] } : {}),
+          ...(t.length > 3 && typeof t[3] === 'number' ? { pickNumber: t[3] } : {}),
+        };
+      })
+    : [];
+  const prospectById = new Map(pool.map((p) => [p.id, p]));
+  const picksLog: DraftPickLogEntry[] = Array.isArray(_log)
+    ? _log.map((t) => {
+        const pr = prospectById.get(t[3]);
+        return {
+          pickNumber: t[0],
+          round: t[1],
+          clubId: t[2],
+          prospectId: t[3],
+          playerName: pr?.player.name ?? 'Rookie',
+          position: pr?.player.position ?? 'MC',
+          ovr: pr?.player.ovr ?? 65,
+          cost: t[4],
+          ...(t.length > 5 && t[5] === 1 ? { isAutoPick: true } : {}),
+          ...(t.length > 6 && typeof t[6] === 'number' && t[6] > 0 ? { unusedStarsCash: t[6] } : {}),
+        };
+      })
+    : [];
+  const clubBudgets: Record<string, number> = {};
+  const clubInitialBudgets: Record<string, number> = {};
+  const clubPickCounts: Record<string, number> = {};
+  (rest.turnOrder ?? []).forEach((cid, idx) => {
+    clubBudgets[cid] = _b?.[idx] ?? 0;
+    clubInitialBudgets[cid] = _bi?.[idx] ?? 0;
+    clubPickCounts[cid] = _pc?.[idx] ?? 0;
+  });
+  const lotteryResult: DraftState['lotteryResult'] = {
+    weightMode: _lot?.[0] ?? 'equal',
+    entries: Array.isArray(_lot?.[1])
+      ? _lot[1].map((t) => ({
+          clubId: t[0],
+          finishPos: t[1],
+          oddsFirstPickPct: t[2],
+          drawnPick: t[3],
+          ...(t.length > 4 && t[4] === 1 ? { blockedFirstPick: true } : {}),
+        }))
+      : [],
+  };
+  return {
+    ...rest,
+    pool,
+    picksLog,
+    lotteryResult,
+    clubBudgets,
+    clubInitialBudgets,
+    clubPickCounts,
+    queues: _q ?? {},
+    ...(_ca ? { cashAwardedByClubId: _ca } : {}),
+  };
+}
+
 export function packStateSnapshot(league: LeagueState): PackedStateSnapshotV2 {
   const compacted = compactLeagueForStorage(league);
   const stateVersion =
     typeof compacted.stateVersion === 'number' && compacted.stateVersion >= 1
       ? Math.floor(compacted.stateVersion)
       : 1;
-  const { players, matches, clubs, matchVisualMode, ...rest } = compacted;
+  const {
+    players,
+    matches,
+    clubs,
+    draftState,
+    preseasonMarketState,
+    lastDraftFirstPickClubId,
+    matchVisualMode,
+    ...rest
+  } = compacted;
   const livePlayerIds = new Set(players.map((p) => p.id));
   const wire: CompactLeagueWireV4 = {
     ...rest,
     ...(matchVisualMode === '25d' ? { _mv: 1 as const } : {}),
+    ...(lastDraftFirstPickClubId ? { lastDraftFirstPickClubId } : {}),
+    ...(preseasonMarketState ? { preseasonMarketState } : {}),
+    ...(draftState ? { _dr: encodeDraftStateForWire(draftState) } : {}),
     clubs: clubs.map(compactClubForWire),
     stateVersion,
     _p: players.map(encodePlayerV4),
@@ -1305,7 +1540,7 @@ export function unpackStateSnapshot(raw: unknown): LeagueState | null {
   if (rec.v === 4 && typeof rec.json === 'string') {
     try {
       const wire = JSON.parse(rec.json) as CompactLeagueWireV4;
-      const { _p, _m, _mv, matchVisualMode: rawVisualMode, ...rest } = wire;
+      const { _p, _m, _dr, _mv, matchVisualMode: rawVisualMode, ...rest } = wire;
       const decodedPlayers = Array.isArray(_p) ? _p.map(decodePlayerV4) : [];
       const playerNameById = new Map(decodedPlayers.map((p) => [p.id, p.name]));
       const extraRev = Boolean(rest.extraRevenueEnabled);
@@ -1318,6 +1553,7 @@ export function unpackStateSnapshot(raw: unknown): LeagueState | null {
       const inflated: LeagueState = {
         ...rest,
         ...(decodedVisualMode ? { matchVisualMode: decodedVisualMode } : {}),
+        ...(_dr ? { draftState: decodeDraftStateFromWire(_dr) } : {}),
         clubs: Array.isArray(rest.clubs)
           ? (rest.clubs as CompactWireClub[]).map((c) =>
               inflateClubFromWire(c, playerNameById, extraRev)

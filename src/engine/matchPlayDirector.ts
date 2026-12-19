@@ -52,6 +52,14 @@ export const MAX_ACCEL_DEFAULT = 32.0;
 export const MAX_ACCEL_SPRINT = 36.0;
 export const MAX_BALL_SPEED_U_PER_SEC = 62.0;
 export const SET_PIECE_CUT_DURATION_SEC = 0.22;
+export const FIXED_SIM_DT = 1 / 60;
+
+// Goal mouth geometry shared with MatchPitchCanvas (posts at y=39 & y=61, net depth 4.6 u)
+export const GOAL_MOUTH_TOP_Y = 39.0;
+export const GOAL_MOUTH_BOTTOM_Y = 61.0;
+export const GOAL_SAFE_MIN_Y = 41.2; // >= 2.2 u clear of top post
+export const GOAL_SAFE_MAX_Y = 58.8; // >= 2.2 u clear of bottom post
+export const GOAL_NET_TARGET_DEPTH_X = 2.5; // x=102.5 (right) / x=-2.5 (left) inside net
 
 // Strict inviolable per-phase & ball watchdogs (ZERO deadlocks / ZERO stuck scrums)
 export const WATCHDOG_SET_PIECE_CUT_SEC = 0.6;
@@ -269,6 +277,8 @@ export interface ActiveEventContext {
   passesChained: number;
   impactFired: boolean;
   overlayFired: boolean;
+  /** True ONLY once a physical SHOT_FLIGHT has been launched for this event */
+  shotLaunched: boolean;
   pocketX: number;
   pocketY: number;
   maxShotDist: number;
@@ -312,12 +322,28 @@ export interface RecordedSetPieceCutTelemetry {
   ballDistToOppGoalBeforeCut: number;
 }
 
+export interface RecordedGoalImpactTelemetry {
+  eventId: string;
+  category: MatchSimEventCategory;
+  eventMinute: number;
+  simMinuteAtImpact: number;
+  ballX: number;
+  ballY: number;
+  goalSide: 'left' | 'right';
+  hadShotFlight: boolean;
+  goalBulgeActive: boolean;
+}
+
 export interface MatchSimState {
   matchKey: string;
   isArcade: boolean;
   matchDurationSec: number;
   matchSec: number;
   simTimeSec: number;
+  /** Fixed-timestep accumulator for deterministic 1/60s stepping across variable FPS */
+  dtAccumulator: number;
+  /** Previous targetMatchSec passed to stepMatchSimulationFixed for sub-step interpolation */
+  lastStepTargetMatchSec: number;
   /** True from the 2nd-half kickoff (46'+) onward; flips attack/defend sides for both clubs */
   isSecondHalf: boolean;
   phase: MatchSimPhase;
@@ -380,6 +406,8 @@ export interface MatchSimState {
   recordedShots: RecordedShotTelemetry[];
   /** Telemetry of every corner/free_kick/penalty cut (for pre-buildup coherence validation) */
   recordedSetPieceCuts: RecordedSetPieceCutTelemetry[];
+  /** Telemetry of every goal impact (verifies physical SHOT_FLIGHT + goal-line crossing + minute sync) */
+  recordedGoalImpacts: RecordedGoalImpactTelemetry[];
   /** Peak time spent in each non-waiting phase (stress-test watchdog telemetry) */
   maxPhaseDurations: Record<MatchSimPhase, number>;
 }
@@ -627,9 +655,22 @@ export function classifyVisualEvent(ev: VisualMatchEvent): MatchSimEventCategory
   return null;
 }
 
+function isWithinEventShotWindow(
+  sim: Pick<MatchSimState, 'matchSec' | 'matchDurationSec' | 'overtimeGraceSec'>,
+  queued: MatchSimQueuedEvent
+): boolean {
+  if (sim.overtimeGraceSec > 0) return true;
+  // Never allow shot launch more than 0.45 match-minutes (or 0.85s max) before triggerSec,
+  // ensuring every official event impact occurs strictly >= M - 0.5' (never 7' at 2' or 5'!).
+  const halfMinuteSec = (0.45 / TOTAL_MATCH_MINUTES) * Math.max(1, sim.matchDurationSec);
+  const shotLeadSec = Math.min(0.85, halfMinuteSec);
+  return sim.matchSec >= Math.max(0, queued.triggerSec - shotLeadSec);
+}
+
 function buildEventQueue(
   timeline: VisualMatchEvent[],
-  matchDurationSec: number
+  matchDurationSec: number,
+  isArcade: boolean
 ): MatchSimQueuedEvent[] {
   const items: MatchSimQueuedEvent[] = [];
   for (let i = 0; i < timeline.length; i++) {
@@ -651,20 +692,23 @@ function buildEventQueue(
       category === 'free_kick_goal' ||
       category === 'penalty' ||
       category === 'kickoff';
+    const openPlayLead = isArcade ? 2.75 : 3.95;
+    const setPieceLead = isArcade ? 2.95 : 4.15;
+    const cardLead = isArcade ? 1.15 : 1.55;
     const buildupLeadSec =
       category === 'goal' ||
       category === 'save' ||
       category === 'woodwork' ||
       category === 'miss'
-        ? 5.2
+        ? openPlayLead
         : category === 'penalty' ||
             category === 'corner' ||
             category === 'corner_goal' ||
             category === 'free_kick' ||
             category === 'free_kick_goal'
-          ? 5.0
+          ? setPieceLead
           : category === 'foul_card' || category === 'injury_sub'
-            ? 1.8
+            ? cardLead
             : 0;
 
     items.push({
@@ -1159,7 +1203,7 @@ export function createInitialMatchSimState(params: {
   const homePlayerMap = new Map(homePlayers.map((p) => [p.id, p]));
   const awayPlayerMap = new Map(awayPlayers.map((p) => [p.id, p]));
 
-  const eventQueue = buildEventQueue(timeline, matchDurationSec);
+  const eventQueue = buildEventQueue(timeline, matchDurationSec, isArcade);
   const consumedIds = new Set<string>();
   const revealedIds = new Set<string>();
 
@@ -1293,6 +1337,8 @@ export function createInitialMatchSimState(params: {
     matchDurationSec,
     matchSec: clampedInitSec,
     simTimeSec: 0,
+    dtAccumulator: 0,
+    lastStepTargetMatchSec: clampedInitSec,
     isSecondHalf,
     phase: fulltimeDone
       ? 'FULLTIME'
@@ -1387,6 +1433,7 @@ export function createInitialMatchSimState(params: {
     ballTeleportClamps: 0,
     recordedShots: [],
     recordedSetPieceCuts: [],
+    recordedGoalImpacts: [],
     maxPhaseDurations: {
       LIVE_POSSESSION: 0,
       EVENT_BUILDUP: 0,
@@ -1520,8 +1567,13 @@ function launchPhysicalShot(
   }
 
   const dist = Math.hypot(endX - sim.ball.x, endY - sim.ball.y);
-  const shotSpeed = outcome === 'goal' ? 50 : 46;
-  const dur = clamp(dist / shotSpeed, 0.24, 0.85);
+  const shotSpeed = outcome === 'goal' ? 52 : 46;
+  // Never cap duration below `dist / 54` so `SHOT_FLIGHT` NEVER exceeds MAX_BALL_SPEED_U_PER_SEC (62)
+  const dur = clamp(dist / shotSpeed, 0.24, Math.max(0.85, dist / 54));
+
+  if (sim.activeEvent && outcome !== 'corner_deflect') {
+    sim.activeEvent.shotLaunched = true;
+  }
 
   sim.ball.mode = 'SHOT_FLIGHT';
   sim.ball.carrier = null;
@@ -1926,10 +1978,11 @@ function beginQueuedEvent(
     passesChained: 0,
     impactFired: false,
     overlayFired: false,
+    shotLaunched: false,
     pocketX,
     pocketY,
     maxShotDist,
-    shotTargetY: 43 + nextRand(sim) * 14,
+    shotTargetY: GOAL_SAFE_MIN_Y + nextRand(sim) * (GOAL_SAFE_MAX_Y - GOAL_SAFE_MIN_Y),
     setPieceSpotX: xFromOppGoal(sim, atkTeam, isFreeKickPlay ? 23.5 : 11.5),
     setPieceSpotY: clamp((ev.ballY ?? 0.5) * 100, 34, 66),
     cornerTopFlag,
@@ -1979,24 +2032,47 @@ function resolveShotImpact(sim: MatchSimState, outputs: MatchSimStepOutputs): vo
     return;
   }
 
-  if (ctx && !ctx.impactFired) {
-    ctx.impactFired = true;
-    sim.revealedIds.add(ctx.queued.id);
-    outputs.revealedEventIds.push(ctx.queued.id);
-  }
-
   if (outcome === 'goal') {
+    // Invariant: a goal ONLY resolves when the SHOT_FLIGHT ball has physically crossed the goal line
+    // strictly inside the safe interior of the posts (`GOAL_SAFE_MIN_Y..GOAL_SAFE_MAX_Y`).
+    const crossedGoalLine = dir === 1 ? b.x >= 100 : b.x <= 0;
+    const insideFrame = b.y >= GOAL_MOUTH_TOP_Y && b.y <= GOAL_MOUTH_BOTTOM_Y;
+    if (!crossedGoalLine || !insideFrame) {
+      return;
+    }
+
+    if (ctx && !ctx.impactFired) {
+      ctx.impactFired = true;
+      sim.revealedIds.add(ctx.queued.id);
+      outputs.revealedEventIds.push(ctx.queued.id);
+    }
+
     b.mode = 'LOOSE';
     b.z = 1.6;
     b.vx = 0;
     b.vy = 0;
     b.vz = 0;
-    b.looseGraceTimer = 99; // Keep inside net until overlay!
-    sim.goalBulge = { side: goalSide, intensity: 1.0, impactY: b.shotEndY };
+    b.looseGraceTimer = 99; // Keep resting cleanly inside the back of the net until overlay!
+    sim.goalBulge = { side: goalSide, intensity: 1.0, impactY: b.y };
     sim.crowdFlashIntensity = 1.0;
     sim.shakeTimer = 0.28;
     sim.shakeAmp = 3.4;
     outputs.sounds.push('goal-roar');
+
+    if (ctx) {
+      sim.recordedGoalImpacts.push({
+        eventId: ctx.queued.id,
+        category: ctx.queued.category,
+        eventMinute: ctx.queued.event.minute,
+        simMinuteAtImpact: (sim.matchSec / Math.max(1, sim.matchDurationSec)) * TOTAL_MATCH_MINUTES,
+        ballX: b.x,
+        ballY: b.y,
+        goalSide,
+        hadShotFlight: ctx.shotLaunched,
+        goalBulgeActive: sim.goalBulge !== null,
+      });
+    }
+
     if (defGk) {
       defGk.forcedPose = 'gk_dive';
       defGk.poseTimer = 1.4;
@@ -2017,6 +2093,12 @@ function resolveShotImpact(sim: MatchSimState, outputs: MatchSimStepOutputs): vo
     }
     setSimPhase(sim, 'EVENT_RESOLUTION');
     return;
+  }
+
+  if (ctx && !ctx.impactFired) {
+    ctx.impactFired = true;
+    sim.revealedIds.add(ctx.queued.id);
+    outputs.revealedEventIds.push(ctx.queued.id);
   }
 
   if (outcome === 'save_catch') {
@@ -2067,8 +2149,10 @@ function resolveShotImpact(sim: MatchSimState, outputs: MatchSimStepOutputs): vo
 
   if (outcome === 'woodwork') {
     b.mode = 'LOOSE';
+    // Strictly keep woodwork impact in front of goal line (NEVER crosses into net or bulges net)
+    b.x = dir === 1 ? Math.min(99.8, b.x) : Math.max(0.2, b.x);
     b.z = 5.0;
-    b.vx = -dir * 19;
+    b.vx = -dir * 20;
     b.vy = (b.shotEndY < 50 ? 1 : -1) * 11;
     b.vz = 11;
     b.looseGraceTimer = 0.25;
@@ -2211,13 +2295,19 @@ export function stepMatchSimulation(
     sim.stalledBallTimer = 0;
   }
 
-  // Hold match clock cleanly while any official Goal (open play, corner, free kick, penalty) is in progress
+  // Hold match clock ONLY once an official Goal has reached its actual minute window (or is celebrating in EVENT_RESOLUTION),
+  // NEVER during early buildup (so a 7' goal NEVER freezes the header clock at 2' or 5'!).
   const isGoalSequenceActive =
     sim.activeEvent !== null &&
     isGoalCategory(sim.activeEvent.queued.category, sim.activeEvent.queued.event);
-  outputs.holdMatchClock = isGoalSequenceActive;
+  const isGoalHoldingClock =
+    isGoalSequenceActive &&
+    sim.activeEvent !== null &&
+    (sim.phase === 'EVENT_RESOLUTION' ||
+      sim.matchSec >= sim.activeEvent.queued.triggerSec - 0.12);
+  outputs.holdMatchClock = isGoalHoldingClock;
 
-  if (!isGoalSequenceActive) {
+  if (!isGoalHoldingClock) {
     sim.matchSec = Math.max(sim.matchSec, Math.min(sim.matchDurationSec, inputs.targetMatchSec));
   }
 
@@ -2734,19 +2824,22 @@ export function stepMatchSimulation(
         if (cut.kind === 'penalty') {
           const taker = getTeamEntities(sim, atkTeam)[ctx.actorSlot];
           const spotX = xFromOppGoal(sim, atkTeam, 11.5);
-          if (ctx.stage === 'set_piece_runup') {
+          const windowReady = isWithinEventShotWindow(sim, ctx.queued) || executeTimedOut;
+          if (ctx.stage === 'set_piece_runup' && windowReady) {
             if (
               (taker && Math.abs(taker.x - spotX) < 1.8) ||
               ctx.stageTimer > 0.72 ||
               executeTimedOut
             ) {
               const isScored = ctx.queued.event.kind === 'penalty_goal';
-              const endX = isScored ? oppGoalX + dir * 2.0 : oppGoalX - dir * 2.5;
+              const endX = isScored
+                ? oppGoalX + dir * GOAL_NET_TARGET_DEPTH_X
+                : oppGoalX - dir * 2.0;
               const endY = isScored
-                ? clamp(ctx.shotTargetY, 42, 58)
+                ? clamp(ctx.shotTargetY, GOAL_SAFE_MIN_Y, GOAL_SAFE_MAX_Y)
                 : ctx.shotTargetY < 50
-                  ? 39
-                  : 61;
+                  ? 42.5
+                  : 57.5;
               launchPhysicalShot(
                 sim,
                 { team: atkTeam, slotIdx: ctx.actorSlot },
@@ -2770,24 +2863,29 @@ export function stepMatchSimulation(
           }
         } else if (cut.kind === 'free_kick') {
           const taker = getTeamEntities(sim, atkTeam)[ctx.actorSlot];
-          if (ctx.stage === 'set_piece_runup' && (ctx.stageTimer > 0.58 || executeTimedOut)) {
+          const windowReady = isWithinEventShotWindow(sim, ctx.queued) || executeTimedOut;
+          if (
+            ctx.stage === 'set_piece_runup' &&
+            windowReady &&
+            (ctx.stageTimer > 0.58 || executeTimedOut)
+          ) {
             const isFkGoal = ctx.queued.category === 'free_kick_goal';
             if (isFkGoal) {
               launchPhysicalShot(
                 sim,
                 { team: atkTeam, slotIdx: taker?.slotIdx ?? ctx.actorSlot },
-                oppGoalX + dir * 2.0,
-                clamp(ctx.shotTargetY, 41.5, 58.5),
-                9.0,
+                oppGoalX + dir * GOAL_NET_TARGET_DEPTH_X,
+                clamp(ctx.shotTargetY, GOAL_SAFE_MIN_Y, GOAL_SAFE_MAX_Y),
+                8.5,
                 'goal',
                 goalSide,
                 outputs.sounds
               );
             } else {
               const isSave = nextRand(sim) < 0.65;
-              const endX = isSave ? oppGoalX - dir * 2.8 : oppGoalX + dir * 1.5;
+              const endX = isSave ? oppGoalX - dir * 2.0 : oppGoalX + dir * 1.5;
               const endY = isSave
-                ? clamp(ctx.shotTargetY, 41, 59)
+                ? clamp(ctx.shotTargetY, 42.5, 57.5)
                 : ctx.shotTargetY < 50
                   ? 35
                   : 65;
@@ -2796,7 +2894,7 @@ export function stepMatchSimulation(
                 { team: atkTeam, slotIdx: taker?.slotIdx ?? ctx.actorSlot },
                 endX,
                 endY,
-                9.2,
+                9.0,
                 isSave ? 'save_dive' : 'miss',
                 goalSide,
                 outputs.sounds
@@ -2808,8 +2906,10 @@ export function stepMatchSimulation(
             setSimPhase(sim, 'EVENT_CLIMAX');
           }
         } else if (cut.kind === 'corner') {
+          const windowReady = isWithinEventShotWindow(sim, ctx.queued) || executeTimedOut;
           if (
             ctx.stage === 'set_piece_runup' &&
+            windowReady &&
             (ctx.stageTimer > 0.48 || executeTimedOut)
           ) {
             const cornerFrom = b.carrier ?? { team: atkTeam, slotIdx: ctx.assistSlot };
@@ -2974,7 +3074,8 @@ export function stepMatchSimulation(
           sim.referee.x - ctx.setPieceSpotX,
           sim.referee.y - ctx.setPieceSpotY
         );
-        if (refDist < 7.5 || ctx.stageTimer >= 0.75 || buildupTimedOut) {
+        const cardWindowReady = isWithinEventShotWindow(sim, ctx.queued) || buildupTimedOut;
+        if (cardWindowReady && (refDist < 7.5 || ctx.stageTimer >= 0.75 || buildupTimedOut)) {
           if (!ctx.impactFired) {
             ctx.impactFired = true;
             sim.revealedIds.add(ctx.queued.id);
@@ -3171,7 +3272,13 @@ export function stepMatchSimulation(
           if (b.carrier.team === ctx.atkTeam && b.carrier.slotIdx === buildupTargetSlot) {
             ctx.stage = 'actor_dribble';
             ctx.stageTimer = 0;
-            if (!ctx.pendingSetPieceCutKind) {
+            // Only enter EVENT_CLIMAX once the striker is already inside attacking range AND inside the shot time window!
+            const actorEnt = atkEntities[buildupTargetSlot];
+            const actorInZone =
+              actorEnt !== undefined &&
+              !isInOwnHalf(sim, ctx.atkTeam, actorEnt.x) &&
+              distToOppGoal(sim, ctx.atkTeam, actorEnt.x, actorEnt.y) <= ctx.maxShotDist;
+            if (!ctx.pendingSetPieceCutKind && actorInZone && isWithinEventShotWindow(sim, ctx.queued)) {
               setSimPhase(sim, 'EVENT_CLIMAX');
             }
           } else if (b.carrier.team === ctx.atkTeam) {
@@ -3274,9 +3381,34 @@ export function stepMatchSimulation(
                 ctx.stageTimer = 0;
               }
             } else {
-              // Open-play shot -> transition to EVENT_CLIMAX where shooting-zone gate enforces range
-              setSimPhase(sim, 'EVENT_CLIMAX');
-              ctx.stageTimer = 0;
+              // Open-play shot: stay in EVENT_BUILDUP dribbling/combining near the box until
+              // BOTH attacking range AND the event's shot window [triggerSec - lead, triggerSec] are reached!
+              const inWindow = isWithinEventShotWindow(sim, ctx.queued);
+              const inRange = !isInOwnHalf(sim, ctx.atkTeam, carrier.x) && dGoal <= 26.5;
+              if (inWindow && inRange) {
+                setSimPhase(sim, 'EVENT_CLIMAX');
+                ctx.stageTimer = 0;
+              } else if (
+                !inWindow &&
+                inRange &&
+                ctx.passesChained < 2 &&
+                ctx.stageTimer >= 0.55 &&
+                assister?.active &&
+                b.carrier.slotIdx !== ctx.assistSlot
+              ) {
+                // Reached the box ahead of the shot window -> link a crisp 1-2 combination with assister
+                ctx.passesChained++;
+                launchPhysicalPass(
+                  sim,
+                  b.carrier,
+                  { team: ctx.atkTeam, slotIdx: ctx.assistSlot },
+                  36,
+                  0.8,
+                  outputs.sounds
+                );
+                ctx.stage = 'pass_to_actor';
+                ctx.stageTimer = 0;
+              }
             }
           }
         } else if (b.mode === 'CARRIED' && b.carrier?.team === ctx.defTeam) {
@@ -3306,27 +3438,24 @@ export function stepMatchSimulation(
 
       if (ctx.queued.category === 'goal') {
         outcome = 'goal';
-        endX = oppGoalX + dir * 2.0;
-        endY = clamp(ctx.shotTargetY, 42, 58);
-        peakZ = 4.4;
+        endX = oppGoalX + dir * GOAL_NET_TARGET_DEPTH_X; // 102.5 right / -2.5 left deep inside net
+        endY = clamp(ctx.shotTargetY, GOAL_SAFE_MIN_Y, GOAL_SAFE_MAX_Y); // >= 2.2 u clear of both posts
+        peakZ = 4.2;
       } else if (ctx.queued.category === 'save') {
         outcome = ctx.isCatchSave ? 'save_catch' : 'save_dive';
-        endX =
-          outcome === 'save_catch'
-            ? defGk?.x ?? oppGoalX - dir * 3.2
-            : oppGoalX - dir * 2.8;
+        // Strictly in front of goal line (x ≈ 98.0 right / 2.0 left; NEVER crosses into net!)
+        endX = oppGoalX - dir * 2.0;
         endY =
           outcome === 'save_catch'
-            ? clamp(defGk?.y ?? 50, 42, 58)
-            : ctx.shotTargetY < 50
-              ? 43
-              : 57;
-        peakZ = 5.4;
+            ? clamp(defGk?.y ?? 50, 42.5, 57.5)
+            : clamp(ctx.shotTargetY, 42.5, 57.5);
+        peakZ = 5.0;
       } else if (ctx.queued.category === 'woodwork') {
         outcome = 'woodwork';
-        endX = oppGoalX - dir * 0.6;
-        endY = ctx.shotTargetY < 50 ? 39.2 : 60.8;
-        peakZ = 6.5;
+        // Strictly hits post/bar in front of goal line (x = 99.8 right / 0.2 left) and bounces out
+        endX = oppGoalX - dir * 0.2;
+        endY = ctx.shotTargetY < 50 ? GOAL_MOUTH_TOP_Y + 0.1 : GOAL_MOUTH_BOTTOM_Y - 0.1;
+        peakZ = 6.2;
       } else {
         outcome = 'miss';
         endX = oppGoalX + dir * 1.6;
@@ -3348,23 +3477,33 @@ export function stepMatchSimulation(
       ctx.stageTimer = 0;
     };
 
-    if (climaxTimedOut) {
-      // Strict EVENT_CLIMAX watchdog (<= 2.4s): NEVER hang waiting for shot impact or dribble!
+    const inShotWindow = isWithinEventShotWindow(sim, ctx.queued);
+
+    // Pre-watchdog safety for goals: if we haven't shot by 1.45s inside EVENT_CLIMAX,
+    // IMMEDIATELY launch a real physical SHOT_FLIGHT (NEVER emit a phantom goal without a shot!).
+    // Launching at <= 1.45s leaves >= 0.95s before WATCHDOG_CLIMAX_SEC (2.4s) for the ball to cross the line!
+    if (
+      !ctx.shotLaunched &&
+      b.mode !== 'SHOT_FLIGHT' &&
+      isGoalCategory(ctx.queued.category, ctx.queued.event) &&
+      sim.phaseElapsedSec >= 1.45 &&
+      inShotWindow
+    ) {
+      const fallbackSlot =
+        b.carrier && b.carrier.team === ctx.atkTeam ? b.carrier.slotIdx : ctx.actorSlot;
+      fireOpenPlayShot(fallbackSlot);
+    } else if (climaxTimedOut) {
+      // Strict EVENT_CLIMAX watchdog (<= 2.4s):
+      // NEVER emit a phantom goal from CARRIED or before crossing the goal line!
       if (b.mode === 'SHOT_FLIGHT') {
-        resolveShotImpact(sim, outputs);
-      } else if (isGoalCategory(ctx.queued.category, ctx.queued.event)) {
-        // Guarantee official goal completes cleanly without illegal own-half shot or ball teleport
-        if (!ctx.impactFired) {
-          ctx.impactFired = true;
-          sim.revealedIds.add(ctx.queued.id);
-          outputs.revealedEventIds.push(ctx.queued.id);
+        if (b.shotOutcome !== 'goal') {
+          resolveShotImpact(sim, outputs);
         }
-        sim.goalBulge = { side: goalSide, intensity: 1.0, impactY: 50 };
-        sim.crowdFlashIntensity = 1.0;
-        outputs.sounds.push('goal-roar');
-        ctx.stage = 'resolve';
-        ctx.stageTimer = 0;
-        setSimPhase(sim, 'EVENT_RESOLUTION');
+        // For a goal still in SHOT_FLIGHT, allow remaining flight frames to physically cross the goal line
+      } else if (isGoalCategory(ctx.queued.category, ctx.queued.event)) {
+        const fallbackSlot =
+          b.carrier && b.carrier.team === ctx.atkTeam ? b.carrier.slotIdx : ctx.actorSlot;
+        fireOpenPlayShot(fallbackSlot);
       } else {
         sim.activeEvent = null;
         setSimPhase(sim, 'LIVE_POSSESSION');
@@ -3384,9 +3523,9 @@ export function stepMatchSimulation(
           launchPhysicalShot(
             sim,
             headerRef,
-            oppGoalX + dir * 2.0,
-            clamp(ctx.shotTargetY, 42.5, 57.5),
-            3.8,
+            oppGoalX + dir * GOAL_NET_TARGET_DEPTH_X,
+            clamp(ctx.shotTargetY, GOAL_SAFE_MIN_Y, GOAL_SAFE_MAX_Y),
+            3.6,
             'goal',
             goalSide,
             outputs.sounds
@@ -3396,24 +3535,20 @@ export function stepMatchSimulation(
           const outcome: NonNullable<BallPhysicsState['shotOutcome']> =
             r < 0.45 ? 'save_dive' : r < 0.65 ? 'save_catch' : r < 0.8 ? 'woodwork' : 'miss';
           const endX =
-            outcome === 'save_catch'
-              ? defGk?.x ?? oppGoalX - dir * 3.0
-              : outcome === 'save_dive'
-                ? oppGoalX - dir * 2.8
-                : outcome === 'woodwork'
-                  ? oppGoalX - dir * 0.6
-                  : oppGoalX + dir * 1.5;
+            outcome === 'save_catch' || outcome === 'save_dive'
+              ? oppGoalX - dir * 2.0
+              : outcome === 'woodwork'
+                ? oppGoalX - dir * 0.2
+                : oppGoalX + dir * 1.5;
           const endY =
             outcome === 'save_catch'
-              ? clamp(defGk?.y ?? 50, 42, 58)
+              ? clamp(defGk?.y ?? 50, 42.5, 57.5)
               : outcome === 'save_dive'
-                ? ctx.shotTargetY < 50
-                  ? 43
-                  : 57
+                ? clamp(ctx.shotTargetY, 42.5, 57.5)
                 : outcome === 'woodwork'
                   ? ctx.shotTargetY < 50
-                    ? 39.2
-                    : 60.8
+                    ? GOAL_MOUTH_TOP_Y + 0.1
+                    : GOAL_MOUTH_BOTTOM_Y - 0.1
                   : ctx.shotTargetY < 50
                     ? 34
                     : 66;
@@ -3440,8 +3575,8 @@ export function stepMatchSimulation(
       const ballDGoal = distToOppGoal(sim, ctx.atkTeam, b.x, b.y);
       const shooterInOwnHalf = shooter ? isInOwnHalf(sim, ctx.atkTeam, shooter.x) : true;
 
-      // Normal gate (<= maxShotDist), relaxing up to 27.0 u after 1.15s in climax so edge-of-box never stalls
-      const effectiveMaxDist = sim.phaseElapsedSec >= 1.15 ? 27.0 : ctx.maxShotDist;
+      // Normal gate (<= maxShotDist), relaxing up to 27.0 u after 1.0s in climax so edge-of-box never stalls
+      const effectiveMaxDist = sim.phaseElapsedSec >= 1.0 ? 27.0 : ctx.maxShotDist;
 
       const inValidShotZone =
         shooter !== undefined &&
@@ -3452,20 +3587,20 @@ export function stepMatchSimulation(
         b.carrier?.team === ctx.atkTeam &&
         b.carrier.slotIdx === ctx.actorSlot;
 
-      // Fallback if another active attacker has the ball inside valid shot zone after 1.2s
+      // Fallback if another active attacker has the ball inside valid shot zone after 1.1s
       const carrierEnt =
         b.mode === 'CARRIED' && b.carrier?.team === ctx.atkTeam
           ? atkEntities[b.carrier.slotIdx]
           : undefined;
       const carrierValidFallback =
-        sim.phaseElapsedSec >= 1.2 &&
+        sim.phaseElapsedSec >= 1.1 &&
         carrierEnt !== undefined &&
         !isInOwnHalf(sim, ctx.atkTeam, carrierEnt.x) &&
         distToOppGoal(sim, ctx.atkTeam, carrierEnt.x, carrierEnt.y) <= 27.0;
 
-      if (inValidShotZone && ctx.stageTimer >= 0.24) {
+      if (inValidShotZone && inShotWindow && ctx.stageTimer >= 0.18) {
         fireOpenPlayShot(ctx.actorSlot);
-      } else if (carrierValidFallback && b.carrier) {
+      } else if (carrierValidFallback && inShotWindow && b.carrier) {
         fireOpenPlayShot(b.carrier.slotIdx);
       } else if (
         b.mode === 'CARRIED' &&
@@ -3643,8 +3778,21 @@ export function stepMatchSimulation(
         const ballClose = Math.abs(b.x - ownGoalX) < 34;
         tx = goalX + (ballClose ? 2.6 * dir : 0.6 * dir);
         if (b.mode === 'SHOT_FLIGHT' && b.shotGoalSide === ownGoalSide) {
-          ty = clamp(b.shotEndY, 40.5, 59.5);
-          maxSpd = MAX_SPEED_GK;
+          if (b.shotOutcome === 'goal') {
+            // Beaten goalkeeper: dives late / wrong-footed away from the shot line so ball cleanly enters net!
+            const beatenY =
+              b.shotEndY < 50 ? Math.min(58, b.shotEndY + 6.5) : Math.max(42, b.shotEndY - 6.5);
+            ty = clamp(beatenY, 41.5, 58.5);
+            maxSpd = MAX_SPEED_GK * 0.72;
+            const shotProgress = b.shotElapsed / Math.max(0.08, b.shotDuration);
+            if (shotProgress >= 0.48 && !ent.forcedPose) {
+              ent.forcedPose = 'gk_dive';
+              ent.poseTimer = 0.9;
+            }
+          } else {
+            ty = clamp(b.shotEndY, 40.5, 59.5);
+            maxSpd = MAX_SPEED_GK;
+          }
         } else {
           ty = clamp(50 + ballNormY * 8.2, 41, 59);
           maxSpd = MAX_SPEED_GK;
@@ -3918,4 +4066,92 @@ export function stepMatchSimulation(
   sim.camFocusY += (targetFocusY - sim.camFocusY) * camAlpha;
 
   return outputs;
+}
+
+/**
+ * Fixed-timestep deterministic wrapper (`FIXED_SIM_DT = 1 / 60`) around `stepMatchSimulation`.
+ * Guarantees identical trajectories, shots & impact frames across variable frame rates (e.g. 30 vs 60 FPS)
+ * so watching the same match twice in Diferido reproduces the exact same visual choreography.
+ */
+export function stepMatchSimulationFixed(
+  sim: MatchSimState,
+  rawDt: number,
+  inputs: MatchSimStepInputs
+): MatchSimStepOutputs {
+  if (inputs.isPaused || sim.phase === 'FULLTIME' || sim.phase === 'HALFTIME_WAIT') {
+    sim.lastStepTargetMatchSec = Math.max(sim.lastStepTargetMatchSec, inputs.targetMatchSec);
+    return stepMatchSimulation(sim, FIXED_SIM_DT, inputs);
+  }
+
+  const clampedRaw = Math.min(0.08, Math.max(0, rawDt));
+  sim.dtAccumulator += clampedRaw;
+  const maxSubSteps = 5;
+  const subSteps = Math.min(maxSubSteps, Math.floor((sim.dtAccumulator + 1e-9) / FIXED_SIM_DT));
+
+  if (subSteps <= 0) {
+    // No sub-step due yet (e.g. 120Hz monitor mid-step): preserve current clock-hold status cleanly
+    const isGoalActive =
+      sim.activeEvent !== null &&
+      isGoalCategory(sim.activeEvent.queued.category, sim.activeEvent.queued.event);
+    const holdMatchClock =
+      isGoalActive &&
+      sim.activeEvent !== null &&
+      (sim.phase === 'EVENT_RESOLUTION' ||
+        sim.matchSec >= sim.activeEvent.queued.triggerSec - 0.12);
+    return {
+      sounds: [],
+      revealedEventIds: [],
+      goalOverlayEvent: null,
+      halftimeOverlayEvent: null,
+      fulltimeReached: false,
+      holdMatchClock,
+    };
+  }
+
+  const prevTarget = sim.lastStepTargetMatchSec;
+  const nextTarget = Math.max(prevTarget, inputs.targetMatchSec);
+
+  const merged: MatchSimStepOutputs = {
+    sounds: [],
+    revealedEventIds: [],
+    goalOverlayEvent: null,
+    halftimeOverlayEvent: null,
+    fulltimeReached: false,
+    holdMatchClock: false,
+  };
+
+  for (let s = 0; s < subSteps; s++) {
+    sim.dtAccumulator = Math.max(0, sim.dtAccumulator - FIXED_SIM_DT);
+    const frac = (s + 1) / subSteps;
+    const stepTarget = prevTarget + (nextTarget - prevTarget) * frac;
+    sim.lastStepTargetMatchSec = stepTarget;
+    const stepOut = stepMatchSimulation(sim, FIXED_SIM_DT, {
+      ...inputs,
+      targetMatchSec: stepTarget,
+    });
+    if (stepOut.sounds.length > 0) merged.sounds.push(...stepOut.sounds);
+    if (stepOut.revealedEventIds.length > 0) {
+      merged.revealedEventIds.push(...stepOut.revealedEventIds);
+    }
+    if (stepOut.goalOverlayEvent && !merged.goalOverlayEvent) {
+      merged.goalOverlayEvent = stepOut.goalOverlayEvent;
+    }
+    if (stepOut.halftimeOverlayEvent && !merged.halftimeOverlayEvent) {
+      merged.halftimeOverlayEvent = stepOut.halftimeOverlayEvent;
+    }
+    if (stepOut.fulltimeReached) {
+      merged.fulltimeReached = true;
+    }
+    merged.holdMatchClock = stepOut.holdMatchClock;
+    if (merged.fulltimeReached || merged.goalOverlayEvent || merged.halftimeOverlayEvent) {
+      break;
+    }
+  }
+
+  // Prevent spiral-of-death if tab was backgrounded without discarding legitimate single-step remainder
+  if (sim.dtAccumulator > FIXED_SIM_DT * 3) {
+    sim.dtAccumulator = 0;
+  }
+
+  return merged;
 }
