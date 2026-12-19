@@ -66,11 +66,39 @@ export interface MatchKitPalette {
   away: TeamKitColors;
 }
 
+/**
+ * Target bake height in pixels for character sprites (native `idle.webp` is 148x218;
+ * on screen players render at ~44-58px tall, so 72px keeps crisp 32-bit pixel art
+ * while cutting pixel count by >9x and eliminating main-thread stalls).
+ */
+export const SPRITE_BAKE_REF_HEIGHT = 72;
+export const SPRITE_NATIVE_REF_HEIGHT = 218;
+
+export interface IndexedBaseSprite {
+  width: number;
+  height: number;
+  basePixels: Uint8ClampedArray;
+  magentaIdx: Uint32Array;
+  magentaLum: Float32Array;
+  cyanIdx: Uint32Array;
+  cyanLum: Float32Array;
+  cyanIsUpper: Uint8Array;
+  skinIdx: Uint32Array;
+  skinLum: Float32Array;
+  hairIdx: Uint32Array;
+  hairLum: Float32Array;
+  refRedCardIdx: Uint32Array;
+  refRedCardLum: Float32Array;
+}
+
 export interface RawMatchAssets {
   stadium: HTMLImageElement;
   goalIdle: HTMLImageElement;
   goalScored: HTMLImageElement;
   sprites: Record<MatchSpriteKey, HTMLImageElement>;
+  /** Pre-downscaled & pre-indexed pixel masks computed ONCE per session (0 getImageData per match!) */
+  indexedSprites: Record<Exclude<MatchSpriteKey, 'ball'>, IndexedBaseSprite>;
+  referenceSpriteHeight: number;
 }
 
 export type OutfieldSpriteKey =
@@ -91,6 +119,8 @@ export interface MatchSpriteBank {
   goalIdle: HTMLImageElement;
   goalScored: HTMLImageElement;
   ball: HTMLImageElement;
+  /** Reference pixel height of baked character sprites (used by MatchPitchCanvas for exact 1:1 scaling). */
+  referenceSpriteHeight: number;
   /** Pre-recolored outfield frames keyed by `${skinIndex}_${hairIndex}` appearanceKey */
   homeOutfieldByAppearance: Record<string, Record<OutfieldSpriteKey, HTMLCanvasElement>>;
   awayOutfieldByAppearance: Record<string, Record<OutfieldSpriteKey, HTMLCanvasElement>>;
@@ -110,7 +140,7 @@ export interface MatchSpriteBank {
     key: GkSpriteKey
   ) => HTMLCanvasElement;
   refRun: Record<RefRunSpriteKey, HTMLCanvasElement>;
-  refYellowCard: HTMLImageElement;
+  refYellowCard: HTMLCanvasElement | HTMLImageElement;
   refRedCard: HTMLCanvasElement;
 }
 
@@ -336,7 +366,7 @@ function remapColorPreservingShading(
   return hslToRgb(targetH, outS, outL);
 }
 
-interface RecolorOptions {
+export interface RecolorOptions {
   primaryHex: string;
   secondaryHex: string;
   appearance?: Pick<PlayerAppearance, 'skinTone' | 'hairColor'>;
@@ -344,118 +374,249 @@ interface RecolorOptions {
   refereeCardToRed?: boolean;
 }
 
-function recolorSpriteToCanvas(
-  img: HTMLImageElement,
-  opts: RecolorOptions
-): HTMLCanvasElement {
-  const w = img.naturalWidth || img.width;
-  const h = img.naturalHeight || img.height;
-  const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return canvas;
+/**
+ * Classifies and pre-indexes all recolorable pixel offsets (`magenta`, `cyan`, `skin`, `hair`,
+ * and optionally `ref_card` yellow pixels) ONCE per base sprite so match-time recoloring runs
+ * with ZERO `rgbToHsl` calls and ZERO GPU `getImageData` stalls.
+ */
+export function indexSpritePixelData(
+  data: Uint8ClampedArray,
+  w: number,
+  h: number,
+  includeRedCardMask = false
+): IndexedBaseSprite {
+  const basePixels = new Uint8ClampedArray(data);
+  const magIdx: number[] = [];
+  const magLum: number[] = [];
+  const cyanIdx: number[] = [];
+  const cyanLum: number[] = [];
+  const cyanUpper: number[] = [];
+  const skinIdx: number[] = [];
+  const skinLum: number[] = [];
+  const hairIdx: number[] = [];
+  const hairLum: number[] = [];
+  const redCardIdx: number[] = [];
+  const redCardLum: number[] = [];
 
-  ctx.imageSmoothingEnabled = false;
-  ctx.drawImage(img, 0, 0);
-  const imgData = ctx.getImageData(0, 0, w, h);
-  const d = imgData.data;
+  for (let i = 0; i < data.length; i += 4) {
+    if (data[i + 3] < 16) continue;
+    const [hue, sat, lum] = rgbToHsl(data[i], data[i + 1], data[i + 2]);
 
-  const [pH, pS, pL] = rgbToHsl(...parseHexRgb(opts.primaryHex));
-  const [sH, sS, sL] = rgbToHsl(...parseHexRgb(opts.secondaryHex));
-  const [refShortH, refShortS, refShortL] = rgbToHsl(...parseHexRgb('#263038'));
-  const [redH, redS, redL] = rgbToHsl(...parseHexRgb('#EF4444'));
-
-  const skinHsl = opts.appearance ? rgbToHsl(...parseHexRgb(opts.appearance.skinTone)) : null;
-  const hairHsl = opts.appearance ? rgbToHsl(...parseHexRgb(opts.appearance.hairColor)) : null;
-
-  for (let i = 0; i < d.length; i += 4) {
-    const a = d[i + 3];
-    if (a < 16) continue;
-    const r = d[i];
-    const g = d[i + 1];
-    const b = d[i + 2];
-    const [hue, sat, lum] = rgbToHsl(r, g, b);
-
-    // Referee red-card conversion: only bright yellow pixels in upper-right card zone
-    if (opts.refereeCardToRed) {
-      const px = (i / 4) % w;
-      const py = ((i / 4) - px) / w;
+    if (includeRedCardMask) {
+      const pIdx = i >> 2;
+      const px = pIdx % w;
+      const py = (pIdx - px) / w;
       if (px > w * 0.56 && py < h * 0.36 && hue >= 34 && hue <= 68 && sat >= 0.4 && lum >= 0.35) {
-        const [nr, ng, nb] = remapColorPreservingShading(lum, 0.56, redH, redS, redL);
-        d[i] = nr;
-        d[i + 1] = ng;
-        d[i + 2] = nb;
+        redCardIdx.push(i);
+        redCardLum.push(lum);
       }
       continue;
     }
 
     // 1. Magenta chroma -> primaryColor (jersey & socks)
     if ((hue >= 274 || hue <= 3) && sat >= 0.22 && lum >= 0.14 && lum <= 0.88) {
-      const [nr, ng, nb] = remapColorPreservingShading(lum, 0.52, pH, pS, pL);
-      d[i] = nr;
-      d[i + 1] = ng;
-      d[i + 2] = nb;
+      magIdx.push(i);
+      magLum.push(lum);
       continue;
     }
 
     // 2. Cyan chroma -> secondaryColor (shorts & collar/sleeve trim)
     if (hue >= 166 && hue <= 228 && sat >= 0.22 && lum >= 0.14 && lum <= 0.88) {
-      if (opts.isRefereeLive) {
-        const py = Math.floor(i / 4 / w);
-        // Upper body cyan trim -> yellow referee accents; lower shorts -> dark slate black
-        const useYellowTrim = py < h * 0.56;
-        const [nr, ng, nb] = useYellowTrim
-          ? remapColorPreservingShading(lum, 0.52, sH, sS, sL)
-          : remapColorPreservingShading(lum, 0.52, refShortH, refShortS, refShortL);
-        d[i] = nr;
-        d[i + 1] = ng;
-        d[i + 2] = nb;
-      } else {
-        const [nr, ng, nb] = remapColorPreservingShading(lum, 0.52, sH, sS, sL);
-        d[i] = nr;
-        d[i + 1] = ng;
-        d[i + 2] = nb;
-      }
+      const py = Math.floor((i >> 2) / w);
+      cyanIdx.push(i);
+      cyanLum.push(lum);
+      cyanUpper.push(py < h * 0.56 ? 1 : 0);
       continue;
     }
 
-    // 3. Exact 1:1 PlayerAvatar skin tone & hair color tinting (preserving 32-bit 3-tone shading,
-    //    white GK gloves [sat < 0.14], dark pixel outlines [lum < 0.12] & black boots)
-    if (skinHsl && hairHsl && hue >= 10 && hue <= 46 && sat >= 0.15 && sat <= 0.88) {
+    // 3. Exact 1:1 PlayerAvatar skin tone & hair color tinting
+    if (hue >= 10 && hue <= 46 && sat >= 0.15 && sat <= 0.88) {
       if (lum >= 0.40 && lum <= 0.86) {
-        // Face, neck & arms -> exact PlayerAvatar skinTone with 3-tone shading
-        const [nr, ng, nb] = remapColorPreservingShading(
-          lum,
-          0.65,
-          skinHsl[0],
-          skinHsl[1],
-          skinHsl[2],
-          0.17,
-          0.91
-        );
-        d[i] = nr;
-        d[i + 1] = ng;
-        d[i + 2] = nb;
+        skinIdx.push(i);
+        skinLum.push(lum);
       } else if (lum >= 0.12 && lum < 0.40) {
-        // Hair -> exact PlayerAvatar hairColor with 3-tone shading (black/espresso/brown/blonde/ginger/silver)
-        const [nr, ng, nb] = remapColorPreservingShading(
-          lum,
-          0.26,
-          hairHsl[0],
-          hairHsl[1],
-          hairHsl[2],
-          0.09,
-          0.68
-        );
-        d[i] = nr;
-        d[i + 1] = ng;
-        d[i + 2] = nb;
+        hairIdx.push(i);
+        hairLum.push(lum);
       }
     }
   }
 
-  ctx.putImageData(imgData, 0, 0);
+  return {
+    width: w,
+    height: h,
+    basePixels,
+    magentaIdx: new Uint32Array(magIdx),
+    magentaLum: new Float32Array(magLum),
+    cyanIdx: new Uint32Array(cyanIdx),
+    cyanLum: new Float32Array(cyanLum),
+    cyanIsUpper: new Uint8Array(cyanUpper),
+    skinIdx: new Uint32Array(skinIdx),
+    skinLum: new Float32Array(skinLum),
+    hairIdx: new Uint32Array(hairIdx),
+    hairLum: new Float32Array(hairLum),
+    refRedCardIdx: new Uint32Array(redCardIdx),
+    refRedCardLum: new Float32Array(redCardLum),
+  };
+}
+
+/**
+ * Fast mask-only pixel recoloring: copies `basePixels` and updates ONLY the pre-indexed
+ * mask pixels (< 0.1 ms per downscaled sprite, 0 `rgbToHsl` calls per pixel).
+ */
+export function recolorIndexedSpritePixels(
+  indexed: IndexedBaseSprite,
+  opts: RecolorOptions
+): Uint8ClampedArray {
+  const d = new Uint8ClampedArray(indexed.basePixels);
+
+  if (opts.refereeCardToRed) {
+    const [redH, redS, redL] = rgbToHsl(...parseHexRgb('#EF4444'));
+    const idxs = indexed.refRedCardIdx;
+    const lums = indexed.refRedCardLum;
+    for (let k = 0; k < idxs.length; k++) {
+      const [nr, ng, nb] = remapColorPreservingShading(lums[k], 0.56, redH, redS, redL);
+      const off = idxs[k];
+      d[off] = nr;
+      d[off + 1] = ng;
+      d[off + 2] = nb;
+    }
+    return d;
+  }
+
+  const [pH, pS, pL] = rgbToHsl(...parseHexRgb(opts.primaryHex));
+  const [sH, sS, sL] = rgbToHsl(...parseHexRgb(opts.secondaryHex));
+
+  // 1. Magenta mask -> primaryColor
+  const mIdx = indexed.magentaIdx;
+  const mLum = indexed.magentaLum;
+  for (let k = 0; k < mIdx.length; k++) {
+    const [nr, ng, nb] = remapColorPreservingShading(mLum[k], 0.52, pH, pS, pL);
+    const off = mIdx[k];
+    d[off] = nr;
+    d[off + 1] = ng;
+    d[off + 2] = nb;
+  }
+
+  // 2. Cyan mask -> secondaryColor (or yellow trim + slate shorts for live referee)
+  const cIdx = indexed.cyanIdx;
+  const cLum = indexed.cyanLum;
+  if (opts.isRefereeLive) {
+    const [refShortH, refShortS, refShortL] = rgbToHsl(...parseHexRgb('#263038'));
+    const cUpper = indexed.cyanIsUpper;
+    for (let k = 0; k < cIdx.length; k++) {
+      const [nr, ng, nb] = cUpper[k]
+        ? remapColorPreservingShading(cLum[k], 0.52, sH, sS, sL)
+        : remapColorPreservingShading(cLum[k], 0.52, refShortH, refShortS, refShortL);
+      const off = cIdx[k];
+      d[off] = nr;
+      d[off + 1] = ng;
+      d[off + 2] = nb;
+    }
+  } else {
+    for (let k = 0; k < cIdx.length; k++) {
+      const [nr, ng, nb] = remapColorPreservingShading(cLum[k], 0.52, sH, sS, sL);
+      const off = cIdx[k];
+      d[off] = nr;
+      d[off + 1] = ng;
+      d[off + 2] = nb;
+    }
+  }
+
+  // 3. Skin & Hair masks -> exact 1:1 PlayerAvatar colors
+  if (opts.appearance) {
+    const [skH, skS, skL] = rgbToHsl(...parseHexRgb(opts.appearance.skinTone));
+    const skIdx = indexed.skinIdx;
+    const skLum = indexed.skinLum;
+    for (let k = 0; k < skIdx.length; k++) {
+      const [nr, ng, nb] = remapColorPreservingShading(skLum[k], 0.65, skH, skS, skL, 0.17, 0.91);
+      const off = skIdx[k];
+      d[off] = nr;
+      d[off + 1] = ng;
+      d[off + 2] = nb;
+    }
+
+    const [hrH, hrS, hrL] = rgbToHsl(...parseHexRgb(opts.appearance.hairColor));
+    const hrIdx = indexed.hairIdx;
+    const hrLum = indexed.hairLum;
+    for (let k = 0; k < hrIdx.length; k++) {
+      const [nr, ng, nb] = remapColorPreservingShading(hrLum[k], 0.26, hrH, hrS, hrL, 0.09, 0.68);
+      const off = hrIdx[k];
+      d[off] = nr;
+      d[off + 1] = ng;
+      d[off + 2] = nb;
+    }
+  }
+
+  return d;
+}
+
+function buildIndexedBaseSpriteFromImage(
+  img: HTMLImageElement,
+  scaleFactor: number,
+  includeRedCardMask = false
+): IndexedBaseSprite {
+  const natW = img.naturalWidth || img.width || 1;
+  const natH = img.naturalHeight || img.height || 1;
+  const w = Math.max(1, Math.round(natW * scaleFactor));
+  const h = Math.max(1, Math.round(natH * scaleFactor));
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) {
+    return indexSpritePixelData(new Uint8ClampedArray(w * h * 4), w, h, includeRedCardMask);
+  }
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(img, 0, 0, w, h);
+  const imgData = ctx.getImageData(0, 0, w, h);
+  return indexSpritePixelData(imgData.data, w, h, includeRedCardMask);
+}
+
+// Persistent cross-match LRU/capped cache for baked sprite canvases keyed by (spriteKey, kit, appearance)
+const MAX_CACHED_SPRITE_CANVASES = 640;
+const bakedCanvasCache = new Map<string, HTMLCanvasElement>();
+
+function getOrBakeSpriteCanvas(
+  cacheKey: string,
+  indexed: IndexedBaseSprite,
+  opts: RecolorOptions
+): HTMLCanvasElement {
+  const existing = bakedCanvasCache.get(cacheKey);
+  if (existing) return existing;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = indexed.width;
+  canvas.height = indexed.height;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const outPixels = recolorIndexedSpritePixels(indexed, opts);
+    const imgData = ctx.createImageData(indexed.width, indexed.height);
+    imgData.data.set(outPixels);
+    ctx.putImageData(imgData, 0, 0);
+  }
+
+  if (bakedCanvasCache.size >= MAX_CACHED_SPRITE_CANVASES) {
+    const oldestKey = bakedCanvasCache.keys().next().value;
+    if (oldestKey !== undefined) bakedCanvasCache.delete(oldestKey);
+  }
+  bakedCanvasCache.set(cacheKey, canvas);
+  return canvas;
+}
+
+function getOrBakePlainCanvas(cacheKey: string, indexed: IndexedBaseSprite): HTMLCanvasElement {
+  const existing = bakedCanvasCache.get(cacheKey);
+  if (existing) return existing;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = indexed.width;
+  canvas.height = indexed.height;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const imgData = ctx.createImageData(indexed.width, indexed.height);
+    imgData.data.set(indexed.basePixels);
+    ctx.putImageData(imgData, 0, 0);
+  }
+  bakedCanvasCache.set(cacheKey, canvas);
   return canvas;
 }
 
@@ -470,11 +631,30 @@ function loadImage(url: string): Promise<HTMLImageElement> {
 }
 
 let cachedRawAssetsPromise: Promise<RawMatchAssets> | null = null;
+let cachedRawAssetsResolved: RawMatchAssets | null = null;
+
+/**
+ * Returns the decoded & pre-indexed match assets synchronously if already cached in this session.
+ */
+export function getCachedRawMatchAssets(): RawMatchAssets | null {
+  return cachedRawAssetsResolved;
+}
+
+/**
+ * Triggers a silent background preload of the 2.5D stadium and base sprite masks (safe to call repeatedly).
+ */
+export function preloadMatchVisualAssets(): void {
+  if (typeof window === 'undefined') return;
+  void loadMatchVisualAssets().catch(() => {
+    // Non-fatal background preload failure; retries on Match Center open
+  });
+}
 
 export function loadMatchVisualAssets(): Promise<RawMatchAssets> {
   if (typeof window === 'undefined') {
     return Promise.reject(new Error('Match assets require browser environment'));
   }
+  if (cachedRawAssetsResolved) return Promise.resolve(cachedRawAssetsResolved);
   if (cachedRawAssetsPromise) return cachedRawAssetsPromise;
 
   cachedRawAssetsPromise = (async () => {
@@ -489,9 +669,32 @@ export function loadMatchVisualAssets(): Promise<RawMatchAssets> {
     spriteKeys.forEach((k, idx) => {
       sprites[k] = loadedSprites[idx];
     });
-    return { stadium, goalIdle, goalScored, sprites };
+
+    const nativeRefH = sprites.idle.naturalHeight || sprites.idle.height || SPRITE_NATIVE_REF_HEIGHT;
+    const scaleFactor = SPRITE_BAKE_REF_HEIGHT / nativeRefH;
+    const indexedSprites = {} as Record<Exclude<MatchSpriteKey, 'ball'>, IndexedBaseSprite>;
+    for (const k of spriteKeys) {
+      if (k === 'ball') continue;
+      indexedSprites[k] = buildIndexedBaseSpriteFromImage(
+        sprites[k],
+        scaleFactor,
+        k === 'ref_card'
+      );
+    }
+
+    const resolved: RawMatchAssets = {
+      stadium,
+      goalIdle,
+      goalScored,
+      sprites,
+      indexedSprites,
+      referenceSpriteHeight: SPRITE_BAKE_REF_HEIGHT,
+    };
+    cachedRawAssetsResolved = resolved;
+    return resolved;
   })().catch((err) => {
     cachedRawAssetsPromise = null;
+    cachedRawAssetsResolved = null;
     throw err;
   });
 
@@ -500,8 +703,8 @@ export function loadMatchVisualAssets(): Promise<RawMatchAssets> {
 
 /**
  * Builds the complete pre-recolored offscreen <canvas> sprite bank for one match,
- * keyed by exact canonical `PlayerAppearance` (`${skinIndex}_${hairIndex}`) for all
- * home/away squad players (including bench substitutes & goalkeepers) — 0 per-frame allocations!
+ * using pre-indexed base sprite masks + module-level `(kitColors, skinTone, hairColor)` deduplication
+ * so 22 players + bench + GK + referee bake in < 10 ms (0 GPU getImageData stalls, 0 per-frame allocations).
  */
 export function buildMatchSpriteBank(
   raw: RawMatchAssets,
@@ -518,9 +721,10 @@ export function buildMatchSpriteBank(
     appearanceKey: string
   ): Record<OutfieldSpriteKey, HTMLCanvasElement> => {
     const app = getAppearanceByKey(appearanceKey);
+    const kitSig = `${primaryHex.toLowerCase()}_${secondaryHex.toLowerCase()}_${app.skinTone.toLowerCase()}_${app.hairColor.toLowerCase()}`;
     const frames = {} as Record<OutfieldSpriteKey, HTMLCanvasElement>;
     for (const k of OUTFIELD_KEYS) {
-      frames[k] = recolorSpriteToCanvas(raw.sprites[k], {
+      frames[k] = getOrBakeSpriteCanvas(`of|${k}|${kitSig}`, raw.indexedSprites[k], {
         primaryHex,
         secondaryHex,
         appearance: app,
@@ -535,9 +739,10 @@ export function buildMatchSpriteBank(
     appearanceKey: string
   ): Record<GkSpriteKey, HTMLCanvasElement> => {
     const app = getAppearanceByKey(appearanceKey);
+    const kitSig = `${gkPrimary.toLowerCase()}_${gkSecondary.toLowerCase()}_${app.skinTone.toLowerCase()}_${app.hairColor.toLowerCase()}`;
     const frames = {} as Record<GkSpriteKey, HTMLCanvasElement>;
     for (const k of GK_KEYS) {
-      frames[k] = recolorSpriteToCanvas(raw.sprites[k], {
+      frames[k] = getOrBakeSpriteCanvas(`gk|${k}|${kitSig}`, raw.indexedSprites[k], {
         primaryHex: gkPrimary,
         secondaryHex: gkSecondary,
         appearance: app,
@@ -572,10 +777,16 @@ export function buildMatchSpriteBank(
   // Pre-bake GK sprites for goalkeepers (and any possible emergency sub GK on demand)
   const homeGkPlayers = homePlayers.filter((p) => p.position === 'POR');
   const awayGkPlayers = awayPlayers.filter((p) => p.position === 'POR');
-  for (const key of collectKeys(homeGkPlayers.length > 0 ? homeGkPlayers : homePlayers.slice(0, 1), `${homeClub.id}_gk`)) {
+  for (const key of collectKeys(
+    homeGkPlayers.length > 0 ? homeGkPlayers : homePlayers.slice(0, 1),
+    `${homeClub.id}_gk`
+  )) {
     homeGkByAppearance[key] = bakeGkForKey(kits.home.gkPrimary, kits.home.gkSecondary, key);
   }
-  for (const key of collectKeys(awayGkPlayers.length > 0 ? awayGkPlayers : awayPlayers.slice(0, 1), `${awayClub.id}_gk`)) {
+  for (const key of collectKeys(
+    awayGkPlayers.length > 0 ? awayGkPlayers : awayPlayers.slice(0, 1),
+    `${awayClub.id}_gk`
+  )) {
     awayGkByAppearance[key] = bakeGkForKey(kits.away.gkPrimary, kits.away.gkSecondary, key);
   }
 
@@ -611,14 +822,15 @@ export function buildMatchSpriteBank(
 
   const refRun = {} as Record<RefRunSpriteKey, HTMLCanvasElement>;
   for (const k of REF_RUN_KEYS) {
-    refRun[k] = recolorSpriteToCanvas(raw.sprites[k], {
+    refRun[k] = getOrBakeSpriteCanvas(`ref|${k}`, raw.indexedSprites[k], {
       primaryHex: '#232B32',
       secondaryHex: '#FACC15',
       isRefereeLive: true,
     });
   }
 
-  const refRedCard = recolorSpriteToCanvas(raw.sprites.ref_card, {
+  const refYellowCard = getOrBakePlainCanvas('ref|yellow_card', raw.indexedSprites.ref_card);
+  const refRedCard = getOrBakeSpriteCanvas('ref|red_card', raw.indexedSprites.ref_card, {
     primaryHex: '#232B32',
     secondaryHex: '#FACC15',
     refereeCardToRed: true,
@@ -630,6 +842,7 @@ export function buildMatchSpriteBank(
     goalIdle: raw.goalIdle,
     goalScored: raw.goalScored,
     ball: raw.sprites.ball,
+    referenceSpriteHeight: raw.referenceSpriteHeight,
     homeOutfieldByAppearance,
     awayOutfieldByAppearance,
     homeGkByAppearance,
@@ -637,7 +850,7 @@ export function buildMatchSpriteBank(
     getOutfieldSprite,
     getGkSprite,
     refRun,
-    refYellowCard: raw.sprites.ref_card,
+    refYellowCard,
     refRedCard,
   };
 }

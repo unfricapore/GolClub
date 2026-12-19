@@ -44,6 +44,7 @@ import {
   calculatePlayerOvr,
   calculatePlayerTier,
   calculateRookieSeasonSalary,
+  calculateSeasonSalary,
   clampStat,
   formatExactMoney,
   getEffectiveOvr,
@@ -54,6 +55,7 @@ import {
   pruneClubMailbox,
   sortStandings,
 } from './calculations';
+import { getTrustedNow } from '../utils/trustedClock';
 import {
   buildAutoLineup,
   createSeededRng,
@@ -65,9 +67,10 @@ import { buildDraftActaMail } from '../config/clubMailTemplates';
 
 const HOUR_MS = 60 * 60 * 1000;
 
-function makeDraftFeed(message: string, suffix = '', nowMs = Date.now()): FeedEvent {
+function makeDraftFeed(message: string, suffix = '', nowMs = getTrustedNow()): FeedEvent {
+  const cleanSuffix = suffix ? suffix.replace(/^_+/, '') : String(nowMs);
   return {
-    id: `fd_${nowMs}_${Math.floor(Math.random() * 100000)}${suffix}`,
+    id: `fd_${cleanSuffix}`,
     category: 'league',
     message,
     createdAt: nowMs,
@@ -830,6 +833,7 @@ export function applyBotLowerTableBoost(
         ovr: nextOvr,
         tier: calculatePlayerTier(nextOvr),
         marketValue: calculateMarketValue(nextOvr),
+        seasonSalary: calculateSeasonSalary(nextOvr),
       };
 
       const trialPlayers = nextPlayers.map((p) => (p.id === target.id ? candidatePlayer : p));
@@ -972,7 +976,7 @@ function finalizeDraft(
       season: workingDraft.season,
       round: 0,
       senderName: 'Comisión del Draft',
-      senderRole: `Temporada ${workingDraft.season} · GolClub`,
+      senderRole: `Temporada ${workingDraft.season} · Footbito`,
       subject: mailDraft.subject,
       body: mailDraft.body,
       createdAt: nowMs + idx,
@@ -1016,6 +1020,7 @@ function finalizeDraft(
     ...league,
     clubs,
     players,
+    marketBids: [],
     ...(pickOneClubId ? { lastDraftFirstPickClubId: pickOneClubId } : {}),
     ...(preseasonMarketState ? { preseasonMarketState } : {}),
     feed: [closingFeed, ...league.feed].slice(0, 45),
@@ -1231,7 +1236,7 @@ export function openSeasonDraft(params: {
   nowMs?: number;
   weightModeOverride?: DraftLotteryWeightMode;
 }): LeagueState {
-  const { league, finalStandings, nextSeason, hooks, nowMs = Date.now(), weightModeOverride } =
+  const { league, finalStandings, nextSeason, hooks, nowMs = getTrustedNow(), weightModeOverride } =
     params;
 
   const approvedStandings = finalStandings.filter((c) => c.status === 'approved');
@@ -1396,7 +1401,7 @@ export function submitDraftTurn(
   if (draft.activeClubId !== clubId) return league;
   if (!canClubStillPick(draft, clubId)) return league;
 
-  const nowMs = options?.nowMs ?? Date.now();
+  const nowMs = options?.nowMs ?? getTrustedNow();
   const passAndTakeCash = Boolean(options?.passAndTakeCash) || prospectIds.length === 0;
 
   if (passAndTakeCash) {
@@ -1457,7 +1462,7 @@ export function submitDraftTurn(
 export function advanceExpiredDraftTurn(
   league: LeagueState,
   hooks: DraftFinalizeHooks,
-  nowMs = Date.now(),
+  nowMs = getTrustedNow(),
   expectedActiveClubId?: string
 ): LeagueState {
   const draft = league.draftState;
@@ -1498,7 +1503,7 @@ export function forceAdminDraftAutoPick(
   league: LeagueState,
   actorUserId: string,
   hooks: DraftFinalizeHooks,
-  nowMs = Date.now()
+  nowMs = getTrustedNow()
 ): LeagueState {
   const draft = league.draftState;
   if (!draft || draft.status !== 'active') return league;
@@ -1525,6 +1530,46 @@ export function forceAdminDraftAutoPick(
     clubId: activeClub.id,
     prospectIds: autoPicks,
     isAutoPick: true,
+    hooks,
+    nowMs,
+  });
+}
+
+/**
+ * Resolves the active Draft turn immediately when the active human club leaves the league
+ * and is converted into an AI Bot (plus any consecutive Bot turns), preventing Draft deadlocks.
+ */
+export function resolveDraftTurnForConvertedBot(
+  league: LeagueState,
+  convertedClubId: string,
+  hooks: DraftFinalizeHooks,
+  nowMs = getTrustedNow()
+): LeagueState {
+  const draft = league.draftState;
+  if (!draft || draft.status !== 'active' || draft.activeClubId !== convertedClubId) {
+    return league;
+  }
+  const botClub = league.clubs.find((c) => c.id === convertedClubId && c.isBot);
+  if (!botClub) return league;
+
+  const botRng = createSeededRng(
+    `bot_leave_pick_${league.id}_s${draft.season}_r${draft.round}_${botClub.id}_${draft.picksLog.length}`
+  );
+  const botPicks = selectAutoPickProspects({
+    draft,
+    club: botClub,
+    allPlayers: league.players,
+    rng: botRng,
+  });
+
+  return executeTurnAndResolveBots({
+    league,
+    draft,
+    clubs: league.clubs,
+    players: league.players,
+    clubId: botClub.id,
+    prospectIds: botPicks,
+    isAutoPick: false,
     hooks,
     nowMs,
   });
@@ -1588,7 +1633,7 @@ export function closePostDraftMarketRotation(
     forcedByAdmin
       ? `Mercado Post-Draft: el administrador cerró la rotación ${pm.currentRotation}/${pm.totalRotations}. Escaparate renovado (${nextRotation}/${pm.totalRotations}).`
       : `Mercado Post-Draft: rotación ${pm.currentRotation}/${pm.totalRotations} cerrada por Ready-Check. Abierta rotación ${nextRotation}/${pm.totalRotations}.`,
-    `_postdraft_rot_${nextRotation}`
+    `_postdraft_s${settled.currentSeason}_rot_${nextRotation}`
   );
 
   return {
@@ -1660,5 +1705,6 @@ export function startDemoDraftNow(league: LeagueState, hooks: DraftFinalizeHooks
     finalStandings: standings,
     nextSeason,
     hooks,
+    nowMs: getTrustedNow(),
   });
 }

@@ -9,6 +9,7 @@ import {
   Gift,
   History,
   ListOrdered,
+  Save,
   Sparkles,
   Trash2,
   Users,
@@ -70,10 +71,15 @@ export const DraftRoomView: React.FC<DraftRoomViewProps> = ({
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
   const savedQueue = draft?.queues[myClub.id];
-  const [queueDraftIds, setQueueDraftIds] = useState<string[]>(savedQueue?.prospectIds ?? []);
-  const [queueStrategy, setQueueStrategy] = useState<DraftAutoPickStrategy>(
-    savedQueue?.strategy ?? 'weakest_position'
+  const savedQueueIds = useMemo(() => savedQueue?.prospectIds ?? [], [savedQueue?.prospectIds]);
+  const savedQueueStrategy: DraftAutoPickStrategy = savedQueue?.strategy ?? 'weakest_position';
+  const savedQueueSig = useMemo(
+    () => `${savedQueueStrategy}:${savedQueueIds.join(',')}`,
+    [savedQueueIds, savedQueueStrategy]
   );
+
+  const [queueDraftIds, setQueueDraftIds] = useState<string[]>(savedQueueIds);
+  const [queueStrategy, setQueueStrategy] = useState<DraftAutoPickStrategy>(savedQueueStrategy);
 
   // Lock body scroll while Draft Room is open
   useEffect(() => {
@@ -84,25 +90,64 @@ export const DraftRoomView: React.FC<DraftRoomViewProps> = ({
     };
   }, []);
 
-  // Sync local queue draft when server queue changes
+  // Prune drafted prospects from local selection & queue draft without clobbering unsaved edits
+  const draftPool = draft?.pool ?? [];
   useEffect(() => {
     if (!draft) return;
     const availableSet = new Set(draft.pool.filter((p) => !p.pickedByClubId).map((p) => p.id));
-    setSelectedIds((prev) => prev.filter((id) => availableSet.has(id)));
-    const serverQ = draft.queues[myClub.id];
-    if (serverQ) {
-      setQueueDraftIds(serverQ.prospectIds.filter((id) => availableSet.has(id)));
-      setQueueStrategy(serverQ.strategy);
-    } else {
-      setQueueDraftIds((prev) => prev.filter((id) => availableSet.has(id)));
-    }
-  }, [draft, myClub.id]);
+    setSelectedIds((prev) => {
+      const next = prev.filter((id) => availableSet.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+    setQueueDraftIds((prev) => {
+      const next = prev.filter((id) => availableSet.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [draft]);
+
+  // Sync local queue draft only when the server-persisted queue for this club changes
+  useEffect(() => {
+    const availableSet = new Set(draftPool.filter((p) => !p.pickedByClubId).map((p) => p.id));
+    setQueueDraftIds(savedQueueIds.filter((id) => availableSet.has(id)));
+    setQueueStrategy(savedQueueStrategy);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [savedQueueSig, myClub.id]);
 
   const clubMap = useMemo(() => new Map(league.clubs.map((c) => [c.id, c])), [league.clubs]);
   const mySquad = useMemo(
     () => league.players.filter((p) => p.ownerClubId === myClub.id),
     [league.players, myClub.id]
   );
+
+  const prospectMap = useMemo(() => new Map(draftPool.map((p) => [p.id, p])), [draftPool]);
+
+  const filteredPool = useMemo(() => {
+    return draftPool.filter((pr) => {
+      if (availableOnly && pr.pickedByClubId) return false;
+      if (costFilter !== 'ALL' && pr.cost !== costFilter) return false;
+      if (lineFilter !== 'ALL' && getPositionLine(pr.player.position) !== lineFilter) return false;
+      return true;
+    });
+  }, [availableOnly, costFilter, draftPool, lineFilter]);
+
+  const draftDirection = draft?.direction ?? 1;
+  const draftTurnOrder = draft?.turnOrder ?? [];
+  const orderedTurnClubs = useMemo(() => {
+    const ids =
+      draftDirection === -1 ? [...draftTurnOrder].reverse() : [...draftTurnOrder];
+    return ids
+      .map((id) => clubMap.get(id))
+      .filter((c): c is Club => Boolean(c));
+  }, [clubMap, draftDirection, draftTurnOrder]);
+
+  const hasUnsavedQueueChanges = useMemo(() => {
+    const availableSet = new Set(draftPool.filter((p) => !p.pickedByClubId).map((p) => p.id));
+    const cleanServerIds = savedQueueIds.filter((id) => availableSet.has(id));
+    const cleanDraftIds = queueDraftIds.filter((id) => availableSet.has(id));
+    if (queueStrategy !== savedQueueStrategy) return true;
+    if (cleanDraftIds.length !== cleanServerIds.length) return true;
+    return cleanDraftIds.some((id, idx) => id !== cleanServerIds[idx]);
+  }, [draftPool, queueDraftIds, queueStrategy, savedQueueIds, savedQueueStrategy]);
 
   if (!draft || draft.status !== 'active') return null;
 
@@ -113,7 +158,6 @@ export const DraftRoomView: React.FC<DraftRoomViewProps> = ({
   const slotsLeft = Math.max(0, MAX_PICKS_PER_CLUB - myPickCount);
   const maxTurnPicks = draft.format === 'snake_rounds' ? Math.min(1, slotsLeft) : slotsLeft;
 
-  const prospectMap = useMemo(() => new Map(draft.pool.map((p) => [p.id, p])), [draft.pool]);
   const selectedProspects = selectedIds
     .map((id) => prospectMap.get(id))
     .filter((p): p is NonNullable<typeof p> => Boolean(p && !p.pickedByClubId));
@@ -121,15 +165,6 @@ export const DraftRoomView: React.FC<DraftRoomViewProps> = ({
   const cartCost = selectedProspects.reduce((acc, p) => acc + p.cost, 0);
   const starsAfterCart = Math.max(0, myStars - cartCost);
   const cashAfterCart = starsAfterCart * CASH_PER_UNUSED_STAR;
-
-  const filteredPool = useMemo(() => {
-    return draft.pool.filter((pr) => {
-      if (availableOnly && pr.pickedByClubId) return false;
-      if (costFilter !== 'ALL' && pr.cost !== costFilter) return false;
-      if (lineFilter !== 'ALL' && getPositionLine(pr.player.position) !== lineFilter) return false;
-      return true;
-    });
-  }, [availableOnly, costFilter, draft.pool, lineFilter]);
 
   const handleToggleSelect = (prospectId: string) => {
     if (!isMyTurn) return;
@@ -151,45 +186,48 @@ export const DraftRoomView: React.FC<DraftRoomViewProps> = ({
     });
   };
 
+  // Local batch editing for Priority Queue (0 Firestore writes until user clicks "Guardar cola")
   const handleToggleQueueItem = (prospectId: string) => {
-    const nextIds = queueDraftIds.includes(prospectId)
-      ? queueDraftIds.filter((id) => id !== prospectId)
-      : [...queueDraftIds, prospectId].slice(0, 15);
-    setQueueDraftIds(nextIds);
-    onSaveQueue(nextIds, queueStrategy);
+    setQueueDraftIds((prev) =>
+      prev.includes(prospectId)
+        ? prev.filter((id) => id !== prospectId)
+        : [...prev, prospectId].slice(0, 15)
+    );
   };
 
   const handleMoveQueueItem = (index: number, dir: -1 | 1) => {
-    const targetIdx = index + dir;
-    if (targetIdx < 0 || targetIdx >= queueDraftIds.length) return;
-    const next = [...queueDraftIds];
-    [next[index], next[targetIdx]] = [next[targetIdx], next[index]];
-    setQueueDraftIds(next);
-    onSaveQueue(next, queueStrategy);
+    setQueueDraftIds((prev) => {
+      const targetIdx = index + dir;
+      if (targetIdx < 0 || targetIdx >= prev.length) return prev;
+      const next = [...prev];
+      [next[index], next[targetIdx]] = [next[targetIdx], next[index]];
+      return next;
+    });
   };
 
   const handleChangeStrategy = (strategy: DraftAutoPickStrategy) => {
     setQueueStrategy(strategy);
-    onSaveQueue(queueDraftIds, strategy);
+  };
+
+  const handleSaveQueueBatch = () => {
+    if (!hasUnsavedQueueChanges || busy) return;
+    onSaveQueue(queueDraftIds, queueStrategy);
+  };
+
+  const handleDiscardQueueDraft = () => {
+    const availableSet = new Set(draft.pool.filter((p) => !p.pickedByClubId).map((p) => p.id));
+    setQueueDraftIds(savedQueueIds.filter((id) => availableSet.has(id)));
+    setQueueStrategy(savedQueueStrategy);
   };
 
   const pendingPacksCount = myClub.pendingPacks?.length ?? 0;
-
-  // Ordered turn strip following current round direction
-  const orderedTurnClubs = useMemo(() => {
-    const ids =
-      draft.direction === -1 ? [...draft.turnOrder].reverse() : [...draft.turnOrder];
-    return ids
-      .map((id) => clubMap.get(id))
-      .filter((c): c is Club => Boolean(c));
-  }, [clubMap, draft.direction, draft.turnOrder]);
 
   return (
     <div
       role="dialog"
       aria-modal="true"
       aria-label={`Sala del Draft · Temporada ${draft.season}`}
-      className="fixed inset-0 z-[70] h-[100dvh] w-full max-w-[100vw] flex flex-col bg-[#F3F5F2] dark:bg-[#0B140F] text-[#14201A] dark:text-[#EDF5F0] overflow-hidden"
+      className="fixed inset-0 z-[70] h-[100dvh] w-full max-w-[100vw] flex flex-col bg-[var(--bg-app)] text-[var(--text-primary)] overflow-hidden"
     >
       {/* 1. MODULAR NIGHT-STADIUM HEADER */}
       <DraftRoomHeader
@@ -230,32 +268,32 @@ export const DraftRoomView: React.FC<DraftRoomViewProps> = ({
 
           {/* COLLAPSIBLE LOTTERY RESULT (6★ TAIL) */}
           {draft.lotteryResult.entries.length > 0 && (
-            <section className="rounded-xl bg-[#FFFFFF] dark:bg-[#111E17] border border-[#CBD6CD] dark:border-[rgba(148,197,165,0.16)] overflow-hidden">
+            <section className="rounded-xl bg-[var(--bg-card)] border border-[var(--border-subtle)] overflow-hidden">
               <button
                 type="button"
                 onClick={() => setLotteryExpanded((v) => !v)}
-                className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-[#F7F9F6] dark:hover:bg-[#17281F] transition-colors cursor-pointer"
+                className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-[var(--bg-elevated)] transition-colors cursor-pointer"
               >
                 <div className="flex items-center gap-2 min-w-0">
                   <Sparkles className="w-4 h-4 text-[#D97706] dark:text-[#FACC15] shrink-0" />
                   <span className="font-display font-bold text-base sm:text-lg tracking-wide uppercase truncate">
                     Resultado del Sorteo · Cola 6★
                   </span>
-                  <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-full bg-[#F7F9F6] dark:bg-[#17281F] border border-[#CBD6CD] dark:border-[rgba(148,197,165,0.2)] text-[10px] font-semibold text-[#54665D] dark:text-[#9AB3A3]">
+                  <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-full bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[10px] font-semibold text-[var(--text-secondary)]">
                     {draft.lotteryResult.weightMode === 'equal'
                       ? 'Igualdad de opciones'
                       : 'Ponderado suave'}
                   </span>
                 </div>
                 {lotteryExpanded ? (
-                  <ChevronUp className="w-4 h-4 text-[#54665D] dark:text-[#9AB3A3] shrink-0" />
+                  <ChevronUp className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
                 ) : (
-                  <ChevronDown className="w-4 h-4 text-[#54665D] dark:text-[#9AB3A3] shrink-0" />
+                  <ChevronDown className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
                 )}
               </button>
 
               {lotteryExpanded && (
-                <div className="px-3.5 pb-3 pt-1 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 border-t border-[#E6EBE5] dark:border-[rgba(148,197,165,0.12)]">
+                <div className="px-3.5 pb-3 pt-1 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 border-t border-[var(--border-inner)]">
                   {[...draft.lotteryResult.entries]
                     .sort((a, b) => a.drawnPick - b.drawnPick)
                     .map((entry) => {
@@ -267,7 +305,7 @@ export const DraftRoomView: React.FC<DraftRoomViewProps> = ({
                           className={`p-2.5 rounded-lg border flex items-center justify-between gap-2 min-w-0 ${
                             entry.drawnPick === 1
                               ? 'bg-[#FEF9C3]/65 dark:bg-[#2B2210]/70 border-[#D97706]/55'
-                              : 'bg-[#F7F9F6] dark:bg-[#17281F] border-[#E6EBE5] dark:border-[rgba(148,197,165,0.14)]'
+                              : 'bg-[var(--bg-elevated)] border-[var(--border-inner)]'
                           }`}
                         >
                           <div className="flex items-center gap-2 min-w-0">
@@ -281,12 +319,12 @@ export const DraftRoomView: React.FC<DraftRoomViewProps> = ({
                             />
                             <div className="min-w-0">
                               <div className="text-xs font-bold truncate">{club.clubName}</div>
-                              <div className="text-[10px] text-[#54665D] dark:text-[#9AB3A3] flex flex-wrap items-center gap-1">
+                              <div className="text-[10px] text-[var(--text-secondary)] flex flex-wrap items-center gap-1">
                                 <span className="font-mono">{entry.finishPos}º</span>
                                 <span>·</span>
                                 <span className="font-mono">{entry.oddsFirstPickPct}% #1</span>
                                 {entry.blockedFirstPick && (
-                                  <span className="px-1.5 py-0.2 rounded bg-[#FEE2E2] dark:bg-[#991B1B]/40 text-[#B91C1C] dark:text-[#FCA5A5] font-semibold">
+                                  <span className="px-1.5 py-0.5 rounded bg-[#FEE2E2] dark:bg-[#991B1B]/40 text-[#B91C1C] dark:text-[#FCA5A5] font-semibold">
                                     Sin #1 por repetir
                                   </span>
                                 )}
@@ -302,9 +340,9 @@ export const DraftRoomView: React.FC<DraftRoomViewProps> = ({
           )}
 
           {/* TURN ORDER STRIP */}
-          <section className="rounded-xl bg-[#FFFFFF] dark:bg-[#111E17] border border-[#CBD6CD] dark:border-[rgba(148,197,165,0.16)] p-3">
+          <section className="rounded-xl bg-[var(--bg-card)] border border-[var(--border-subtle)] p-3">
             <div className="flex items-center justify-between gap-2 mb-2">
-              <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#54665D] dark:text-[#9AB3A3]">
+              <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
                 <Users className="w-3.5 h-3.5 text-[#15803D] dark:text-[#56D382]" />
                 <span>
                   Orden de Turnos{' '}
@@ -313,7 +351,7 @@ export const DraftRoomView: React.FC<DraftRoomViewProps> = ({
                     : ''}
                 </span>
               </div>
-              <span className="text-[11px] font-mono text-[#54665D] dark:text-[#9AB3A3] tabular-nums">
+              <span className="text-[11px] font-mono text-[var(--text-secondary)] tabular-nums">
                 {draft.picksLog.length} picks realizados
               </span>
             </div>
@@ -329,13 +367,13 @@ export const DraftRoomView: React.FC<DraftRoomViewProps> = ({
                     key={club.id}
                     className={`shrink-0 px-2.5 py-1.5 rounded-lg border flex items-center gap-2 transition-all ${
                       isActive
-                        ? 'bg-[#EEF7F0] dark:bg-[#1A3526] border-[#15803D] dark:border-[#56D382] shadow-[0_0_12px_rgba(86,211,130,0.3)]'
+                        ? 'bg-[var(--bg-highlight)] border-[#15803D] dark:border-[#56D382] shadow-[0_0_12px_rgba(86,211,130,0.3)]'
                         : isDone
-                          ? 'bg-[#F7F9F6]/65 dark:bg-[#17281F]/55 border-[#E6EBE5] dark:border-[rgba(148,197,165,0.1)] opacity-60'
-                          : 'bg-[#F7F9F6] dark:bg-[#17281F] border-[#CBD6CD] dark:border-[rgba(148,197,165,0.16)]'
+                          ? 'bg-[var(--bg-elevated)]/65 border-[var(--border-inner)] opacity-60'
+                          : 'bg-[var(--bg-elevated)] border-[var(--border-subtle)]'
                     }`}
                   >
-                    <span className="font-mono text-[10px] font-bold text-[#64756C] dark:text-[#6B8574] tabular-nums">
+                    <span className="font-mono text-[10px] font-bold text-[var(--text-muted)] tabular-nums">
                       {idx + 1}.
                     </span>
                     <ClubCrest
@@ -354,7 +392,7 @@ export const DraftRoomView: React.FC<DraftRoomViewProps> = ({
                           </span>
                         )}
                       </div>
-                      <div className="flex items-center gap-1 text-[10px] font-mono tabular-nums text-[#54665D] dark:text-[#9AB3A3]">
+                      <div className="flex items-center gap-1 text-[10px] font-mono tabular-nums text-[var(--text-secondary)]">
                         {isDone ? (
                           <span className="text-[#15803D] dark:text-[#56D382] font-semibold">
                             Listo
@@ -379,7 +417,7 @@ export const DraftRoomView: React.FC<DraftRoomViewProps> = ({
           </section>
 
           {/* FILTERS BAR + PRIORITY QUEUE ACCESS + MOBILE TAB SWITCH */}
-          <section className="rounded-xl bg-[#FFFFFF] dark:bg-[#111E17] border border-[#CBD6CD] dark:border-[rgba(148,197,165,0.16)] p-3 space-y-2.5">
+          <section className="rounded-xl bg-[var(--bg-card)] border border-[var(--border-subtle)] p-3 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               {/* Cost filter chips */}
               <div className="flex flex-wrap items-center gap-1.5">
@@ -393,7 +431,7 @@ export const DraftRoomView: React.FC<DraftRoomViewProps> = ({
                       className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
                         active
                           ? 'bg-[#15803D] dark:bg-[#56D382] text-white dark:text-[#0B140F] border-transparent'
-                          : 'bg-[#F7F9F6] dark:bg-[#17281F] text-[#54665D] dark:text-[#9AB3A3] border-[#CBD6CD] dark:border-[rgba(148,197,165,0.18)]'
+                          : 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] border-[var(--border-subtle)]'
                       }`}
                     >
                       {costVal === 'ALL' ? (
@@ -409,19 +447,38 @@ export const DraftRoomView: React.FC<DraftRoomViewProps> = ({
                 })}
               </div>
 
-              {/* Priority Queue Button */}
-              <button
-                type="button"
-                onClick={() => setShowQueueDrawer((v) => !v)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
-                  showQueueDrawer
-                    ? 'bg-[#FEF3C7] dark:bg-[#2B2210] border-[#D97706] text-[#92400E] dark:text-[#FACC15]'
-                    : 'bg-[#F7F9F6] dark:bg-[#17281F] border-[#CBD6CD] dark:border-[rgba(148,197,165,0.22)] text-[#14201A] dark:text-[#EDF5F0] hover:bg-[#EEF3EE] dark:hover:bg-[#1E3529]'
-                }`}
-              >
-                <ListOrdered className="w-3.5 h-3.5 shrink-0" />
-                <span>Mi Cola ({queueDraftIds.length})</span>
-              </button>
+              {/* Priority Queue Button + Unsaved Changes Indicator */}
+              <div className="flex flex-wrap items-center gap-2">
+                {hasUnsavedQueueChanges && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleSaveQueueBatch}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-[#15803D] hover:bg-[#166534] dark:bg-[#56D382] dark:hover:bg-[#6EE798] text-white dark:text-[#0B140F] shadow-sm transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    <Save className="w-3.5 h-3.5 shrink-0" />
+                    <span>Guardar cola</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowQueueDrawer((v) => !v)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
+                    showQueueDrawer || hasUnsavedQueueChanges
+                      ? 'bg-[#FEF3C7] dark:bg-[#2B2210] border-[#D97706] text-[#92400E] dark:text-[#FACC15]'
+                      : 'bg-[var(--bg-elevated)] border-[var(--border-subtle)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                  }`}
+                >
+                  <ListOrdered className="w-3.5 h-3.5 shrink-0" />
+                  <span>Mi Cola ({queueDraftIds.length})</span>
+                  {hasUnsavedQueueChanges && (
+                    <span
+                      className="w-2 h-2 rounded-full bg-[#D97706] dark:bg-[#FACC15] shrink-0"
+                      title="Cambios sin guardar"
+                    />
+                  )}
+                </button>
+              </div>
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -436,8 +493,8 @@ export const DraftRoomView: React.FC<DraftRoomViewProps> = ({
                       onClick={() => setLineFilter(lineVal)}
                       className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
                         active
-                          ? 'bg-[#EEF7F0] dark:bg-[#1A3526] border-[#15803D] dark:border-[#56D382] text-[#15803D] dark:text-[#56D382]'
-                          : 'bg-[#F7F9F6] dark:bg-[#17281F] border-[#CBD6CD] dark:border-[rgba(148,197,165,0.16)] text-[#54665D] dark:text-[#9AB3A3]'
+                          ? 'bg-[var(--bg-highlight)] border-[#15803D] dark:border-[#56D382] text-[#15803D] dark:text-[#56D382]'
+                          : 'bg-[var(--bg-elevated)] border-[var(--border-subtle)] text-[var(--text-secondary)]'
                       }`}
                     >
                       {lineVal === 'ALL' ? 'Todas las líneas' : lineVal}
@@ -446,8 +503,8 @@ export const DraftRoomView: React.FC<DraftRoomViewProps> = ({
                 })}
               </div>
 
-              <div className="flex items-center gap-2">
-                <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#54665D] dark:text-[#9AB3A3] cursor-pointer select-none">
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--text-secondary)] cursor-pointer select-none">
                   <input
                     type="checkbox"
                     checked={availableOnly}
@@ -458,14 +515,14 @@ export const DraftRoomView: React.FC<DraftRoomViewProps> = ({
                 </label>
 
                 {/* Mobile Pool / Plantilla / History switcher */}
-                <div className="lg:hidden inline-flex rounded-lg bg-[#F7F9F6] dark:bg-[#17281F] p-0.5 border border-[#CBD6CD] dark:border-[rgba(148,197,165,0.18)]">
+                <div className="lg:hidden inline-flex rounded-lg bg-[var(--bg-elevated)] p-0.5 border border-[var(--border-subtle)]">
                   <button
                     type="button"
                     onClick={() => setMobileSection('pool')}
                     className={`px-2 py-1 rounded-md text-[11px] font-bold cursor-pointer whitespace-nowrap ${
                       mobileSection === 'pool'
                         ? 'bg-[#15803D] dark:bg-[#56D382] text-white dark:text-[#0B140F]'
-                        : 'text-[#54665D] dark:text-[#9AB3A3]'
+                        : 'text-[var(--text-secondary)]'
                     }`}
                   >
                     Pool ({filteredPool.length})
@@ -476,7 +533,7 @@ export const DraftRoomView: React.FC<DraftRoomViewProps> = ({
                     className={`px-2 py-1 rounded-md text-[11px] font-bold cursor-pointer whitespace-nowrap ${
                       mobileSection === 'squad'
                         ? 'bg-[#15803D] dark:bg-[#56D382] text-white dark:text-[#0B140F]'
-                        : 'text-[#54665D] dark:text-[#9AB3A3]'
+                        : 'text-[var(--text-secondary)]'
                     }`}
                   >
                     Plantilla ({mySquad.length}
@@ -488,7 +545,7 @@ export const DraftRoomView: React.FC<DraftRoomViewProps> = ({
                     className={`px-2 py-1 rounded-md text-[11px] font-bold cursor-pointer whitespace-nowrap ${
                       mobileSection === 'history'
                         ? 'bg-[#15803D] dark:bg-[#56D382] text-white dark:text-[#0B140F]'
-                        : 'text-[#54665D] dark:text-[#9AB3A3]'
+                        : 'text-[var(--text-secondary)]'
                     }`}
                   >
                     Historial ({draft.picksLog.length})
@@ -497,29 +554,57 @@ export const DraftRoomView: React.FC<DraftRoomViewProps> = ({
               </div>
             </div>
 
-            {/* COLLAPSIBLE PRIORITY QUEUE PANEL (editable from minute 0) */}
+            {/* COLLAPSIBLE PRIORITY QUEUE PANEL (batch-saved in 1 Firestore write via "Guardar cola") */}
             {showQueueDrawer && (
-              <div className="mt-2 pt-3 border-t border-[#E6EBE5] dark:border-[rgba(148,197,165,0.14)] space-y-3">
+              <div className="mt-2 pt-3 border-t border-[var(--border-inner)] space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <h3 className="text-xs font-bold uppercase tracking-wider text-[#14201A] dark:text-[#EDF5F0]">
-                      Mi Cola de Prioridades y Auto-pick
-                    </h3>
-                    <p className="text-[11px] text-[#54665D] dark:text-[#9AB3A3]">
-                      Si se agota tu tiempo, el motor elegirá primero de tu cola respetando estrellas y el límite de {MAX_PICKS_PER_CLUB} picks.
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--text-primary)]">
+                        Mi Cola de Prioridades y Auto-pick
+                      </h3>
+                      {hasUnsavedQueueChanges && (
+                        <span className="px-2 py-0.5 rounded-full bg-[#FEF3C7] dark:bg-[#2B2210] border border-[#D97706]/60 text-[10px] font-bold text-[#92400E] dark:text-[#FACC15]">
+                          Cambios sin guardar
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-[var(--text-secondary)] mt-0.5">
+                      Si se agota tu tiempo, el motor elegirá primero de tu cola respetando estrellas y el límite de {MAX_PICKS_PER_CLUB} picks. Pulsa <strong>Guardar cola</strong> para confirmar los cambios.
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setShowQueueDrawer(false)}
-                    className="p-1 rounded text-[#54665D] dark:text-[#9AB3A3] hover:text-[#14201A] dark:hover:text-[#EDF5F0] cursor-pointer"
-                    aria-label="Cerrar cola de prioridades"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    {hasUnsavedQueueChanges && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={handleDiscardQueueDraft}
+                        className="px-2.5 py-1.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[11px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer disabled:opacity-50"
+                      >
+                        Descartar
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={!hasUnsavedQueueChanges || busy}
+                      onClick={handleSaveQueueBatch}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#15803D] hover:bg-[#166534] dark:bg-[#56D382] dark:hover:bg-[#6EE798] text-white dark:text-[#0B140F] text-xs font-bold cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
+                    >
+                      <Save className="w-3.5 h-3.5 shrink-0" />
+                      <span>Guardar cola</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowQueueDrawer(false)}
+                      className="p-1 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                      aria-label="Cerrar cola de prioridades"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
                 </div>
 
-                {/* Auto-pick strategy selector (16px on mobile to avoid iOS zoom) */}
+                {/* Auto-pick strategy selector */}
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   {DRAFT_AUTOPICK_STRATEGY_OPTIONS.map((opt) => {
                     const active = queueStrategy === opt.value;
@@ -530,12 +615,12 @@ export const DraftRoomView: React.FC<DraftRoomViewProps> = ({
                         onClick={() => handleChangeStrategy(opt.value)}
                         className={`p-2 rounded-lg border text-left transition-colors cursor-pointer ${
                           active
-                            ? 'bg-[#EEF7F0] dark:bg-[#1A3526] border-[#15803D] dark:border-[#56D382]'
-                            : 'bg-[#F7F9F6] dark:bg-[#17281F] border-[#CBD6CD] dark:border-[rgba(148,197,165,0.16)]'
+                            ? 'bg-[var(--bg-highlight)] border-[#15803D] dark:border-[#56D382]'
+                            : 'bg-[var(--bg-elevated)] border-[var(--border-subtle)]'
                         }`}
                       >
                         <div className="text-xs font-bold">{opt.label}</div>
-                        <div className="text-[11px] text-[#54665D] dark:text-[#9AB3A3] mt-0.5 leading-snug">
+                        <div className="text-[11px] text-[var(--text-secondary)] mt-0.5 leading-snug">
                           {opt.description}
                         </div>
                       </button>
@@ -545,7 +630,7 @@ export const DraftRoomView: React.FC<DraftRoomViewProps> = ({
 
                 {/* Ordered favorites list */}
                 {queueDraftIds.length === 0 ? (
-                  <p className="text-xs text-[#64756C] dark:text-[#6B8574] bg-[#F7F9F6] dark:bg-[#17281F] rounded-lg p-3 border border-dashed border-[#CBD6CD] dark:border-[rgba(148,197,165,0.2)]">
+                  <p className="text-xs text-[var(--text-muted)] bg-[var(--bg-elevated)] rounded-lg p-3 border border-dashed border-[var(--border-subtle)]">
                     Tu cola está vacía. Pulsa <strong>★ / A mi cola</strong> en cualquier cromo del pool para fijar tus favoritos.
                   </p>
                 ) : (
@@ -556,13 +641,13 @@ export const DraftRoomView: React.FC<DraftRoomViewProps> = ({
                       return (
                         <div
                           key={pid}
-                          className="px-2.5 py-1.5 rounded-lg bg-[#F7F9F6] dark:bg-[#17281F] border border-[#E6EBE5] dark:border-[rgba(148,197,165,0.14)] flex items-center justify-between gap-2"
+                          className="px-2.5 py-1.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-inner)] flex items-center justify-between gap-2"
                         >
                           <div className="flex items-center gap-2 min-w-0">
                             <span className="font-mono text-xs font-bold text-[#15803D] dark:text-[#56D382] w-5 text-center">
                               #{idx + 1}
                             </span>
-                            <span className="font-mono text-xs font-bold px-1.5 py-0.5 rounded bg-[#FFFFFF] dark:bg-[#111E17] border border-[#CBD6CD] dark:border-[rgba(148,197,165,0.2)]">
+                            <span className="font-mono text-xs font-bold px-1.5 py-0.5 rounded bg-[var(--bg-card)] border border-[var(--border-subtle)]">
                               {pr.player.ovr} {pr.player.position}
                             </span>
                             <span className="text-xs font-bold truncate">{pr.player.name}</span>
@@ -576,7 +661,7 @@ export const DraftRoomView: React.FC<DraftRoomViewProps> = ({
                               type="button"
                               disabled={idx === 0}
                               onClick={() => handleMoveQueueItem(idx, -1)}
-                              className="p-1 rounded bg-[#FFFFFF] dark:bg-[#111E17] border border-[#CBD6CD] dark:border-[rgba(148,197,165,0.2)] disabled:opacity-35 cursor-pointer"
+                              className="p-1 rounded bg-[var(--bg-card)] border border-[var(--border-subtle)] disabled:opacity-35 cursor-pointer"
                               aria-label="Subir prioridad"
                             >
                               <ArrowUp className="w-3.5 h-3.5" />
@@ -585,7 +670,7 @@ export const DraftRoomView: React.FC<DraftRoomViewProps> = ({
                               type="button"
                               disabled={idx === queueDraftIds.length - 1}
                               onClick={() => handleMoveQueueItem(idx, 1)}
-                              className="p-1 rounded bg-[#FFFFFF] dark:bg-[#111E17] border border-[#CBD6CD] dark:border-[rgba(148,197,165,0.2)] disabled:opacity-35 cursor-pointer"
+                              className="p-1 rounded bg-[var(--bg-card)] border border-[var(--border-subtle)] disabled:opacity-35 cursor-pointer"
                               aria-label="Bajar prioridad"
                             >
                               <ArrowDown className="w-3.5 h-3.5" />
@@ -615,7 +700,7 @@ export const DraftRoomView: React.FC<DraftRoomViewProps> = ({
               className={`lg:col-span-8 ${mobileSection === 'pool' ? 'block' : 'hidden lg:block'}`}
             >
               {filteredPool.length === 0 ? (
-                <div className="rounded-xl bg-[#FFFFFF] dark:bg-[#111E17] border border-[#CBD6CD] dark:border-[rgba(148,197,165,0.16)] p-8 text-center text-sm text-[#54665D] dark:text-[#9AB3A3]">
+                <div className="rounded-xl bg-[var(--bg-card)] border border-[var(--border-subtle)] p-8 text-center text-sm text-[var(--text-secondary)]">
                   No hay rookies que coincidan con estos filtros.
                 </div>
               ) : (
@@ -648,21 +733,21 @@ export const DraftRoomView: React.FC<DraftRoomViewProps> = ({
 
             {/* Right Sidebar: Live Squad Preview + Picks History (Tab-switched on desktop & mobile) */}
             <aside
-              className={`lg:col-span-4 rounded-xl bg-[#FFFFFF] dark:bg-[#111E17] border border-[#CBD6CD] dark:border-[rgba(148,197,165,0.16)] overflow-hidden ${
+              className={`lg:col-span-4 rounded-xl bg-[var(--bg-card)] border border-[var(--border-subtle)] overflow-hidden ${
                 mobileSection === 'squad' || mobileSection === 'history'
                   ? 'block'
                   : 'hidden lg:block'
               }`}
             >
               {/* Desktop Sidebar Tab Header */}
-              <div className="hidden lg:grid grid-cols-2 p-1 bg-[#F7F9F6] dark:bg-[#17281F] border-b border-[#E6EBE5] dark:border-[rgba(148,197,165,0.14)] gap-1">
+              <div className="hidden lg:grid grid-cols-2 p-1 bg-[var(--bg-elevated)] border-b border-[var(--border-inner)] gap-1">
                 <button
                   type="button"
                   onClick={() => setDesktopSideTab('squad')}
                   className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
                     desktopSideTab === 'squad'
                       ? 'bg-[#15803D] dark:bg-[#56D382] text-white dark:text-[#0B140F]'
-                      : 'text-[#54665D] dark:text-[#9AB3A3] hover:text-[#14201A] dark:hover:text-[#EDF5F0]'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                   }`}
                 >
                   <Users className="w-3.5 h-3.5 shrink-0" />
@@ -677,7 +762,7 @@ export const DraftRoomView: React.FC<DraftRoomViewProps> = ({
                   className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
                     desktopSideTab === 'history'
                       ? 'bg-[#15803D] dark:bg-[#56D382] text-white dark:text-[#0B140F]'
-                      : 'text-[#54665D] dark:text-[#9AB3A3] hover:text-[#14201A] dark:hover:text-[#EDF5F0]'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                   }`}
                 >
                   <History className="w-3.5 h-3.5 shrink-0" />
@@ -716,22 +801,22 @@ export const DraftRoomView: React.FC<DraftRoomViewProps> = ({
                       : 'hidden'
                 }
               >
-                <div className="lg:hidden px-3.5 py-2.5 bg-[#F7F9F6] dark:bg-[#17281F] border-b border-[#E6EBE5] dark:border-[rgba(148,197,165,0.14)] flex items-center justify-between gap-2">
+                <div className="lg:hidden px-3.5 py-2.5 bg-[var(--bg-elevated)] border-b border-[var(--border-inner)] flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider">
                     <History className="w-3.5 h-3.5 text-[#15803D] dark:text-[#56D382]" />
                     <span>Historial de Picks</span>
                   </div>
-                  <span className="font-mono text-[11px] font-bold text-[#54665D] dark:text-[#9AB3A3] tabular-nums">
+                  <span className="font-mono text-[11px] font-bold text-[var(--text-secondary)] tabular-nums">
                     {draft.picksLog.length}
                   </span>
                 </div>
 
                 {draft.picksLog.length === 0 ? (
-                  <div className="p-6 text-center text-xs text-[#64756C] dark:text-[#6B8574]">
+                  <div className="p-6 text-center text-xs text-[var(--text-muted)]">
                     Aún no se ha confirmado ningún pick en la Temporada {draft.season}.
                   </div>
                 ) : (
-                  <div className="divide-y divide-[#E6EBE5] dark:divide-[rgba(148,197,165,0.1)] max-h-[540px] overflow-y-auto app-scrollbar">
+                  <div className="divide-y divide-[var(--border-inner)] lg:max-h-[540px] lg:overflow-y-auto app-scrollbar">
                     {[...draft.picksLog].reverse().map((entry) => {
                       const cl = clubMap.get(entry.clubId);
                       return (
@@ -744,11 +829,11 @@ export const DraftRoomView: React.FC<DraftRoomViewProps> = ({
                             <div className="min-w-0">
                               <div className="font-bold truncate flex items-center gap-1">
                                 <span className="truncate">{entry.playerName}</span>
-                                <span className="font-mono text-[10px] px-1 rounded bg-[#F7F9F6] dark:bg-[#17281F] border border-[#CBD6CD] dark:border-[rgba(148,197,165,0.2)] shrink-0">
+                                <span className="font-mono text-[10px] px-1 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] shrink-0">
                                   {entry.ovr} {entry.position}
                                 </span>
                               </div>
-                              <div className="flex items-center gap-1.5 text-[11px] text-[#54665D] dark:text-[#9AB3A3] mt-0.5">
+                              <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)] mt-0.5">
                                 {cl && (
                                   <ClubCrest
                                     primaryColor={cl.primaryColor}
@@ -791,19 +876,19 @@ export const DraftRoomView: React.FC<DraftRoomViewProps> = ({
       </div>
 
       {/* 3. PINNED SAFE-AREA FOOTER (LIVE CART & CONFIRM CTA) */}
-      <footer className="shrink-0 bg-[#FFFFFF] dark:bg-[#111E17] border-t-2 border-[#CBD6CD] dark:border-[rgba(86,211,130,0.35)] px-3 sm:px-5 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-[0_-6px_20px_rgba(0,0,0,0.18)]">
+      <footer className="shrink-0 bg-[var(--bg-card)] border-t-2 border-[var(--border-subtle)] dark:border-[rgba(86,211,130,0.35)] px-3 sm:px-5 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-[0_-6px_20px_rgba(0,0,0,0.18)]">
         <div className="max-w-7xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
           {/* Cart Summary */}
           <div className="min-w-0 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
             {isMyTurn ? (
               <>
-                <span className="inline-flex items-center gap-1 font-bold text-[#14201A] dark:text-[#EDF5F0]">
+                <span className="inline-flex items-center gap-1 font-bold text-[var(--text-primary)]">
                   <DraftStarBadge size={16} />
                   {selectedProspects.length > 0
                     ? selectedProspects.map((p) => `${p.cost}★`).join(' + ')
                     : '0★ seleccionadas'}
                 </span>
-                <span className="text-[#54665D] dark:text-[#9AB3A3] font-mono tabular-nums">
+                <span className="text-[var(--text-secondary)] font-mono tabular-nums">
                   · {myPickCount + selectedProspects.length}/{MAX_PICKS_PER_CLUB} picks
                 </span>
                 <span className="inline-flex items-center gap-1 font-mono font-bold text-[#15803D] dark:text-[#56D382] tabular-nums">
@@ -814,9 +899,9 @@ export const DraftRoomView: React.FC<DraftRoomViewProps> = ({
                 </span>
               </>
             ) : (
-              <span className="text-[#54665D] dark:text-[#9AB3A3]">
+              <span className="text-[var(--text-secondary)]">
                 Esperando el turno de{' '}
-                <strong className="text-[#14201A] dark:text-[#EDF5F0]">
+                <strong className="text-[var(--text-primary)]">
                   {activeClub?.clubName ?? 'otro club'}
                 </strong>
                 . Mientras tanto puedes ajustar <strong>Mi Cola de Prioridades</strong>.
@@ -832,7 +917,7 @@ export const DraftRoomView: React.FC<DraftRoomViewProps> = ({
                   type="button"
                   disabled={busy}
                   onClick={() => setSelectedIds([])}
-                  className="px-3 py-2 rounded-lg bg-[#F7F9F6] dark:bg-[#17281F] border border-[#CBD6CD] dark:border-[rgba(148,197,165,0.22)] text-xs font-semibold text-[#54665D] dark:text-[#9AB3A3] cursor-pointer"
+                  className="px-3 py-2 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-xs font-semibold text-[var(--text-secondary)] cursor-pointer"
                 >
                   Limpiar
                 </button>

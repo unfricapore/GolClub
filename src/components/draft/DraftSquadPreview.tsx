@@ -144,14 +144,14 @@ export const DraftSquadPreview: React.FC<DraftSquadPreviewProps> = ({
   return (
     <div className="flex flex-col">
       {/* Top XI + Squad Count KPI Strip */}
-      <div className="px-3 py-2.5 bg-[#F7F9F6] dark:bg-[#17281F] border-b border-[#E6EBE5] dark:border-[rgba(148,197,165,0.14)] space-y-2">
+      <div className="px-3 py-2.5 bg-[var(--bg-elevated)] border-b border-[var(--border-inner)] space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
           <div className="flex items-center gap-1.5 min-w-0">
             <Users className="w-3.5 h-3.5 text-[#15803D] dark:text-[#56D382] shrink-0" />
-            <span className="font-bold text-[#14201A] dark:text-[#EDF5F0] truncate">
+            <span className="font-bold text-[var(--text-primary)] truncate">
               {club.clubName}
             </span>
-            <span className="px-1.5 py-0.5 rounded bg-[#FFFFFF] dark:bg-[#111E17] border border-[#CBD6CD] dark:border-[rgba(148,197,165,0.2)] font-mono text-[10px] font-bold text-[#54665D] dark:text-[#9AB3A3]">
+            <span className="px-1.5 py-0.5 rounded bg-[var(--bg-card)] border border-[var(--border-subtle)] font-mono text-[10px] font-bold text-[var(--text-secondary)]">
               {club.tactics.formation}
             </span>
           </div>
@@ -161,7 +161,7 @@ export const DraftSquadPreview: React.FC<DraftSquadPreviewProps> = ({
               className={`font-bold ${
                 projectedCount < 11
                   ? 'text-[#B91C1C] dark:text-[#F87171]'
-                  : 'text-[#14201A] dark:text-[#EDF5F0]'
+                  : 'text-[var(--text-primary)]'
               }`}
             >
               {squad.length}
@@ -172,8 +172,8 @@ export const DraftSquadPreview: React.FC<DraftSquadPreviewProps> = ({
               )}{' '}
               jug.
             </span>
-            <span className="text-[#64756C] dark:text-[#6B8574]">·</span>
-            <span className="font-bold text-[#14201A] dark:text-[#EDF5F0]">
+            <span className="text-[var(--text-muted)]">·</span>
+            <span className="font-bold text-[var(--text-primary)]">
               XI {currentXiAvg.toFixed(1)}
             </span>
             {cartProspects.length > 0 && Math.abs(xiDelta) >= 0.05 && (
@@ -181,7 +181,7 @@ export const DraftSquadPreview: React.FC<DraftSquadPreviewProps> = ({
                 className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
                   xiDelta > 0
                     ? 'bg-[#DCFCE7] dark:bg-[#1A3526] text-[#15803D] dark:text-[#56D382]'
-                    : 'bg-[#F7F9F6] dark:bg-[#111E17] text-[#54665D] dark:text-[#9AB3A3]'
+                    : 'bg-[var(--bg-card)] text-[var(--text-secondary)]'
                 }`}
               >
                 <TrendingUp className="w-3 h-3" />
@@ -205,13 +205,13 @@ export const DraftSquadPreview: React.FC<DraftSquadPreviewProps> = ({
                 }
                 className={`p-1.5 rounded-lg border text-center transition-colors cursor-pointer ${
                   active
-                    ? 'bg-[#EEF7F0] dark:bg-[#1A3526] border-[#15803D] dark:border-[#56D382]'
+                    ? 'bg-[var(--bg-highlight)] border-[#15803D] dark:border-[#56D382]'
                     : item.isShort
                       ? 'bg-[#FEF3C7]/75 dark:bg-[#2B2210]/70 border-[#D97706]/60'
-                      : 'bg-[#FFFFFF] dark:bg-[#111E17] border-[#CBD6CD] dark:border-[rgba(148,197,165,0.16)]'
+                      : 'bg-[var(--bg-card)] border-[var(--border-subtle)]'
                 }`}
               >
-                <div className="flex items-center justify-center gap-0.5 text-[10px] font-bold text-[#54665D] dark:text-[#9AB3A3]">
+                <div className="flex items-center justify-center gap-0.5 text-[10px] font-bold text-[var(--text-secondary)]">
                   <span>{item.line}</span>
                   {item.isShort && (
                     <AlertTriangle
@@ -220,7 +220,7 @@ export const DraftSquadPreview: React.FC<DraftSquadPreviewProps> = ({
                     />
                   )}
                 </div>
-                <div className="font-mono text-xs font-bold text-[#14201A] dark:text-[#EDF5F0] tabular-nums leading-tight mt-0.5">
+                <div className="font-mono text-xs font-bold text-[var(--text-primary)] tabular-nums leading-tight mt-0.5">
                   {item.count}
                   {item.cartAdded > 0 && (
                     <span className="text-[#15803D] dark:text-[#56D382]">
@@ -228,7 +228,7 @@ export const DraftSquadPreview: React.FC<DraftSquadPreviewProps> = ({
                     </span>
                   )}
                 </div>
-                <div className="font-mono text-[9.5px] text-[#64756C] dark:text-[#6B8574] tabular-nums leading-tight">
+                <div className="font-mono text-[9.5px] text-[var(--text-muted)] tabular-nums leading-tight">
                   {item.avgOvr > 0 ? `Ø ${item.avgOvr}` : 'Sin jug.'}
                 </div>
               </button>
@@ -246,10 +246,10 @@ export const DraftSquadPreview: React.FC<DraftSquadPreviewProps> = ({
         )}
       </div>
 
-      {/* Scrollable Roster List */}
-      <div className="divide-y divide-[#E6EBE5] dark:divide-[rgba(148,197,165,0.1)] max-h-[430px] overflow-y-auto app-scrollbar">
+      {/* Scrollable Roster List (nested scroll only on desktop lg+) */}
+      <div className="divide-y divide-[var(--border-inner)] lg:max-h-[430px] lg:overflow-y-auto app-scrollbar">
         {combinedRows.length === 0 ? (
-          <div className="p-5 text-center text-xs text-[#64756C] dark:text-[#6B8574]">
+          <div className="p-5 text-center text-xs text-[var(--text-muted)]">
             No tienes jugadores en la línea {lineFilter}.
           </div>
         ) : (
@@ -259,13 +259,11 @@ export const DraftSquadPreview: React.FC<DraftSquadPreviewProps> = ({
               <div
                 key={`${isCart ? 'cart_' : ''}${player.id}`}
                 className={`px-3 py-1.5 flex items-center justify-between gap-2 text-xs ${
-                  isCart
-                    ? 'bg-[#EEF7F0] dark:bg-[#1A3526]/85'
-                    : ''
+                  isCart ? 'bg-[var(--bg-highlight)]' : ''
                 }`}
               >
                 <div className="flex items-center gap-2 min-w-0">
-                  <span className="w-8 text-center font-mono text-[10px] font-bold px-1 py-0.5 rounded bg-[#F7F9F6] dark:bg-[#17281F] border border-[#CBD6CD] dark:border-[rgba(148,197,165,0.2)] text-[#14201A] dark:text-[#EDF5F0] shrink-0">
+                  <span className="w-8 text-center font-mono text-[10px] font-bold px-1 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)] shrink-0">
                     {player.position}
                   </span>
                   <span
@@ -274,7 +272,7 @@ export const DraftSquadPreview: React.FC<DraftSquadPreviewProps> = ({
                     {player.ovr}
                   </span>
                   <div className="min-w-0">
-                    <div className="font-semibold text-[#14201A] dark:text-[#EDF5F0] truncate flex items-center gap-1">
+                    <div className="font-semibold text-[var(--text-primary)] truncate flex items-center gap-1">
                       <span className="truncate">{player.name}</span>
                       {player.isFranchisePlayer && (
                         <span
@@ -286,7 +284,7 @@ export const DraftSquadPreview: React.FC<DraftSquadPreviewProps> = ({
                       )}
                       {isRookie && !isCart && <RookieSealBadge size={14} />}
                     </div>
-                    <div className="flex items-center gap-1.5 text-[10px] text-[#54665D] dark:text-[#9AB3A3] font-mono tabular-nums">
+                    <div className="flex items-center gap-1.5 text-[10px] text-[var(--text-secondary)] font-mono tabular-nums">
                       <span
                         className={
                           player.age >= 33
@@ -297,7 +295,7 @@ export const DraftSquadPreview: React.FC<DraftSquadPreviewProps> = ({
                         {player.age}a
                       </span>
                       {isCart ? (
-                        <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-[#15803D] dark:bg-[#56D382] text-white dark:text-[#0B140F] font-sans font-bold text-[9.5px]">
+                        <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[#15803D] dark:bg-[#56D382] text-white dark:text-[#0B140F] font-sans font-bold text-[9.5px]">
                           <Sparkles className="w-2.5 h-2.5" />
                           Carrito ({cost}★)
                         </span>
@@ -317,7 +315,7 @@ export const DraftSquadPreview: React.FC<DraftSquadPreviewProps> = ({
                   </div>
                 </div>
 
-                <span className="font-mono text-[10.5px] text-[#54665D] dark:text-[#9AB3A3] tabular-nums shrink-0">
+                <span className="font-mono text-[10.5px] text-[var(--text-secondary)] tabular-nums shrink-0">
                   {formatExactMoney(player.seasonSalary)}/t
                 </span>
               </div>
@@ -327,11 +325,11 @@ export const DraftSquadPreview: React.FC<DraftSquadPreviewProps> = ({
       </div>
 
       {/* Compact Footer Wage Summary */}
-      <div className="px-3 py-2 bg-[#F7F9F6] dark:bg-[#17281F] border-t border-[#E6EBE5] dark:border-[rgba(148,197,165,0.14)] flex items-center justify-between gap-2 text-[11px]">
-        <span className="text-[#54665D] dark:text-[#9AB3A3]">
+      <div className="px-3 py-2 bg-[var(--bg-elevated)] border-t border-[var(--border-inner)] flex items-center justify-between gap-2 text-[11px]">
+        <span className="text-[var(--text-secondary)]">
           Masa salarial {cartPlayerIds.size > 0 ? '(proyectada)' : 'actual'}:
         </span>
-        <span className="font-mono font-bold text-[#14201A] dark:text-[#EDF5F0] tabular-nums">
+        <span className="font-mono font-bold text-[var(--text-primary)] tabular-nums">
           {formatExactMoney(totalWages)}/t
         </span>
       </div>

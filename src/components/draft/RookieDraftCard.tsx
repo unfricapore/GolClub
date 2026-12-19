@@ -48,25 +48,41 @@ export const RookieDraftCard: React.FC<RookieDraftCardProps> = ({
     ? { p: pickedByClub.primaryColor, s: pickedByClub.secondaryColor }
     : { p: '#15803D', s: '#FEF3C7' };
 
+  const isCardInteractive = !isPicked && isMyTurn && (selected || canSelect);
+
   return (
     <div
       className={`group relative flex flex-col rounded-xl border transition-all duration-150 overflow-hidden ${
         selected
-          ? 'bg-[#EEF7F0] dark:bg-[#17281F] border-[#56D382] -translate-y-1 shadow-[0_0_18px_rgba(86,211,130,0.45)]'
+          ? 'bg-[var(--bg-highlight)] border-[#56D382] -translate-y-1 shadow-[0_0_18px_rgba(86,211,130,0.45)]'
           : isPicked
-            ? 'bg-[#F7F9F6]/75 dark:bg-[#111E17]/75 border-[#DCE3DC] dark:border-[rgba(148,197,165,0.12)] opacity-75'
-            : 'bg-[#F7F9F6] dark:bg-[#17281F] border-[#CBD6CD] dark:border-[rgba(148,197,165,0.18)] hover:border-[#15803D]/60 dark:hover:border-[#56D382]/50'
+            ? 'bg-[var(--bg-card)]/75 border-[var(--border-inner)] opacity-75'
+            : 'bg-[var(--bg-elevated)] border-[var(--border-subtle)] hover:border-[#15803D]/60 dark:hover:border-[#56D382]/50'
       }`}
     >
       {/* Top interactive Cromo Opción C container */}
       <div
+        role={isCardInteractive ? 'button' : undefined}
+        tabIndex={isCardInteractive ? 0 : undefined}
+        aria-pressed={isCardInteractive ? selected : undefined}
+        aria-label={
+          isCardInteractive
+            ? `${selected ? 'Quitar del carrito' : 'Elegir'} a ${player.name} (${player.position}, ${player.ovr} OVR, ${cost} estrellas)`
+            : undefined
+        }
         onClick={() => {
-          if (!isPicked && isMyTurn && (selected || canSelect)) {
+          if (isCardInteractive) {
             onToggleSelect(prospect.id);
           }
         }}
-        className={`relative pt-3 pb-4 px-2.5 flex flex-col items-center ${
-          !isPicked && isMyTurn && (selected || canSelect) ? 'cursor-pointer' : ''
+        onKeyDown={(e) => {
+          if (isCardInteractive && (e.key === 'Enter' || e.key === ' ')) {
+            e.preventDefault();
+            onToggleSelect(prospect.id);
+          }
+        }}
+        className={`relative pt-3 pb-4 px-2.5 flex flex-col items-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D] dark:focus-visible:ring-[#56D382] rounded-t-xl ${
+          isCardInteractive ? 'cursor-pointer' : ''
         }`}
       >
         {/* Exact 239:317 card frame wrapper */}
@@ -231,7 +247,7 @@ export const RookieDraftCard: React.FC<RookieDraftCardProps> = ({
 
       {/* Compact stats + Rookie 50% wage metadata + Action buttons */}
       <div className="px-2.5 pb-2.5 pt-1 flex flex-col gap-2 mt-auto">
-        <div className="flex items-center justify-between gap-1 text-[10px] text-[#54665D] dark:text-[#9AB3A3]">
+        <div className="flex items-center justify-between gap-1 text-[10px] text-[var(--text-secondary)]">
           <span className="font-semibold truncate">{tierInfo.label}</span>
           <span className="font-mono tabular-nums shrink-0" title="Salario Rookie al 50% durante 1 temporada">
             {formatExactMoney(player.seasonSalary)}/t
@@ -251,12 +267,12 @@ export const RookieDraftCard: React.FC<RookieDraftCardProps> = ({
           ).map(([lbl, val]) => (
             <div
               key={lbl}
-              className="rounded bg-[#FFFFFF] dark:bg-[#111E17] border border-[#E6EBE5] dark:border-[rgba(148,197,165,0.12)] py-0.5"
+              className="rounded bg-[var(--bg-card)] border border-[var(--border-inner)] py-0.5"
             >
-              <div className="text-[8px] text-[#64756C] dark:text-[#6B8574] leading-tight">
+              <div className="text-[8px] text-[var(--text-muted)] leading-tight">
                 {lbl}
               </div>
-              <div className="font-bold text-[#14201A] dark:text-[#EDF5F0] leading-tight">
+              <div className="font-bold text-[var(--text-primary)] leading-tight">
                 {val}
               </div>
             </div>
@@ -294,8 +310,8 @@ export const RookieDraftCard: React.FC<RookieDraftCardProps> = ({
                 onClick={() => onToggleQueue(prospect.id)}
                 className={`flex-1 inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
                   inQueue
-                    ? 'bg-[#EEF7F0] dark:bg-[#1A3526] border-[#15803D] dark:border-[#56D382] text-[#15803D] dark:text-[#56D382]'
-                    : 'bg-[#FFFFFF] dark:bg-[#111E17] border-[#CBD6CD] dark:border-[rgba(148,197,165,0.22)] text-[#14201A] dark:text-[#EDF5F0] hover:bg-[#EEF3EE] dark:hover:bg-[#1E3529]'
+                    ? 'bg-[var(--bg-highlight)] border-[#15803D] dark:border-[#56D382] text-[#15803D] dark:text-[#56D382]'
+                    : 'bg-[var(--bg-card)] border-[var(--border-subtle)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
                 }`}
               >
                 {inQueue ? (
@@ -321,7 +337,7 @@ export const RookieDraftCard: React.FC<RookieDraftCardProps> = ({
                 className={`p-1.5 rounded-lg border transition-colors cursor-pointer shrink-0 ${
                   inQueue
                     ? 'bg-[#FEF3C7] dark:bg-[#2B2210] border-[#D97706] text-[#92400E] dark:text-[#FACC15]'
-                    : 'bg-[#FFFFFF] dark:bg-[#111E17] border-[#CBD6CD] dark:border-[rgba(148,197,165,0.22)] text-[#54665D] dark:text-[#9AB3A3]'
+                    : 'bg-[var(--bg-card)] border-[var(--border-subtle)] text-[var(--text-secondary)]'
                 }`}
               >
                 <Star className={`w-3.5 h-3.5 ${inQueue ? 'fill-current' : ''}`} />
@@ -329,7 +345,7 @@ export const RookieDraftCard: React.FC<RookieDraftCardProps> = ({
             )}
           </div>
         ) : (
-          <div className="text-center text-[11px] font-semibold text-[#64756C] dark:text-[#6B8574] py-1">
+          <div className="text-center text-[11px] font-semibold text-[var(--text-muted)] py-1">
             Elegido {prospect.pickNumber ? `(#${prospect.pickNumber})` : ''}
           </div>
         )}

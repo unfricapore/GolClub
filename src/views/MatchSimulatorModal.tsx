@@ -141,6 +141,44 @@ function getEventBadge(ev: VisualMatchEvent): { icon: string; accent: string; la
   }
 }
 
+export function computeMatchCanvasKey(
+  matchId: string,
+  mode: 'default' | 'replay' | 'broadcast',
+  visualMode: MatchVisualMode,
+  sessionSeq: number
+): string {
+  return `${matchId}_${mode}_${visualMode}_${sessionSeq}`;
+}
+
+export function isMatchCanvasReadyForKey(
+  visualMode: MatchVisualMode,
+  matchCanvasKey: string,
+  readyMatchKey: string | null
+): boolean {
+  return visualMode === '2d' || readyMatchKey === matchCanvasKey;
+}
+
+export function computeBroadcastClockTick(params: {
+  startRefMs: number;
+  clockNowMs: number;
+  pausedOffsetMs: number;
+  matchDurationSec: number;
+  matchDurationMs: number;
+}): { elapsedSec: number; nextMinute: number } {
+  const effectiveNow = params.clockNowMs - params.pausedOffsetMs;
+  const elapsedSec = Math.max(
+    0,
+    Math.min(params.matchDurationSec, (effectiveNow - params.startRefMs) / 1000)
+  );
+  const nextMinute = getSynchronizedMatchMinute(
+    params.startRefMs,
+    effectiveNow,
+    1,
+    params.matchDurationMs
+  );
+  return { elapsedSec, nextMinute };
+}
+
 export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
   match,
   mode = 'default',
@@ -232,6 +270,9 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
   };
 
   const [sessionSeq, setSessionSeq] = useState(0);
+  const matchCanvasKey = computeMatchCanvasKey(match.id, mode, visualMode, sessionSeq);
+  const [readyMatchKey, setReadyMatchKey] = useState<string | null>(null);
+  const isCanvasReady = isMatchCanvasReadyForKey(visualMode, matchCanvasKey, readyMatchKey);
   const [initialMatchSec, setInitialMatchSec] = useState<number>(computeInitialSec);
   const [targetMatchSec, setTargetMatchSec] = useState<number>(computeInitialSec);
   const [currentMinute, setCurrentMinute] = useState<number>(computeInitialMinute);
@@ -260,7 +301,8 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
   );
 
   // Refs for pause accounting & clock holding (never re-trigger simulation restarts!)
-  const replayStartedAtRef = useRef<number>(Date.now());
+  const replayStartedAtRef = useRef<number>(getTrustedNow());
+  const clockAnchoredKeyRef = useRef<string | null>(null);
   const pausedOffsetMsRef = useRef(0);
   const pauseStartedAtRef = useRef<number | null>(null);
   const holdStartedAtRef = useRef<number | null>(null);
@@ -309,7 +351,7 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
     setPostOverlayKickoff(null);
 
     if (isDeferredPlayback) {
-      replayStartedAtRef.current = Date.now();
+      replayStartedAtRef.current = getTrustedNow();
       triggered2DKeysRef.current = new Set();
       setInitialMatchSec(0);
       setTargetMatchSec(0);
@@ -441,17 +483,46 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
     }
   }, [match.id, onMatchSeen, viewPhase]);
 
+  // Called once by MatchPitchCanvas as soon as stadium & sprite bank are ready to paint frame 0.
+  // Keyed directly to `matchCanvasKey` so parent reset effects can NEVER race or overwrite readiness!
+  const handlePitchReady = useCallback(() => {
+    setReadyMatchKey(matchCanvasKey);
+  }, [matchCanvasKey]);
+
+  // Safety fallback: if any 2.5D network image stalls, never leave a match frozen at 0'
+  useEffect(() => {
+    if (viewPhase !== 'live' || is2D || isCanvasReady) return;
+    const fallbackTimer = window.setTimeout(() => {
+      setReadyMatchKey(matchCanvasKey);
+    }, 1500);
+    return () => window.clearTimeout(fallbackTimer);
+  }, [is2D, isCanvasReady, matchCanvasKey, viewPhase]);
+
   // Lightweight broadcast clock driver
   // - In 2.5D mode: `MatchPitchCanvas` `simRef` owns all 60 FPS physics, event reveals & overlays.
   // - In 2D mode: classic clock drives official acta events, Goal/Halftime overlays & SFX directly.
   useEffect(() => {
     if (viewPhase !== 'live') return;
+    if (isDeferredPlayback && !isCanvasReady) return;
+
+    // Anchor kickoff clock strictly to 0'00" on the exact moment the canvas becomes ready
+    if (isDeferredPlayback && clockAnchoredKeyRef.current !== matchCanvasKey) {
+      clockAnchoredKeyRef.current = matchCanvasKey;
+      replayStartedAtRef.current = getTrustedNow();
+      pausedOffsetMsRef.current = 0;
+      pauseStartedAtRef.current = null;
+      holdStartedAtRef.current = null;
+      holdMatchClockRef.current = false;
+      fulltimeOverdueSinceRef.current = null;
+      setTargetMatchSec(0);
+      setCurrentMinute(0);
+    }
 
     const timer = window.setInterval(() => {
       if (visualPauseRef.current !== null) return;
 
       const startRefMs = isDeferredPlayback ? replayStartedAtRef.current : match.scheduledAt;
-      const clockNow = isDeferredPlayback ? Date.now() : getTrustedNow();
+      const clockNow = getTrustedNow();
 
       // Safety cap on holdMatchClockRef (<= 4.5s) so a goal buildup can NEVER freeze the match clock forever
       if (holdMatchClockRef.current) {
@@ -464,19 +535,15 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
         }
       }
 
-      const effectiveNow = clockNow - pausedOffsetMsRef.current;
-      const elapsedSec = Math.max(
-        0,
-        Math.min(matchDurationSec, (effectiveNow - startRefMs) / 1000)
-      );
+      const { elapsedSec, nextMinute } = computeBroadcastClockTick({
+        startRefMs,
+        clockNowMs: clockNow,
+        pausedOffsetMs: pausedOffsetMsRef.current,
+        matchDurationSec,
+        matchDurationMs,
+      });
 
       if (!holdMatchClockRef.current) {
-        const nextMinute = getSynchronizedMatchMinute(
-          startRefMs,
-          effectiveNow,
-          1,
-          matchDurationMs
-        );
         setTargetMatchSec(elapsedSec);
         setCurrentMinute((prev) => (nextMinute > prev ? nextMinute : prev));
       } else if (elapsedSec >= matchDurationSec) {
@@ -516,13 +583,6 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
 
       if (holdMatchClockRef.current) return;
 
-      const nextMinute = getSynchronizedMatchMinute(
-        startRefMs,
-        effectiveNow,
-        1,
-        matchDurationMs
-      );
-
       if (is2D) {
         for (let i = 0; i < activeTimeline.length; i++) {
           const ev = activeTimeline[i];
@@ -539,7 +599,7 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
             if (pauseTimeoutRef.current !== null) window.clearTimeout(pauseTimeoutRef.current);
             pauseTimeoutRef.current = window.setTimeout(() => {
               if (pauseStartedAtRef.current !== null) {
-                const resumeNow = isDeferredPlayback ? Date.now() : getTrustedNow();
+                const resumeNow = getTrustedNow();
                 pausedOffsetMsRef.current += Math.max(0, resumeNow - pauseStartedAtRef.current);
                 pauseStartedAtRef.current = null;
               }
@@ -560,7 +620,7 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
             if (pauseTimeoutRef.current !== null) window.clearTimeout(pauseTimeoutRef.current);
             pauseTimeoutRef.current = window.setTimeout(() => {
               if (pauseStartedAtRef.current !== null) {
-                const resumeNow = isDeferredPlayback ? Date.now() : getTrustedNow();
+                const resumeNow = getTrustedNow();
                 pausedOffsetMsRef.current += Math.max(0, resumeNow - pauseStartedAtRef.current);
                 pauseStartedAtRef.current = null;
               }
@@ -601,26 +661,49 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
     goalPauseMs,
     halftimePauseMs,
     is2D,
+    isCanvasReady,
     isDeferredPlayback,
     match.scheduledAt,
+    matchCanvasKey,
     matchDurationMs,
     matchDurationSec,
     viewPhase,
   ]);
 
-  // One-shot callbacks driven directly by `MatchPitchCanvas`'s persistent `simRef`
-  const handleEventsRevealed = useCallback((ids: string[]) => {
-    if (ids.length === 0) return;
-    setRevealedEventIds((prev) => {
-      const next = new Set(prev);
-      for (const id of ids) next.add(id);
-      return next;
+  const eventMinuteById = useMemo(() => {
+    const map = new Map<string, number>();
+    activeTimeline.forEach((ev, idx) => {
+      map.set(getVisualEventId(ev, idx), ev.minute);
     });
-  }, []);
+    return map;
+  }, [activeTimeline]);
+
+  // One-shot callbacks driven directly by `MatchPitchCanvas`'s persistent `simRef`
+  const handleEventsRevealed = useCallback(
+    (ids: string[]) => {
+      if (ids.length === 0) return;
+      let maxRevealedMinute = 0;
+      for (const id of ids) {
+        const m = eventMinuteById.get(id);
+        if (typeof m === 'number' && m > maxRevealedMinute) {
+          maxRevealedMinute = m;
+        }
+      }
+      if (maxRevealedMinute > 0) {
+        setCurrentMinute((prev) => Math.max(prev, maxRevealedMinute));
+      }
+      setRevealedEventIds((prev) => {
+        const next = new Set(prev);
+        for (const id of ids) next.add(id);
+        return next;
+      });
+    },
+    [eventMinuteById]
+  );
 
   const handleHoldClockChange = useCallback(
     (hold: boolean) => {
-      const clockNow = isDeferredPlayback ? Date.now() : getTrustedNow();
+      const clockNow = getTrustedNow();
       if (hold && !holdMatchClockRef.current) {
         holdMatchClockRef.current = true;
         holdStartedAtRef.current = clockNow;
@@ -632,7 +715,7 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
         }
       }
     },
-    [isDeferredPlayback]
+    []
   );
 
   const handleGoalOverlay = useCallback(
@@ -640,7 +723,7 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
       if (pauseTimeoutRef.current !== null) {
         window.clearTimeout(pauseTimeoutRef.current);
       }
-      const clockNow = isDeferredPlayback ? Date.now() : getTrustedNow();
+      const clockNow = getTrustedNow();
       // Fold any pre-overlay goal celebration hold cleanly into pausedOffsetMsRef
       if (holdMatchClockRef.current && holdStartedAtRef.current !== null) {
         pausedOffsetMsRef.current += Math.max(0, clockNow - holdStartedAtRef.current);
@@ -653,7 +736,7 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
 
       pauseTimeoutRef.current = window.setTimeout(() => {
         if (pauseStartedAtRef.current !== null) {
-          const resumeNow = isDeferredPlayback ? Date.now() : getTrustedNow();
+          const resumeNow = getTrustedNow();
           pausedOffsetMsRef.current += Math.max(0, resumeNow - pauseStartedAtRef.current);
           pauseStartedAtRef.current = null;
         }
@@ -665,7 +748,7 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
         }));
       }, goalPauseMs);
     },
-    [goalPauseMs, isDeferredPlayback]
+    [goalPauseMs]
   );
 
   const handleHalftimeOverlay = useCallback(
@@ -673,7 +756,7 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
       if (pauseTimeoutRef.current !== null) {
         window.clearTimeout(pauseTimeoutRef.current);
       }
-      const clockNow = isDeferredPlayback ? Date.now() : getTrustedNow();
+      const clockNow = getTrustedNow();
       pauseStartedAtRef.current = clockNow;
       setCurrentMinute(45);
       setVisualPause({
@@ -684,7 +767,7 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
 
       pauseTimeoutRef.current = window.setTimeout(() => {
         if (pauseStartedAtRef.current !== null) {
-          const resumeNow = isDeferredPlayback ? Date.now() : getTrustedNow();
+          const resumeNow = getTrustedNow();
           pausedOffsetMsRef.current += Math.max(0, resumeNow - pauseStartedAtRef.current);
           pauseStartedAtRef.current = null;
         }
@@ -697,7 +780,7 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
         }));
       }, halftimePauseMs);
     },
-    [halftimePauseMs, isDeferredPlayback]
+    [halftimePauseMs]
   );
 
   const handleFulltimeReached = useCallback(() => {
@@ -752,8 +835,6 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
     : feedEvents[feedEvents.length - 1] ??
       visibleEvents[visibleEvents.length - 1] ??
       activeTimeline[0];
-
-  const matchCanvasKey = `${match.id}_${mode}_${sessionSeq}`;
 
   // Smooth autoscroll of side event feed when new key events arrive
   useEffect(() => {
@@ -1114,8 +1195,9 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
                       homeLiveSlotIds={homeLiveSlotIds}
                       awayLiveSlotIds={awayLiveSlotIds}
                       isArcade={isArcade}
-                      isPaused={visualPause !== null}
+                      isPaused={visualPause !== null || (isDeferredPlayback && !isCanvasReady)}
                       postOverlayKickoff={postOverlayKickoff}
+                      onReady={handlePitchReady}
                       onImpactAudio={playMatchSfx}
                       onEventsRevealed={handleEventsRevealed}
                       onGoalOverlay={handleGoalOverlay}

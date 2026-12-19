@@ -154,8 +154,9 @@ export const MarketTab: React.FC<MarketTabProps> = ({
       : null;
   const isArcade = league.gameMode === 'arcade';
   const isPreseason = league.status !== 'active';
-  // Admin retains manual "Cerrar Pujas y Rotar" ONLY during lobby / offseason (strictly hidden during active season)
-  const canManualRotateMarket = isAdmin && isPreseason;
+  const isDraftActive = league.draftState?.status === 'active';
+  // Admin retains manual "Cerrar Pujas y Rotar" ONLY during lobby / offseason when Draft is NOT active
+  const canManualRotateMarket = isAdmin && isPreseason && !isDraftActive;
   const isResolvingMarket = busyAction === 'resolve_market';
   const [subTab, setSubTab] = useState<MarketSubTab>('daily');
   const [posFilter, setPosFilter] = useState<'ALL' | PositionLine>('ALL');
@@ -595,6 +596,18 @@ export const MarketTab: React.FC<MarketTabProps> = ({
           onToggleReady={onTogglePostDraftReady}
           onAdminCloseRotation={onAdminClosePostDraftRotation}
         />
+      )}
+
+      {isDraftActive && (
+        <div
+          data-testid="market-draft-lock-banner"
+          className="px-4 py-3 rounded-xl bg-[#FEF3C7] dark:bg-[#2B2210] border border-[#D97706]/60 flex items-center gap-2.5 text-xs sm:text-sm font-semibold text-[#92400E] dark:text-[#FDE68A]"
+        >
+          <AlertTriangle className="w-4 h-4 shrink-0" />
+          <span>
+            Mercado diario en pausa durante el Draft · Se abrirá en la Ventana Post-Draft.
+          </span>
+        </div>
       )}
 
       {classicLiveLocked && (
@@ -1162,7 +1175,13 @@ export const MarketTab: React.FC<MarketTabProps> = ({
               const bidBelowMin = !Number.isFinite(parsedBidInput) || parsedBidInput < minBidForClub;
               const bidExceedsBudget =
                 Number.isFinite(parsedBidInput) && parsedBidInput > maxAllowedBid;
-              const canBid = !isNegativeBudget && !isSameAsActiveBid && !bidBelowMin && !bidExceedsBudget;
+              const canBid =
+                !isDraftActive &&
+                !classicLiveLocked &&
+                !isNegativeBudget &&
+                !isSameAsActiveBid &&
+                !bidBelowMin &&
+                !bidExceedsBudget;
               const liveBidErrorHint =
                 !isSameAsActiveBid && hasEditedBid
                   ? bidBelowMin

@@ -49,16 +49,16 @@ export const RookieStayModal: React.FC<RookieStayModalProps> = ({
       }}
     >
       <PixelModalFrame className="w-full max-w-[540px] max-h-[92dvh] sm:max-h-[90dvh] flex flex-col">
-        <header className="shrink-0 px-4 sm:px-5 py-3.5 bg-[#F7F9F6] dark:bg-[#14231B] border-b border-[#E6EBE5] dark:border-[#1F382B] flex items-center justify-between gap-3">
+        <header className="shrink-0 px-4 sm:px-5 py-3.5 bg-[var(--bg-elevated)] border-b border-[var(--border-inner)] flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-lg bg-[#FFFFFF] dark:bg-[#17281F] border border-[#CBD6CD] dark:border-[#254634] flex items-center justify-center shrink-0">
+            <div className="w-10 h-10 rounded-lg bg-[var(--bg-card)] border border-[var(--border-subtle)] flex items-center justify-center shrink-0">
               <DraftLockBadge size={26} />
             </div>
             <div className="min-w-0">
-              <h2 className="font-display text-2xl font-bold leading-none text-[#14201A] dark:text-[#EDF5F0] tracking-tight truncate">
+              <h2 className="font-display text-2xl font-bold leading-none text-[var(--text-primary)] tracking-tight truncate">
                 Protegido por Contrato Rookie
               </h2>
-              <p className="text-xs text-[#54665D] dark:text-[#8EA89A] truncate mt-1">
+              <p className="text-xs text-[var(--text-secondary)] truncate mt-1">
                 {club.clubName} · Intransferible durante su 1ª temporada
               </p>
             </div>
@@ -68,13 +68,13 @@ export const RookieStayModal: React.FC<RookieStayModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Cerrar aviso"
-            className="w-9 h-9 rounded-lg bg-[#FFFFFF] dark:bg-[#17281F] hover:bg-[#EEF7F0] dark:hover:bg-[#183024] border border-[#CBD6CD] dark:border-[#254634] text-[#54665D] dark:text-[#8EA89A] hover:text-[#14201A] dark:hover:text-[#EDF5F0] inline-flex items-center justify-center cursor-pointer transition-colors shrink-0"
+            className="w-9 h-9 rounded-lg bg-[var(--bg-card)] hover:bg-[var(--bg-highlight)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center justify-center cursor-pointer transition-colors shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </header>
 
-        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain app-scrollbar p-4 sm:p-6 bg-[#FFFFFF] dark:bg-[#111E17] space-y-4">
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain app-scrollbar p-4 sm:p-6 bg-[var(--bg-card)] space-y-4">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-3.5 min-w-0">
               <PlayerAvatar
@@ -85,14 +85,14 @@ export const RookieStayModal: React.FC<RookieStayModalProps> = ({
                 size={50}
               />
               <div className="min-w-0">
-                <div className="flex items-center gap-1.5 font-bold text-base text-[#14201A] dark:text-[#EDF5F0] truncate">
+                <div className="flex items-center gap-1.5 font-bold text-base text-[var(--text-primary)] truncate">
                   <RookieSealBadge size={18} />
                   <span className="truncate">{player.name}</span>
                   {player.draftPickNumber && (
                     <DraftPickBadge pickNumber={player.draftPickNumber} size={26} />
                   )}
                 </div>
-                <div className="text-xs text-[#54665D] dark:text-[#8EA89A] truncate mt-0.5">
+                <div className="text-xs text-[var(--text-secondary)] truncate mt-0.5">
                   {player.position} · {player.ovr} OVR · {fullPosition}
                 </div>
               </div>
@@ -114,18 +114,18 @@ export const RookieStayModal: React.FC<RookieStayModalProps> = ({
               </span>
             </div>
 
-            <h3 className="font-display text-2xl font-bold text-[#14201A] dark:text-[#EDF5F0] leading-tight mt-3">
+            <h3 className="font-display text-2xl font-bold text-[var(--text-primary)] leading-tight mt-3">
               {draft.subject}
             </h3>
 
-            <p className="mt-3 text-sm leading-relaxed text-[#14201A]/90 dark:text-[#EDF5F0]/90 whitespace-pre-line">
+            <p className="mt-3 text-sm leading-relaxed text-[var(--text-primary)]/90 whitespace-pre-line">
               {draft.body}
             </p>
           </PixelLetterCard>
         </div>
 
-        <div className="shrink-0 px-4 sm:px-6 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-3.5 bg-[#F7F9F6] dark:bg-[#14231B] border-t border-[#E6EBE5] dark:border-[#1F382B] flex flex-wrap items-center justify-between gap-2.5">
-          <span className="text-xs text-[#54665D] dark:text-[#8EA89A]">
+        <div className="shrink-0 px-4 sm:px-6 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-3.5 bg-[var(--bg-elevated)] border-t border-[var(--border-inner)] flex flex-wrap items-center justify-between gap-2.5">
+          <span className="text-xs text-[var(--text-secondary)]">
             Se liberará automáticamente al finalizar esta temporada.
           </span>
           <button

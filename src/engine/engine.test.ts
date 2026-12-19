@@ -55,7 +55,13 @@ import {
   YouthDirectorAvatar,
 } from '../components/mailbox/MailboxSprites';
 import { MatchSummaryView } from '../views/MatchSummaryView';
-import { MatchSimulatorModal } from '../views/MatchSimulatorModal';
+import {
+  computeBroadcastClockTick,
+  computeMatchCanvasKey,
+  isMatchCanvasReadyForKey,
+  MatchSimulatorModal,
+} from '../views/MatchSimulatorModal';
+import { startPitchAssetLoad } from '../views/MatchPitchCanvas';
 import { DashboardTab } from '../views/DashboardTab';
 import { ClubTab } from '../views/ClubTab';
 import { StadiumTab } from '../views/StadiumTab';
@@ -305,13 +311,19 @@ import {
 } from './matchVisualTimeline';
 import {
   createInitialMatchSimState,
+  FIXED_SIM_DT,
   formatPitchSurname,
   getAttackDir,
   getVisualEventId,
+  GOAL_MOUTH_BOTTOM_Y,
+  GOAL_MOUTH_TOP_Y,
+  GOAL_SAFE_MAX_Y,
+  GOAL_SAFE_MIN_Y,
   MAX_BALL_SPEED_U_PER_SEC,
   MAX_SPEED_SPRINT,
   SET_PIECE_CUT_DURATION_SEC,
   stepMatchSimulation,
+  stepMatchSimulationFixed,
   triggerPostOverlayKickoff,
   WATCHDOG_BUILDUP_ARCADE_SEC,
   WATCHDOG_BUILDUP_CLASSIC_SEC,
@@ -333,8 +345,12 @@ import {
 import {
   getPlayerSpriteAppearance,
   getPlayerVisualVariant,
+  indexSpritePixelData,
+  recolorIndexedSpritePixels,
   resolveMatchKitPalette,
   rgbColorDistance,
+  SPRITE_BAKE_REF_HEIGHT,
+  type RawMatchAssets,
 } from '../utils/matchSpritePalette';
 import { getPlayerAppearance } from '../utils/playerAppearance';
 import { MATCH_SFX_SAMPLE_URLS } from '../utils/matchAudio';
@@ -8276,6 +8292,7 @@ test('Arcade Mode 1-Ready-Check settles round, rotates market exactly once (dete
   let lg = createNewLeagueLobby({
     leagueName: 'Liga Single Rotation',
     gameMode: 'arcade',
+    draftEnabled: false,
     maxTeams: 10,
     matchesPerDay: 1,
     marketSize: 16,
@@ -8646,5 +8663,920 @@ test('migrateLeagueState recovers legacy Arcade leagues saved mid-old-live phase
   assert.ok(
     recovered.matches.filter((m) => m.season === 1 && m.round === 1).every((m) => m.status === 'scheduled'),
     'Legacy unsettled live matches in Arcade must reset cleanly to scheduled'
+  );
+});
+
+test('Draft edge-case 1: market pauses during active Draft (0 free agents, bids & manual rotation blocked, finalizeDraft clears marketBids & < 90 KiB)', () => {
+  let lg = createDemoLeagueState('u_draft_mkt', 'Rubén', 'draft_mkt_lock_seed');
+  for (let r = 1; r <= 18; r++) {
+    lg = startCurrentRoundMatches(lg);
+    lg = completeCurrentRound(lg);
+  }
+  assert.equal(lg.status, 'offseason');
+  assert.equal(lg.draftState?.status, 'active');
+
+  // 1) completeCurrentRound with draftEnabled=true must NOT spawn useless free agents during Draft
+  const freeDuringDraft = lg.players.filter((p) => p.ownerClubId === null);
+  assert.equal(freeDuringDraft.length, 0, 'Zero free agents should exist while Draft Room is open');
+
+  // Snapshot stays well under 90 KiB
+  const packed = packStateSnapshot(lg);
+  assert.ok(
+    Buffer.byteLength(packed.json, 'utf8') < 92_160,
+    `Draft-open 18-round snapshot must remain under 90 KiB, got ${Buffer.byteLength(packed.json, 'utf8')}`
+  );
+
+  // 2) Even if a stray free agent existed, placeBlindMarketBid & resolveManualMarketAndRotate are blocked during Draft
+  const myClub = lg.clubs.find((c) => !c.isBot)!;
+  const strayFree = generateDailyMarketPlayers(10, 'stray_seed')[0];
+  const withStray: LeagueState = {
+    ...lg,
+    players: [...lg.players, strayFree],
+    marketBids: [
+      {
+        id: 'orphan_bid_1',
+        playerId: strayFree.id,
+        clubId: myClub.id,
+        amount: strayFree.marketValue,
+        createdAt: 1000,
+      },
+    ],
+  };
+  const bidAttempt = placeBlindMarketBid(withStray, myClub.id, strayFree.id, strayFree.marketValue + 50_000);
+  assert.equal(bidAttempt, withStray, 'placeBlindMarketBid must be a strict no-op while Draft is active');
+
+  const manualRotAttempt = resolveManualMarketAndRotate(withStray);
+  assert.equal(manualRotAttempt, withStray, 'resolveManualMarketAndRotate must be blocked while Draft is active');
+
+  // 3) Finishing Draft clears marketBids defensively, spawns fresh Post-Draft market, and uses Footbito branding
+  const affordable = withStray.draftState!.pool.find(
+    (p) => !p.pickedByClubId && p.cost <= (withStray.draftState!.clubBudgets[myClub.id] ?? 0)
+  )!;
+  const afterDraft = submitDraftTurn(withStray, myClub.id, [affordable.id]);
+  assert.equal(afterDraft.draftState, undefined);
+  assert.deepEqual(afterDraft.marketBids, [], 'finalizeDraft must defensively clear any marketBids');
+  assert.ok(afterDraft.preseasonMarketState, 'Post-Draft Market Window must open after Draft');
+  assert.ok(
+    afterDraft.players.filter((p) => p.ownerClubId === null).length >= 10,
+    'Post-Draft Rotation 1 must spawn fresh free agents'
+  );
+  const myClubAfter = afterDraft.clubs.find((c) => c.id === myClub.id)!;
+  const actaMail = (myClubAfter.mailbox ?? []).find((m) =>
+    m.subject.startsWith(`Acta del Draft · Temporada T${afterDraft.currentSeason}`)
+  )!;
+  assert.ok(actaMail, 'Consolidated Draft Acta mail must exist');
+  assert.ok(actaMail.body.includes('Footbito'), 'Draft Acta mail must use Footbito brand');
+  assert.ok(!actaMail.body.includes('GolClub'), 'Draft Acta mail must not mention GolClub');
+  assert.ok(actaMail.senderRole.includes('Footbito'), 'Draft Acta senderRole must use Footbito brand');
+});
+
+test('Draft edge-case 2: leaveLeague during active Draft resolves leaving club turn immediately & auto-closes Post-Draft rotation if remaining humans are ready', () => {
+  // Part A: Active Draft with 2 human clubs; active human club leaves -> converts to Bot and advances immediately
+  let lg = createNewLeagueLobby({
+    leagueName: 'Liga Leave Draft',
+    gameMode: 'arcade',
+    draftEnabled: true,
+    postDraftMarketRotations: 2,
+    maxTeams: 10,
+    matchesPerDay: 1,
+    marketSize: 12,
+    adminId: 'u_ld_1',
+    managerName: 'Admin',
+    clubName: 'Alpha FC',
+    primaryColor: '#15803D',
+    secondaryColor: '#FFFFFF',
+  });
+  lg = requestJoinLeague(lg, 'u_ld_2', 'Amigo', 'Beta CF', '#1D4ED8', '#FDE047');
+  const pending = lg.clubs.find((c) => c.userId === 'u_ld_2')!;
+  lg = approvePendingMember(lg, pending.id);
+  lg = startLeagueSeason(lg);
+  lg = openSeasonDraft(lg, sortStandings(lg.clubs), 2, { nowMs: 100_000 });
+  assert.equal(lg.draftState?.status, 'active');
+
+  const activeClub = lg.clubs.find((c) => c.id === lg.draftState!.activeClubId)!;
+  assert.ok(activeClub && !activeClub.isBot && activeClub.userId, 'Active turn must belong to a human club');
+  const otherHuman = lg.clubs.find((c) => !c.isBot && c.id !== activeClub.id)!;
+  const picksBeforeLeave = lg.draftState!.picksLog.length;
+
+  const leaveRes = leaveLeague(
+    lg,
+    activeClub.userId!,
+    activeClub.userId === lg.adminId ? otherHuman.id : undefined
+  );
+  assert.equal(leaveRes.changed, true);
+  assert.equal(leaveRes.convertedToBot, true);
+  const afterLeave = leaveRes.league;
+  const convertedClub = afterLeave.clubs.find((c) => c.id === activeClub.id)!;
+  assert.equal(convertedClub.isBot, true);
+  if (afterLeave.draftState) {
+    assert.notEqual(
+      afterLeave.draftState.activeClubId,
+      activeClub.id,
+      'Leaving active human club must immediately resolve its Bot turn without freezing Draft Room'
+    );
+    assert.ok(
+      afterLeave.draftState.picksLog.length > picksBeforeLeave,
+      'Converted Bot must execute its Draft pick immediately'
+    );
+  }
+
+  // Part B: Post-Draft Market Window with 2 humans; c1 is already Ready, then c2 leaves -> rotation auto-closes 1 -> 2
+  let pmLg = createNewLeagueLobby({
+    leagueName: 'Liga Leave PostDraft',
+    gameMode: 'classic',
+    draftEnabled: true,
+    postDraftMarketRotations: 2,
+    maxTeams: 10,
+    matchesPerDay: 1,
+    marketSize: 12,
+    adminId: 'u_pm_1',
+    managerName: 'Admin',
+    clubName: 'Uno FC',
+    primaryColor: '#15803D',
+    secondaryColor: '#FFFFFF',
+  });
+  pmLg = requestJoinLeague(pmLg, 'u_pm_2', 'Dos', 'Dos CF', '#1D4ED8', '#FDE047');
+  const pmPending = pmLg.clubs.find((c) => c.userId === 'u_pm_2')!;
+  pmLg = approvePendingMember(pmLg, pmPending.id);
+  pmLg = startLeagueSeason(pmLg);
+  const c1 = pmLg.clubs.find((c) => c.userId === 'u_pm_1')!;
+  const c2 = pmLg.clubs.find((c) => c.userId === 'u_pm_2')!;
+  pmLg = {
+    ...pmLg,
+    status: 'offseason',
+    currentSeason: 2,
+    preseasonMarketState: {
+      totalRotations: 2,
+      currentRotation: 1,
+      readyClubIds: [c1.id],
+    },
+  };
+  const pmLeave = leaveLeague(pmLg, c2.userId!);
+  assert.equal(pmLeave.changed, true);
+  assert.equal(
+    pmLeave.league.preseasonMarketState?.currentRotation,
+    2,
+    'When leaving human makes all remaining humans Ready, Post-Draft rotation must advance 1 -> 2 automatically'
+  );
+  assert.deepEqual(pmLeave.league.preseasonMarketState?.readyClubIds, []);
+});
+
+test('Draft edge-case 3: applyBotLowerTableBoost recalculates seasonSalary without inflating custom salary in syncCodec', () => {
+  let lg = createNewLeagueLobby({
+    leagueName: 'Liga Bot Boost Wage',
+    maxTeams: 10,
+    matchesPerDay: 1,
+    marketSize: 12,
+    adminId: 'u_bbw',
+    managerName: 'Admin',
+    clubName: 'Humano Top',
+    primaryColor: '#15803D',
+    secondaryColor: '#FFFFFF',
+  });
+  lg = startLeagueSeason(lg);
+  const humanClub = lg.clubs.find((c) => !c.isBot)!;
+  const botClubs = lg.clubs.filter((c) => c.isBot);
+
+  // Make human XI clearly stronger (+12 OVR) so lower-table Bots definitely qualify for boost
+  const boostedHumanPlayers = lg.players.map((p) => {
+    if (p.ownerClubId !== humanClub.id) return p;
+    const stats = {
+      atk: Math.min(95, p.stats.atk + 14),
+      def: Math.min(95, p.stats.def + 14),
+      gk: Math.min(95, p.stats.gk + 14),
+      pas: Math.min(95, p.stats.pas + 14),
+      dri: Math.min(95, p.stats.dri + 14),
+    };
+    const ovr = calculatePlayerOvr(p.position, stats);
+    return { ...p, stats, ovr, seasonSalary: calculateSeasonSalary(ovr) };
+  });
+  const turnOrder = [...botClubs.map((b) => b.id), humanClub.id];
+
+  const boostRes = applyBotLowerTableBoost(lg.clubs, boostedHumanPlayers, turnOrder, 'wage_test_seed');
+  assert.ok(boostRes.boostedClubCount > 0, 'At least one lagging lower-table Bot must receive boost');
+
+  const beforeById = new Map(boostedHumanPlayers.map((p) => [p.id, p]));
+  let verifiedBoostedPlayers = 0;
+  for (const p of boostRes.players) {
+    const prev = beforeById.get(p.id);
+    if (!prev || p.ovr === prev.ovr) continue;
+    verifiedBoostedPlayers++;
+    assert.equal(
+      p.seasonSalary,
+      calculateSeasonSalary(p.ovr),
+      `Boosted Bot player ${p.name} must recalculate seasonSalary to match new OVR ${p.ovr}`
+    );
+  }
+  assert.ok(verifiedBoostedPlayers > 0, 'Must verify at least one boosted Bot player');
+
+  // Verify syncCodec omits custom salary tuple entry for boosted Bot players
+  const packed = packStateSnapshot({ ...lg, clubs: boostRes.clubs, players: boostRes.players });
+  const wire = JSON.parse(packed.json) as { _p: unknown[][] };
+  for (const p of boostRes.players) {
+    const prev = beforeById.get(p.id);
+    if (!prev || p.ovr === prev.ovr) continue;
+    const tuple = wire._p.find((t) => t[0] === p.id)!;
+    assert.ok(tuple, 'Boosted player must be encoded in _p');
+    assert.ok(
+      tuple.length < 19,
+      `Boosted Bot player with standard salary must not emit a custom salary override in syncCodec (got tuple length ${tuple.length})`
+    );
+  }
+});
+
+test('Draft edge-case 4: advanceExpiredDraftTurn strictly respects trusted clock deadline and advances cleanly at deadline', () => {
+  let lg = createNewLeagueLobby({
+    leagueName: 'Liga Draft Clock',
+    draftEnabled: true,
+    draftTurnDurationHours: 1,
+    maxTeams: 10,
+    matchesPerDay: 1,
+    marketSize: 12,
+    adminId: 'u_dc_1',
+    managerName: 'Admin',
+    clubName: 'Reloj FC',
+    primaryColor: '#15803D',
+    secondaryColor: '#FFFFFF',
+  });
+  lg = requestJoinLeague(lg, 'u_dc_2', 'Rival', 'Cronos CF', '#1D4ED8', '#FDE047');
+  const pending = lg.clubs.find((c) => c.userId === 'u_dc_2')!;
+  lg = approvePendingMember(lg, pending.id);
+  lg = startLeagueSeason(lg);
+
+  const openTs = 1_700_000_000_000;
+  lg = openSeasonDraft(lg, sortStandings(lg.clubs), 2, { nowMs: openTs });
+  assert.equal(lg.draftState?.status, 'active');
+
+  const activeClubId = lg.draftState!.activeClubId;
+  const deadline = lg.draftState!.turnDeadline;
+  assert.equal(deadline, openTs + 3_600_000);
+
+  // 1 ms before trusted deadline -> strict no-op (exact same reference!)
+  const tooEarly = advanceExpiredDraftTurn(lg, deadline - 1, activeClubId);
+  assert.equal(tooEarly, lg, 'advanceExpiredDraftTurn must be a strict no-op before trusted turnDeadline');
+
+  // Exact trusted deadline -> advances turn via auto-pick and sets next deadline from trusted clock
+  const atDeadline = advanceExpiredDraftTurn(lg, deadline, activeClubId);
+  assert.notEqual(atDeadline, lg);
+  if (atDeadline.draftState) {
+    assert.notEqual(atDeadline.draftState.activeClubId, activeClubId);
+    assert.equal(atDeadline.draftState.turnDeadline, deadline + 3_600_000);
+  } else {
+    assert.ok(atDeadline.lastDraftFirstPickClubId);
+  }
+});
+
+test('2.5D Match Center startup: pre-indexed sprite recolor (< 50ms), race-free onReady handshake (sync cache + cold async + fallback) and real clock/sim progression (0\' -> 1\' -> 2\'+) in Arcade 2.5D, Replay 2.5D and 2D', async () => {
+  // 1. Pre-indexed mask recoloring accuracy + performance benchmark for 22 players across 7 poses
+  const w = 49;
+  const h = SPRITE_BAKE_REF_HEIGHT; // 72px optimal bake height (~3,528 px vs 32,264 native)
+  const samplePixels = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const off = (y * w + x) * 4;
+      if (y >= 10 && y < 24 && x >= 15 && x < 34) {
+        // Hair (dark warm brown)
+        samplePixels[off] = 68;
+        samplePixels[off + 1] = 44;
+        samplePixels[off + 2] = 28;
+        samplePixels[off + 3] = 255;
+      } else if (y >= 24 && y < 38 && x >= 15 && x < 34) {
+        // Skin (warm midtone)
+        samplePixels[off] = 224;
+        samplePixels[off + 1] = 172;
+        samplePixels[off + 2] = 132;
+        samplePixels[off + 3] = 255;
+      } else if (y >= 38 && y < 56 && x >= 12 && x < 37) {
+        // Magenta jersey chroma
+        samplePixels[off] = 226;
+        samplePixels[off + 1] = 24;
+        samplePixels[off + 2] = 160;
+        samplePixels[off + 3] = 255;
+      } else if (y >= 56 && y < 68 && x >= 14 && x < 35) {
+        // Cyan shorts chroma
+        samplePixels[off] = 20;
+        samplePixels[off + 1] = 190;
+        samplePixels[off + 2] = 235;
+        samplePixels[off + 3] = 255;
+      }
+    }
+  }
+
+  const indexed = indexSpritePixelData(samplePixels, w, h, false);
+  assert.ok(indexed.magentaIdx.length > 0, 'Magenta shirt mask must be indexed');
+  assert.ok(indexed.cyanIdx.length > 0, 'Cyan shorts mask must be indexed');
+  assert.ok(indexed.skinIdx.length > 0, 'Skin mask must be indexed');
+  assert.ok(indexed.hairIdx.length > 0, 'Hair mask must be indexed');
+
+  // Simulate deduplicated recolor of 22 players (11 home + 11 away) across 7 poses
+  const demo = createDemoLeagueState('u_25d_perf', 'Rubén', 'perf_25d_seed');
+  const homeClub = demo.clubs[0];
+  const awayClub = demo.clubs[1];
+  const kits = resolveMatchKitPalette(homeClub, awayClub);
+  const homeSquad = demo.players.filter((p) => p.ownerClubId === homeClub.id).slice(0, 11);
+  const awaySquad = demo.players.filter((p) => p.ownerClubId === awayClub.id).slice(0, 11);
+
+  const uniqueHomeKeys = Array.from(
+    new Set(homeSquad.map((p) => getPlayerSpriteAppearance(p.avatarSeed).appearanceKey))
+  );
+  const uniqueAwayKeys = Array.from(
+    new Set(awaySquad.map((p) => getPlayerSpriteAppearance(p.avatarSeed).appearanceKey))
+  );
+
+  // Warm up V8 JIT once before timing the batch
+  recolorIndexedSpritePixels(indexed, {
+    primaryHex: kits.home.primary,
+    secondaryHex: kits.home.secondary,
+    appearance: getPlayerSpriteAppearance(uniqueHomeKeys[0]),
+  });
+
+  const t0 = performance.now();
+  let bakedSpritesCount = 0;
+  let sampleRecolored: Uint8ClampedArray | null = null;
+  for (const key of uniqueHomeKeys) {
+    const app = getPlayerSpriteAppearance(key);
+    for (let pose = 0; pose < 7; pose++) {
+      sampleRecolored = recolorIndexedSpritePixels(indexed, {
+        primaryHex: kits.home.primary,
+        secondaryHex: kits.home.secondary,
+        appearance: app,
+      });
+      bakedSpritesCount++;
+    }
+  }
+  for (const key of uniqueAwayKeys) {
+    const app = getPlayerSpriteAppearance(key);
+    for (let pose = 0; pose < 7; pose++) {
+      recolorIndexedSpritePixels(indexed, {
+        primaryHex: kits.away.primary,
+        secondaryHex: kits.away.secondary,
+        appearance: app,
+      });
+      bakedSpritesCount++;
+    }
+  }
+  const elapsedMs = performance.now() - t0;
+  assert.ok(bakedSpritesCount > 0);
+  assert.ok(
+    elapsedMs < 250,
+    `Pre-indexed recoloring of ${bakedSpritesCount} sprites must be ultra-fast (< 250ms in Node), got ${elapsedMs.toFixed(1)}ms`
+  );
+  const jerseyOff = (45 * w + 24) * 4;
+  assert.ok(sampleRecolored);
+  assert.notEqual(
+    `${sampleRecolored![jerseyOff]},${sampleRecolored![jerseyOff + 1]},${sampleRecolored![jerseyOff + 2]}`,
+    '226,24,160',
+    'Magenta jersey pixel must be recolored onto club primary'
+  );
+
+  // 2. Handshake regression: sync cached assets vs cold async load vs network failure/stall
+  const mockRawAssets = { referenceSpriteHeight: SPRITE_BAKE_REF_HEIGHT } as unknown as RawMatchAssets;
+
+  // 2a. Synchronous cache hit (child effect runs BEFORE parent reset effect — must stay ready!)
+  const arcadeKey = computeMatchCanvasKey('m_arc_1', 'broadcast', '25d', 0);
+  let readyMatchKey: string | null = null;
+  let syncBankBuilt = false;
+  let syncSettledCount = 0;
+  const cleanupSync = startPitchAssetLoad({
+    getCached: () => mockRawAssets,
+    loadAsync: () => Promise.reject(new Error('should not call async when cached')),
+    onBankBuilt: () => {
+      syncBankBuilt = true;
+    },
+    onSettled: () => {
+      syncSettledCount++;
+      readyMatchKey = arcadeKey;
+    },
+  });
+  cleanupSync();
+  assert.equal(syncBankBuilt, true, 'Sync cache hit must build sprite bank immediately');
+  assert.equal(syncSettledCount, 1, 'Sync cache hit must fire onReady/onSettled immediately');
+  assert.equal(
+    isMatchCanvasReadyForKey('25d', arcadeKey, readyMatchKey),
+    true,
+    'Readiness keyed by matchCanvasKey must survive child-before-parent mount order without freezing at 0'
+  );
+
+  // Switching to Replay mode changes matchCanvasKey so previous readiness does NOT leak
+  const replayKey = computeMatchCanvasKey('m_arc_1', 'replay', '25d', 0);
+  assert.notEqual(replayKey, arcadeKey);
+  assert.equal(
+    isMatchCanvasReadyForKey('25d', replayKey, readyMatchKey),
+    false,
+    'Switching match/mode must immediately require fresh onReady for the new matchCanvasKey'
+  );
+
+  // 2b. Cold async load: stays paused until promise resolves, then fires onReady once
+  let resolveCold!: (raw: RawMatchAssets) => void;
+  let coldBankBuilt = false;
+  let coldSettledCount = 0;
+  const cleanupCold = startPitchAssetLoad({
+    getCached: () => null,
+    loadAsync: () =>
+      new Promise<RawMatchAssets>((resolve) => {
+        resolveCold = resolve;
+      }),
+    onBankBuilt: () => {
+      coldBankBuilt = true;
+    },
+    onSettled: () => {
+      coldSettledCount++;
+      readyMatchKey = replayKey;
+    },
+    safetyTimeoutMs: 500,
+  });
+  assert.equal(coldBankBuilt, false, 'Cold load must not report ready before images resolve');
+  assert.equal(coldSettledCount, 0);
+  assert.equal(isMatchCanvasReadyForKey('25d', replayKey, readyMatchKey), false);
+
+  resolveCold(mockRawAssets);
+  await new Promise((r) => setTimeout(r, 10));
+  cleanupCold();
+  assert.equal(coldBankBuilt, true, 'Cold load must build sprite bank when assets resolve');
+  assert.equal(coldSettledCount, 1, 'Cold load must emit onReady once upon resolution');
+  assert.equal(isMatchCanvasReadyForKey('25d', replayKey, readyMatchKey), true);
+
+  // 2c. Stalled network safety fallback: settles cleanly so a match can NEVER stay stuck at 0'
+  let fallbackSettledCount = 0;
+  const cleanupStalled = startPitchAssetLoad({
+    getCached: () => null,
+    loadAsync: () => new Promise<RawMatchAssets>(() => {}),
+    onBankBuilt: () => {},
+    onSettled: () => {
+      fallbackSettledCount++;
+    },
+    safetyTimeoutMs: 25,
+  });
+  await new Promise((r) => setTimeout(r, 50));
+  cleanupStalled();
+  assert.equal(fallbackSettledCount, 1, 'Safety fallback must release kickoff if network stalls');
+
+  // 2d. 2D basic mode is ALWAYS ready immediately without waiting for 2.5D sprites
+  const key2D = computeMatchCanvasKey('m_arc_1', 'broadcast', '2d', 0);
+  assert.equal(
+    isMatchCanvasReadyForKey('2d', key2D, null),
+    true,
+    '2D visual mode must be ready immediately without waiting for 2.5D onReady'
+  );
+
+  // 3. Real clock + simulation progression (0' -> 1' -> 2'+) across Arcade 2.5D, Replay 2.5D & 2D
+  let arc = createNewLeagueLobby({
+    leagueName: 'Liga Arcade 0 Min',
+    gameMode: 'arcade',
+    matchVisualMode: '25d',
+    maxTeams: 10,
+    matchesPerDay: 1,
+    marketSize: 12,
+    adminId: 'u_arc_0',
+    managerName: 'Rubén',
+    clubName: 'Cero Minutos FC',
+    primaryColor: '#15803D',
+    secondaryColor: '#FFFFFF',
+  });
+  arc = startLeagueSeason(arc);
+  const myClub = arc.clubs.find((c) => c.userId === 'u_arc_0')!;
+  arc = toggleArcadeReady(arc, myClub.id, 'prep', 1, 100_000);
+  const r1Match = arc.matches.find(
+    (m) => m.season === 1 && m.round === 1 && (m.homeClubId === myClub.id || m.awayClubId === myClub.id)
+  )!;
+  const hc = arc.clubs.find((c) => c.id === r1Match.homeClubId)!;
+  const ac = arc.clubs.find((c) => c.id === r1Match.awayClubId)!;
+  const hp = resolveMatchParticipantsForClub(r1Match, 'home', hc, arc.players);
+  const ap = resolveMatchParticipantsForClub(r1Match, 'away', ac, arc.players);
+  const replayTimeline = buildReplayTimelineForMatch(r1Match, hc, ac);
+  const enriched = buildEnrichedVisualTimeline(r1Match, replayTimeline, hc, ac, hp, ap);
+
+  const sim = createInitialMatchSimState({
+    matchKey: arcadeKey,
+    homeClub: hc,
+    awayClub: ac,
+    homePlayers: hp,
+    awayPlayers: ap,
+    homeLineupIds: r1Match.lineups?.home,
+    awayLineupIds: r1Match.lineups?.away,
+    timeline: enriched,
+    isArcade: true,
+    matchDurationSec: ARCADE_25D_MATCH_DURATION_SEC,
+    initialMatchSec: 0,
+  });
+
+  // 3a. Before onReady: 5s wait keeps sim strictly at 0s
+  for (let f = 0; f < 300; f++) {
+    stepMatchSimulation(sim, 1 / 60, {
+      targetMatchSec: 0,
+      isPaused: true,
+      homeActiveSlots: sim.home.map(() => true),
+      awayActiveSlots: sim.away.map(() => true),
+    });
+  }
+  assert.equal(sim.simTimeSec, 0, 'Simulation clock must remain strictly at 0s until pitch onReady fires');
+
+  // 3b. After onReady (anchored at tAnchor): Arcade 2.5D (120s) advances 0' -> 1' -> 2' -> 4'+ AND physics move!
+  const tAnchor = 500_000;
+  const arcTick0 = computeBroadcastClockTick({
+    startRefMs: tAnchor,
+    clockNowMs: tAnchor,
+    pausedOffsetMs: 0,
+    matchDurationSec: ARCADE_25D_MATCH_DURATION_SEC,
+    matchDurationMs: ARCADE_25D_MATCH_DURATION_SEC * 1000,
+  });
+  const arcTick1 = computeBroadcastClockTick({
+    startRefMs: tAnchor,
+    clockNowMs: tAnchor + 1_600,
+    pausedOffsetMs: 0,
+    matchDurationSec: ARCADE_25D_MATCH_DURATION_SEC,
+    matchDurationMs: ARCADE_25D_MATCH_DURATION_SEC * 1000,
+  });
+  const arcTick2 = computeBroadcastClockTick({
+    startRefMs: tAnchor,
+    clockNowMs: tAnchor + 3_200,
+    pausedOffsetMs: 0,
+    matchDurationSec: ARCADE_25D_MATCH_DURATION_SEC,
+    matchDurationMs: ARCADE_25D_MATCH_DURATION_SEC * 1000,
+  });
+  assert.equal(arcTick0.nextMinute, 0, 'Arcade 2.5D must start at exact minute 0 upon onReady');
+  assert.ok(arcTick1.nextMinute >= 1, `Arcade 2.5D must advance to minute 1+, got ${arcTick1.nextMinute}`);
+  assert.ok(
+    arcTick2.nextMinute > arcTick1.nextMinute && arcTick2.nextMinute >= 2,
+    `Arcade 2.5D must keep advancing to minute 2+, got ${arcTick2.nextMinute}`
+  );
+
+  // Step 180 real frames (~3s) unpaused after onReady -> physics & ball must advance off center spot
+  for (let f = 1; f <= 180; f++) {
+    const tSec = (f / 60);
+    stepMatchSimulation(sim, 1 / 60, {
+      targetMatchSec: tSec,
+      isPaused: false,
+      homeActiveSlots: sim.home.map(() => true),
+      awayActiveSlots: sim.away.map(() => true),
+    });
+  }
+  assert.ok(sim.simTimeSec >= 2.5, `2.5D simTimeSec must advance smoothly after onReady, got ${sim.simTimeSec}`);
+  assert.ok(
+    Math.hypot(sim.ball.x - 50, sim.ball.y - 50) > 1.5,
+    'Ball must actually leave center spot after kickoff once onReady unpauses the simulation'
+  );
+
+  // 3c. Replay 2.5D (360s Classic replay) advances cleanly 0' -> 1' -> 2'+ after onReady
+  const repTick0 = computeBroadcastClockTick({
+    startRefMs: tAnchor,
+    clockNowMs: tAnchor,
+    pausedOffsetMs: 0,
+    matchDurationSec: 360,
+    matchDurationMs: 360_000,
+  });
+  const repTick1 = computeBroadcastClockTick({
+    startRefMs: tAnchor,
+    clockNowMs: tAnchor + 5_000,
+    pausedOffsetMs: 0,
+    matchDurationSec: 360,
+    matchDurationMs: 360_000,
+  });
+  const repTick2 = computeBroadcastClockTick({
+    startRefMs: tAnchor,
+    clockNowMs: tAnchor + 10_000,
+    pausedOffsetMs: 0,
+    matchDurationSec: 360,
+    matchDurationMs: 360_000,
+  });
+  assert.equal(repTick0.nextMinute, 0);
+  assert.ok(repTick1.nextMinute >= 1);
+  assert.ok(repTick2.nextMinute >= 2 && repTick2.nextMinute > repTick1.nextMinute);
+
+  // 3d. Basic 2D Arcade (60s) advances immediately 0' -> 1' -> 3'+
+  const d2Tick0 = computeBroadcastClockTick({
+    startRefMs: tAnchor,
+    clockNowMs: tAnchor,
+    pausedOffsetMs: 0,
+    matchDurationSec: 60,
+    matchDurationMs: 60_000,
+  });
+  const d2Tick1 = computeBroadcastClockTick({
+    startRefMs: tAnchor,
+    clockNowMs: tAnchor + 1_000,
+    pausedOffsetMs: 0,
+    matchDurationSec: 60,
+    matchDurationMs: 60_000,
+  });
+  const d2Tick2 = computeBroadcastClockTick({
+    startRefMs: tAnchor,
+    clockNowMs: tAnchor + 2_500,
+    pausedOffsetMs: 0,
+    matchDurationSec: 60,
+    matchDurationMs: 60_000,
+  });
+  assert.equal(d2Tick0.nextMinute, 0);
+  assert.ok(d2Tick1.nextMinute >= 1);
+  assert.ok(d2Tick2.nextMinute >= 3 && d2Tick2.nextMinute > d2Tick1.nextMinute);
+
+  // 3e. Verify MatchSimulatorModal SSR in Arcade 2.5D broadcast starts strictly at 0' with clean overlay
+  const ssrHtml = renderToStaticMarkup(
+    React.createElement(MatchSimulatorModal, {
+      match: r1Match,
+      mode: 'broadcast',
+      homeClub: hc,
+      awayClub: ac,
+      homePlayers: hp,
+      awayPlayers: ap,
+      homeRank: 1,
+      awayRank: 2,
+      currentRound: 2,
+      myClubId: myClub.id,
+      isDemo: false,
+      isAdmin: true,
+      isArcade: true,
+      matchVisualMode: '25d',
+      nowMs: 200_000,
+      onStartMatch: () => {},
+      onAdjustLineup: () => {},
+      onSettleRound: () => {},
+      onClose: () => {},
+    })
+  );
+  assert.ok(
+    ssrHtml.includes("1ª PARTE · 0'") || ssrHtml.includes('1ª PARTE · 0&#x27;'),
+    'Arcade 2.5D broadcast modal must render starting strictly at minute 0'
+  );
+  assert.ok(
+    ssrHtml.includes('match-pitch-loading-overlay') && ssrHtml.includes('Saltando al césped...'),
+    '2.5D pitch must show clean loading state instead of empty black box before assets finish'
+  );
+});
+
+test('2.5D Goal Physics & Clock Sync Invariants: zero phantom goals without SHOT_FLIGHT, physical goal-line crossing, >= M - 0.5 minute sync (early 7\' goal), woodwork/save separation & 30 vs 60 FPS determinism', () => {
+  const lg = createDemoLeagueState('u_goal_inv', 'Rubén', 'goal_physics_invariants_seed');
+  const homeClub = lg.clubs[0];
+  const awayClub = lg.clubs[1];
+  const homePlayers = lg.players.filter((p) => p.ownerClubId === homeClub.id);
+  const awayPlayers = lg.players.filter((p) => p.ownerClubId === awayClub.id);
+  const homeFwd =
+    homePlayers.find((p) => p.id === homeClub.tactics.starterIds[9]) ?? homePlayers[9];
+  const homeMid =
+    homePlayers.find((p) => p.id === homeClub.tactics.starterIds[6]) ?? homePlayers[6];
+  const awayFwd =
+    awayPlayers.find((p) => p.id === awayClub.tactics.starterIds[9]) ?? awayPlayers[9];
+
+  // Explicit timeline with an early 7' open-play goal, 19' woodwork, 28' save, 35' penalty goal, and 61' 2nd-half goal
+  const customTimeline: MatchRecord['timeline'] = [
+    {
+      minute: 0,
+      kind: 'kickoff',
+      team: 'neutral',
+      ballZone: 0,
+      ballY: 0.5,
+      homeScore: 0,
+      awayScore: 0,
+      text: 'Inicio del partido.',
+    },
+    {
+      minute: 7,
+      kind: 'goal',
+      team: 'home',
+      playerId: homeFwd.id,
+      assistPlayerId: homeMid.id,
+      ballZone: 0.88,
+      ballY: 0.48,
+      homeScore: 1,
+      awayScore: 0,
+      text: `¡GOL temprano en el 7' de ${homeFwd.name}!`,
+    },
+    {
+      minute: 28,
+      kind: 'shot_saved',
+      team: 'away',
+      playerId: awayFwd.id,
+      ballZone: -0.82,
+      ballY: 0.52,
+      homeScore: 1,
+      awayScore: 0,
+      text: `Paradón al disparo de ${awayFwd.name}.`,
+    },
+    {
+      minute: 35,
+      kind: 'penalty_goal',
+      team: 'home',
+      playerId: homeFwd.id,
+      isPenalty: true,
+      ballZone: 0.9,
+      ballY: 0.5,
+      homeScore: 2,
+      awayScore: 0,
+      text: `¡GOL de penalti de ${homeFwd.name}!`,
+    },
+    {
+      minute: 45,
+      kind: 'halftime',
+      team: 'neutral',
+      ballZone: 0,
+      ballY: 0.5,
+      homeScore: 2,
+      awayScore: 0,
+      text: 'Descanso.',
+    },
+    {
+      minute: 61,
+      kind: 'goal',
+      team: 'away',
+      playerId: awayFwd.id,
+      ballZone: 0.86,
+      ballY: 0.54,
+      homeScore: 2,
+      awayScore: 1,
+      text: `¡GOL en la segunda parte de ${awayFwd.name}!`,
+    },
+    {
+      minute: TOTAL_MATCH_MINUTES,
+      kind: 'fulltime',
+      team: 'neutral',
+      ballZone: 0,
+      ballY: 0.5,
+      homeScore: 2,
+      awayScore: 1,
+      text: 'Final del partido.',
+    },
+  ];
+
+  const matchRec: MatchRecord = {
+    id: 'm_goal_invariants_7min',
+    season: 1,
+    round: 1,
+    homeClubId: homeClub.id,
+    awayClubId: awayClub.id,
+    scheduledAt: 100_000,
+    status: 'finished',
+    homeScore: 2,
+    awayScore: 1,
+    timeline: customTimeline,
+  };
+
+  const enriched = buildEnrichedVisualTimeline(
+    matchRec,
+    customTimeline,
+    homeClub,
+    awayClub,
+    homePlayers,
+    awayPlayers
+  );
+
+  // Inject a guaranteed woodwork visual event at minute 19 to verify woodwork physics too
+  enriched.push({
+    minute: 19,
+    kind: 'shot_missed',
+    visualKind: 'woodwork',
+    isVisualDerived: true,
+    team: 'home',
+    playerId: homeFwd.id,
+    ballZone: 0.9,
+    ballY: 0.45,
+    homeScore: 1,
+    awayScore: 0,
+    text: `¡AL PALO! Disparo de ${homeFwd.name} que se estrella en la madera.`,
+  });
+  enriched.sort((a, b) => a.minute - b.minute);
+
+  const eventById = new Map(enriched.map((ev, idx) => [getVisualEventId(ev, idx), ev]));
+
+  const runFullFixedMatch = (frameDt: number) => {
+    const sim = createInitialMatchSimState({
+      matchKey: 'm_goal_invariants_7min_replay_25d_0',
+      homeClub,
+      awayClub,
+      homePlayers,
+      awayPlayers,
+      timeline: enriched,
+      isArcade: true,
+      matchDurationSec: ARCADE_25D_MATCH_DURATION_SEC,
+      initialMatchSec: 0,
+    });
+
+    let clockSec = 0;
+    let sawWoodworkImpact = false;
+    let sawSaveImpact = false;
+    const goalEventsSeen = new Set<string>();
+    const maxFrames = Math.ceil((ARCADE_25D_MATCH_DURATION_SEC + 50) / frameDt);
+
+    for (let f = 0; f < maxFrames; f++) {
+      clockSec = Math.min(ARCADE_25D_MATCH_DURATION_SEC, (f + 1) * frameDt);
+      const prevBallMode = sim.ball.mode;
+      const prevPhase = sim.phase;
+      const out = stepMatchSimulationFixed(sim, frameDt, {
+        targetMatchSec: clockSec,
+        isPaused: false,
+      });
+
+      const simMinute = (sim.matchSec / ARCADE_25D_MATCH_DURATION_SEC) * TOTAL_MATCH_MINUTES;
+
+      for (const id of out.revealedEventIds) {
+        const ev = eventById.get(id);
+        if (!ev) continue;
+
+        // 3. Minute synchronization invariant: no official event M may reveal when simMinute < M - 0.5
+        if (!ev.isVisualDerived && ev.kind !== 'kickoff' && ev.kind !== 'fulltime') {
+          assert.ok(
+            simMinute >= ev.minute - 0.5,
+            `Official event ${ev.kind} (${ev.minute}') revealed prematurely at simMinute ${simMinute.toFixed(2)}' (< ${(ev.minute - 0.5).toFixed(2)}')!`
+          );
+        }
+
+        if (ev.kind === 'goal' || ev.kind === 'penalty_goal') {
+          goalEventsSeen.add(id);
+          // 1. ZERO phantom goals from CARRIED or EVENT_BUILDUP: must come from SHOT_FLIGHT
+          assert.notEqual(
+            prevBallMode,
+            'CARRIED',
+            `Goal ${ev.minute}' emitted while ball was still CARRIED (prevPhase=${prevPhase})!`
+          );
+          assert.notEqual(
+            prevPhase,
+            'EVENT_BUILDUP',
+            `Goal ${ev.minute}' emitted directly from EVENT_BUILDUP without a shot!`
+          );
+          // 2. Physical goal-line crossing inside safe frame + net bulge + stopped inside net
+          const goalDir = getAttackDir(sim, ev.team === 'away' ? 'away' : 'home');
+          assert.ok(
+            goalDir === 1 ? sim.ball.x >= 100 : sim.ball.x <= 0,
+            `Goal ${ev.minute}' impact ballX=${sim.ball.x.toFixed(2)} did not cross goal line (dir=${goalDir})!`
+          );
+          assert.ok(
+            sim.ball.y >= GOAL_SAFE_MIN_Y - 0.05 && sim.ball.y <= GOAL_SAFE_MAX_Y + 0.05,
+            `Goal ${ev.minute}' impact ballY=${sim.ball.y.toFixed(2)} too close to posts [${GOAL_MOUTH_TOP_Y}..${GOAL_MOUTH_BOTTOM_Y}]`
+          );
+          assert.ok(sim.goalBulge !== null, `Goal ${ev.minute}' must activate goalNetBulge on impact`);
+          assert.equal(sim.ball.vx, 0, `Goal ${ev.minute}' ball must settle inside net instead of bouncing out`);
+        }
+
+        if (ev.visualKind === 'woodwork') {
+          sawWoodworkImpact = true;
+          assert.ok(
+            sim.ball.x > 0 && sim.ball.x < 100,
+            `Woodwork must stay strictly in front of goal line, got x=${sim.ball.x.toFixed(2)}`
+          );
+          assert.equal(sim.goalBulge, null, 'Woodwork must NEVER activate goalNetBulge');
+        }
+
+        if (ev.kind === 'shot_saved' || ev.visualKind === 'chance_saved') {
+          sawSaveImpact = true;
+          assert.ok(
+            sim.ball.x > 0 && sim.ball.x < 100,
+            `Save must stay strictly in front of goal line, got x=${sim.ball.x.toFixed(2)}`
+          );
+          assert.equal(sim.goalBulge, null, 'Save must NEVER activate goalNetBulge');
+        }
+      }
+
+      if (out.goalOverlayEvent) {
+        triggerPostOverlayKickoff(sim, out.goalOverlayEvent.team === 'home' ? 'away' : 'home');
+      }
+      if (out.halftimeOverlayEvent) {
+        triggerPostOverlayKickoff(sim, 'away');
+      }
+      if (out.fulltimeReached) break;
+    }
+
+    return { sim, goalEventsSeen, sawWoodworkImpact, sawSaveImpact };
+  };
+
+  // Run at 60 FPS (FIXED_SIM_DT) AND at 30 FPS (2 * FIXED_SIM_DT)
+  const run60 = runFullFixedMatch(FIXED_SIM_DT);
+  const run30 = runFullFixedMatch(FIXED_SIM_DT * 2);
+
+  // All 3 official goals (7', 35' pen, 61') must have been physically scored & recorded
+  assert.equal(run60.goalEventsSeen.size, 3, 'All 3 official goals (7\', 35\' pen, 61\') must fire physically');
+  assert.equal(run60.sim.recordedGoalImpacts.length, 3);
+  for (const gi of run60.sim.recordedGoalImpacts) {
+    assert.equal(gi.hadShotFlight, true, `Goal ${gi.eventMinute}' must be preceded by SHOT_FLIGHT`);
+    assert.equal(gi.goalBulgeActive, true, `Goal ${gi.eventMinute}' must trigger goalBulge`);
+    assert.ok(
+      gi.simMinuteAtImpact >= gi.eventMinute - 0.5,
+      `Recorded goal ${gi.eventMinute}' impacted at ${gi.simMinuteAtImpact.toFixed(2)}'`
+    );
+  }
+  assert.equal(run60.sawWoodworkImpact, true, 'Woodwork event at 19\' must execute and stay outside goal line');
+  assert.equal(run60.sawSaveImpact, true, 'Save event at 28\' must execute and stay outside goal line');
+  assert.equal(run60.sim.ballTeleportClamps, 0, 'Zero ball teleports allowed');
+
+  // 4. Exact 30 FPS vs 60 FPS replay determinism!
+  assert.equal(
+    run30.sim.recordedGoalImpacts.length,
+    run60.sim.recordedGoalImpacts.length,
+    '30 FPS and 60 FPS runs must record identical goal impact counts'
+  );
+  for (let i = 0; i < run60.sim.recordedGoalImpacts.length; i++) {
+    const g60 = run60.sim.recordedGoalImpacts[i];
+    const g30 = run30.sim.recordedGoalImpacts[i];
+    assert.equal(g30.eventId, g60.eventId);
+    assert.ok(
+      Math.abs(g30.ballX - g60.ballX) < 1e-6 && Math.abs(g30.ballY - g60.ballY) < 1e-6,
+      `Goal #${i} impact coordinates differed between 30 FPS (${g30.ballX},${g30.ballY}) and 60 FPS (${g60.ballX},${g60.ballY})`
+    );
+    assert.ok(
+      Math.abs(g30.simMinuteAtImpact - g60.simMinuteAtImpact) < 1e-6,
+      `Goal #${i} impact timing differed between 30 FPS and 60 FPS`
+    );
+  }
+  assert.equal(
+    run30.sim.rngState,
+    run60.sim.rngState,
+    'Fixed-timestep 30 FPS and 60 FPS runs must end with identical deterministic rngState'
   );
 });

@@ -52,7 +52,6 @@ export const DraftRoomHeader: React.FC<DraftRoomHeaderProps> = ({
   const myInitialStars = draft.clubInitialBudgets[myClub.id] ?? myStars;
   const countdown = formatDraftCountdown(draft.turnDeadline, nowMs);
   const isExpired = nowMs >= draft.turnDeadline;
-  const activeIsHuman = Boolean(activeClub && !activeClub.isBot);
 
   return (
     <header className="relative shrink-0 overflow-hidden bg-[#0B140F] text-[#EDF5F0] border-b-2 border-[#3E8E52]/65 shadow-[inset_0_-2px_0_rgba(250,204,21,0.35)]">
@@ -82,7 +81,7 @@ export const DraftRoomHeader: React.FC<DraftRoomHeaderProps> = ({
         </span>
 
         <div className="flex items-center gap-2">
-          {isAdmin && activeIsHuman && onForceAutoPick && (
+          {isAdmin && activeClub && onForceAutoPick && (
             <button
               type="button"
               disabled={busy}

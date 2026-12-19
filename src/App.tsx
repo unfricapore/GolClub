@@ -168,6 +168,7 @@ import { DraftRoomView } from './components/draft/DraftRoomView';
 import { PackOpeningModal } from './components/packs/PackOpeningModal';
 import { ConsumablePackModal } from './components/consumables/ConsumablePackModal';
 import { warmupPackAudio } from './utils/packAudio';
+import { preloadMatchVisualAssets } from './utils/matchSpritePalette';
 import { getTrustedNow, startTrustedClockMonitor } from './utils/trustedClock';
 import {
   getSpoilerProtectedRounds,
@@ -238,6 +239,7 @@ export default function App() {
   const [rookieStayPlayer, setRookieStayPlayer] = useState<Player | null>(null);
   const [showDraftRoom, setShowDraftRoom] = useState(false);
   const draftExpiryTriggeredRef = useRef<string | null>(null);
+  const draftExpiryInFlightRef = useRef(false);
   const [activePackOpening, setActivePackOpening] = useState<{
     pack: PendingPack;
     rewards: PackRewardItem[];
@@ -845,11 +847,12 @@ export default function App() {
           (cur) =>
             submitDraftTurn(cur, myClubObj.id, prospectIds, {
               passAndTakeCash,
-              nowMs: Date.now(),
+              nowMs: getTrustedNow(),
             }),
           {
             conflictMode: 'strict_conflict',
             allowMemberInPreseason: true,
+            optimistic: false,
             actionKey: 'submit_draft_turn',
             actionName: 'submit_draft_turn',
           }
@@ -893,10 +896,11 @@ export default function App() {
     if (!lg || !uid || !lg.draftState) return;
     void (async () => {
       const ok = await mutateActiveLeague(
-        (cur) => forceAdminDraftAutoPick(cur, user.isDemo ? cur.adminId : uid, Date.now()),
+        (cur) => forceAdminDraftAutoPick(cur, user.isDemo ? cur.adminId : uid, getTrustedNow()),
         {
           conflictMode: 'strict_conflict',
           requireAdmin: true,
+          optimistic: false,
           actionKey: 'force_draft_autopick',
           actionName: 'force_draft_autopick',
         }
@@ -990,26 +994,90 @@ export default function App() {
     })();
   }, [mutateActiveLeague, showToast, user?.isDemo]);
 
-  // Lazy idempotent expiration check whenever league loads or turn countdown hits 0
+  // Staggered, idempotent expiration check using trusted server-offset clock (anti-cheat & anti-write-storm)
+  const activeDraftId = activeLeague?.id ?? null;
+  const activeDraftStatus = activeLeague?.draftState?.status ?? null;
+  const activeDraftClubId = activeLeague?.draftState?.activeClubId ?? null;
+  const activeDraftDeadline = activeLeague?.draftState?.turnDeadline ?? null;
+  const isDraftExpiredNow = Boolean(
+    activeDraftStatus === 'active' &&
+      activeDraftDeadline !== null &&
+      nowMs >= activeDraftDeadline
+  );
+
   useEffect(() => {
-    const draft = activeLeague?.draftState;
-    if (!activeLeague || !draft || draft.status !== 'active' || !user) {
-      draftExpiryTriggeredRef.current = null;
+    if (
+      !activeDraftId ||
+      !isDraftExpiredNow ||
+      !activeDraftClubId ||
+      activeDraftDeadline === null ||
+      !user
+    ) {
+      if (!isDraftExpiredNow) {
+        draftExpiryTriggeredRef.current = null;
+      }
       return;
     }
-    if (nowMs < draft.turnDeadline) return;
-    const key = `${activeLeague.id}_${draft.activeClubId}_${draft.turnDeadline}`;
-    if (draftExpiryTriggeredRef.current === key) return;
-    draftExpiryTriggeredRef.current = key;
-    void mutateActiveLeague(
-      (cur) => advanceExpiredDraftTurn(cur, Date.now(), draft.activeClubId),
-      {
-        conflictMode: 'merge_retry',
-        allowMemberInPreseason: true,
-        actionName: 'advance_expired_draft_turn',
+
+    const key = `${activeDraftId}_${activeDraftClubId}_${activeDraftDeadline}`;
+    if (draftExpiryTriggeredRef.current === key || draftExpiryInFlightRef.current) return;
+
+    const currentLg = activeLeagueRef.current;
+    const activeClubObj = currentLg?.clubs.find((c) => c.id === activeDraftClubId);
+    const isOwnerOrAdmin =
+      Boolean(currentLg && currentLg.adminId === user.uid) ||
+      activeClubObj?.userId === user.uid;
+
+    // Staggered jitter: ~500 ms for turn owner / admin, 1.8s–4.5s for spectators (cancelled on onSnapshot update)
+    const delayMs = user.isDemo
+      ? 150
+      : isOwnerOrAdmin
+        ? 500
+        : 1800 + Math.floor(Math.random() * 2700);
+
+    const timerId = window.setTimeout(() => {
+      const latest = activeLeagueRef.current;
+      const latestDraft = latest?.draftState;
+      if (
+        !latest ||
+        latest.id !== activeDraftId ||
+        !latestDraft ||
+        latestDraft.status !== 'active' ||
+        latestDraft.activeClubId !== activeDraftClubId ||
+        latestDraft.turnDeadline !== activeDraftDeadline
+      ) {
+        return;
       }
-    );
-  }, [activeLeague, mutateActiveLeague, nowMs, user]);
+      const trustedNow = getTrustedNow();
+      if (trustedNow < latestDraft.turnDeadline) return;
+      if (draftExpiryTriggeredRef.current === key || draftExpiryInFlightRef.current) return;
+
+      draftExpiryTriggeredRef.current = key;
+      draftExpiryInFlightRef.current = true;
+      void mutateActiveLeague(
+        (cur) => advanceExpiredDraftTurn(cur, getTrustedNow(), activeDraftClubId),
+        {
+          conflictMode: 'merge_retry',
+          allowMemberInPreseason: true,
+          optimistic: false,
+          actionName: 'advance_expired_draft_turn',
+        }
+      ).finally(() => {
+        draftExpiryInFlightRef.current = false;
+      });
+    }, delayMs);
+
+    return () => {
+      window.clearTimeout(timerId);
+    };
+  }, [
+    activeDraftClubId,
+    activeDraftDeadline,
+    activeDraftId,
+    isDraftExpiredNow,
+    mutateActiveLeague,
+    user,
+  ]);
 
   // Close Draft Room automatically if Draft finishes on server
   useEffect(() => {
@@ -1017,6 +1085,25 @@ export default function App() {
       setShowDraftRoom(false);
     }
   }, [activeLeague?.draftState, showDraftRoom]);
+
+  // Silently preload 2.5D stadium & pre-indexed sprite masks on idle when inside a 2.5D league
+  // so opening Match Center after clicking "Listo" paints frame 0 immediately (< 15 ms, zero black void)
+  const activeVisualMode = activeLeague ? getMatchVisualMode(activeLeague) : null;
+  useEffect(() => {
+    if (activeVisualMode !== '25d') return;
+    const w = window as unknown as {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof w.requestIdleCallback === 'function') {
+      const idleId = w.requestIdleCallback(() => preloadMatchVisualAssets(), { timeout: 2500 });
+      return () => {
+        w.cancelIdleCallback?.(idleId);
+      };
+    }
+    const timerId = window.setTimeout(() => preloadMatchVisualAssets(), 1000);
+    return () => window.clearTimeout(timerId);
+  }, [activeVisualMode]);
 
   const handleChangeEconomyModules = useCallback(
     (patch: Partial<LeagueEconomyModules>) => {
@@ -2904,6 +2991,13 @@ export default function App() {
             navTarget={marketNavTarget}
             onConsumeNavTarget={clearMarketNavTarget}
             onPlaceBid={(playerId, amount) => {
+              if (activeLeague.draftState?.status === 'active') {
+                showToast(
+                  'info',
+                  'Mercado diario en pausa durante el Draft · Se abrirá en la Ventana Post-Draft.'
+                );
+                return;
+              }
               if (classicLiveLocked) {
                 showToast('info', 'Partido en curso · Pujas bloqueadas hasta el final.');
                 return;

@@ -665,6 +665,18 @@ export async function commitCloudLeagueMutation(params: {
         const safeName = nextLeague.name.slice(0, 60);
         const nextSettleMs = computeNextClassicSettleAtMs(nextLeague);
         const nextClassicSettleAt = nextSettleMs !== null ? Timestamp.fromMillis(nextSettleMs) : null;
+        const activeDraft = nextLeague.draftState?.status === 'active' ? nextLeague.draftState : null;
+        const draftTurnDeadlineAt =
+          activeDraft && Number.isFinite(activeDraft.turnDeadline)
+            ? Timestamp.fromMillis(activeDraft.turnDeadline)
+            : null;
+        const activeDraftClub = activeDraft
+          ? nextLeague.clubs.find((c) => c.id === activeDraft.activeClubId)
+          : null;
+        const draftActiveUid =
+          activeDraftClub && !activeDraftClub.isBot && activeDraftClub.userId
+            ? activeDraftClub.userId
+            : null;
 
         if (isAdmin) {
           const memberUids = nextLeague.clubs
@@ -690,6 +702,8 @@ export async function commitCloudLeagueMutation(params: {
             pendingUids,
             stateSnapshot: packed,
             nextClassicSettleAt,
+            draftTurnDeadlineAt,
+            draftActiveUid,
             updatedAt: serverTimestamp(),
           });
 
@@ -715,11 +729,15 @@ export async function commitCloudLeagueMutation(params: {
           tx.update(leagueRef, {
             memberUids: nextMembers,
             stateSnapshot: packed,
+            draftTurnDeadlineAt,
+            draftActiveUid,
             updatedAt: serverTimestamp(),
           });
         } else if (allowMemberInPreseason && data.status !== 'active') {
           tx.update(leagueRef, {
             stateSnapshot: packed,
+            draftTurnDeadlineAt,
+            draftActiveUid,
             updatedAt: serverTimestamp(),
           });
         } else if (data.status === 'active' && nextLeague.status === 'offseason') {
@@ -730,6 +748,8 @@ export async function commitCloudLeagueMutation(params: {
             currentSeason: nextLeague.currentSeason,
             currentRound: nextLeague.currentRound,
             nextClassicSettleAt: null,
+            draftTurnDeadlineAt,
+            draftActiveUid,
             updatedAt: serverTimestamp(),
           });
         } else {

@@ -381,7 +381,7 @@ export function buildDraftActaMail(params: {
       : `⚽ RUMBO A LA JORNADA 1\n• La liga queda lista para arrancar la Temporada ${season}. Tus Rookies debutan con contrato al 50% de salario y blindaje intransferible durante 1 temporada.`
   );
 
-  sections.push(`Comisión del Draft · GolClub`);
+  sections.push(`Comisión del Draft · Footbito`);
 
   return {
     subject: `Acta del Draft · Temporada T${season}`,

@@ -9,7 +9,7 @@ import type {
 
 /**
  * ============================================================================
- * GOLCLUB — CENTRALIZED END-OF-SEASON DRAFT & POST-DRAFT MARKET BALANCE
+ * FOOTBITO — CENTRALIZED END-OF-SEASON DRAFT & POST-DRAFT MARKET BALANCE
  * ============================================================================
  * Retune budgets, lottery weights, pool guarantees, rookie contracts, or AI
  * lower-table boost parameters here without hunting through engine/UI files.

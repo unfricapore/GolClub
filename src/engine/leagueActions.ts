@@ -119,6 +119,7 @@ import {
   forceAdminDraftAutoPick as forceAdminDraftAutoPickRaw,
   generateDraftPool,
   openSeasonDraft as openSeasonDraftRaw,
+  resolveDraftTurnForConvertedBot as resolveDraftTurnForConvertedBotRaw,
   runDraftLottery,
   saveDraftPriorityQueue,
   setLeagueDraftSettings,
@@ -126,6 +127,7 @@ import {
   submitDraftTurn as submitDraftTurnRaw,
   togglePostDraftMarketReady as togglePostDraftMarketReadyRaw,
 } from './draftActions';
+import { getTrustedNow } from '../utils/trustedClock';
 
 export {
   applyBotLowerTableBoost,
@@ -1155,6 +1157,29 @@ export function leaveLeague(
         ...workingLeague.feed,
       ].slice(0, 40),
     };
+
+    if (!shouldDeleteLeague && countHumanManagers(workingLeague) > 0) {
+      if (
+        workingLeague.draftState?.status === 'active' &&
+        workingLeague.draftState.activeClubId === userClub.id
+      ) {
+        workingLeague = resolveDraftTurnForConvertedBotRaw(
+          workingLeague,
+          userClub.id,
+          DRAFT_FINALIZE_HOOKS,
+          getTrustedNow()
+        );
+      } else if (workingLeague.status === 'offseason' && workingLeague.preseasonMarketState) {
+        const remainingRequired = getArcadeRequiredReadyClubs(workingLeague);
+        const readySet = new Set(workingLeague.preseasonMarketState.readyClubIds);
+        if (
+          remainingRequired.length > 0 &&
+          remainingRequired.every((c) => readySet.has(c.id))
+        ) {
+          workingLeague = closePostDraftMarketRotation(workingLeague, false);
+        }
+      }
+    }
   }
 
   return {
@@ -1791,6 +1816,7 @@ export function resolveDailyTrainingCutoff(league: LeagueState): LeagueState {
  */
 export function resolveManualMarketAndRotate(league: LeagueState): LeagueState {
   if (league.status === 'active') return league;
+  if (league.draftState?.status === 'active') return league;
   if (league.preseasonMarketState) {
     return closePostDraftMarketRotation(league, true);
   }
@@ -1803,6 +1829,7 @@ export function placeBlindMarketBid(
   playerId: string,
   amount: number
 ): LeagueState {
+  if (league.draftState?.status === 'active') return league;
   const club = league.clubs.find((c) => c.id === clubId);
   const player = league.players.find((p) => p.id === playerId && p.ownerClubId === null);
   if (!club || !player || club.budget < 0) return league;
@@ -3485,16 +3512,27 @@ export function completeCurrentRound(leagueInput: LeagueState): LeagueState {
       feed: seasonEndFeed,
     };
     // Classic Mode: 1 round settled = 1 market close & rotation in the same atomic transaction
+    // When Draft opens, skip spawning 16 useless free agents so Draft Room stays clean & compact (< 90 KiB)
     const settledOffseason = arcadeMode
       ? seasonClosedState
-      : resolveDailyMarketAndRotate(seasonClosedState);
+      : resolveDailyMarketAndRotate(seasonClosedState, {
+          skipFreshMarket: draftActiveForOffseason,
+        });
 
     if (draftActiveForOffseason) {
+      const cleanForDraft: LeagueState = arcadeMode
+        ? {
+            ...settledOffseason,
+            players: settledOffseason.players.filter((p) => p.ownerClubId !== null),
+            marketBids: [],
+          }
+        : settledOffseason;
       return openSeasonDraftRaw({
-        league: settledOffseason,
+        league: cleanForDraft,
         finalStandings: standings,
         nextSeason: nextSeasonNumber,
         hooks: { ensureYouthRefill: ensureMinimumSquadsWithYouth },
+        nowMs: getTrustedNow(),
       });
     }
     return settledOffseason;
@@ -4482,7 +4520,7 @@ export function submitDraftTurn(
 
 export function advanceExpiredDraftTurn(
   league: LeagueState,
-  nowMs = Date.now(),
+  nowMs = getTrustedNow(),
   expectedActiveClubId?: string
 ): LeagueState {
   return advanceExpiredDraftTurnRaw(league, DRAFT_FINALIZE_HOOKS, nowMs, expectedActiveClubId);
@@ -4491,7 +4529,7 @@ export function advanceExpiredDraftTurn(
 export function forceAdminDraftAutoPick(
   league: LeagueState,
   actorUserId: string,
-  nowMs = Date.now()
+  nowMs = getTrustedNow()
 ): LeagueState {
   return forceAdminDraftAutoPickRaw(league, actorUserId, DRAFT_FINALIZE_HOOKS, nowMs);
 }
@@ -4538,11 +4576,13 @@ export function simulateRemainingDemoSeason(league: LeagueState): LeagueState {
 
   const maxRounds = Math.max(40, (working.totalRounds || 18) + 2);
   let guard = 0;
-  let now = Date.now();
+  let now = getTrustedNow();
   while (working.status === 'active' && guard < maxRounds) {
     guard += 1;
     now += 1000;
-    working = startCurrentRoundMatches(working, now);
+    if (!isArcadeLeague(working)) {
+      working = startCurrentRoundMatches(working, now);
+    }
     working = completeCurrentRound(working);
   }
 

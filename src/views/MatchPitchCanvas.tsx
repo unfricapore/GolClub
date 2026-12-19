@@ -1,19 +1,21 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { Club, Player } from '../types/game';
 import type { VisualMatchEvent } from '../engine/matchVisualTimeline';
 import {
   createInitialMatchSimState,
-  stepMatchSimulation,
+  stepMatchSimulationFixed,
   triggerPostOverlayKickoff,
   type MatchSimState,
   type SimPlayerEntity,
 } from '../engine/matchPlayDirector';
 import {
   buildMatchSpriteBank,
+  getCachedRawMatchAssets,
   loadMatchVisualAssets,
   type GkSpriteKey,
   type MatchSpriteBank,
   type OutfieldSpriteKey,
+  type RawMatchAssets,
   type RefRunSpriteKey,
 } from '../utils/matchSpritePalette';
 import {
@@ -24,6 +26,64 @@ import {
   STADIUM_BASE_W,
 } from '../utils/matchProjection';
 import type { MatchSfxKey } from '../utils/matchAudio';
+
+export interface PitchAssetLoadCallbacks {
+  getCached: () => RawMatchAssets | null;
+  loadAsync: () => Promise<RawMatchAssets>;
+  onBankBuilt: (raw: RawMatchAssets) => void;
+  onSettled: () => void;
+  safetyTimeoutMs?: number;
+}
+
+/**
+ * Shared synchronous/asynchronous asset loader for `MatchPitchCanvas`.
+ * Guarantees `onSettled()` runs once per match session across sync cache hits,
+ * cold async loads, network errors, and stalled requests (safety fallback).
+ */
+export function startPitchAssetLoad(cb: PitchAssetLoadCallbacks): () => void {
+  let cancelled = false;
+  let settled = false;
+
+  const settleOnce = () => {
+    if (cancelled || settled) return;
+    settled = true;
+    cb.onSettled();
+  };
+
+  const cachedRaw = cb.getCached();
+  if (cachedRaw) {
+    cb.onBankBuilt(cachedRaw);
+    settleOnce();
+    return () => {
+      cancelled = true;
+    };
+  }
+
+  const safetyTimer = setTimeout(() => {
+    settleOnce();
+  }, cb.safetyTimeoutMs ?? 1400);
+
+  void cb
+    .loadAsync()
+    .then((raw) => {
+      if (cancelled) return;
+      clearTimeout(safetyTimer);
+      cb.onBankBuilt(raw);
+      settleOnce();
+    })
+    .catch((err) => {
+      console.warn('Match 2.5D sprites failed to load:', err);
+      if (!cancelled) {
+        clearTimeout(safetyTimer);
+        settleOnce();
+      }
+    });
+
+  return () => {
+    cancelled = true;
+    clearTimeout(safetyTimer);
+  };
+}
 
 export interface PitchSlotVisual {
   active: boolean;
@@ -63,6 +123,8 @@ export interface MatchPitchCanvasProps {
   onHalftimeOverlay?: (event: VisualMatchEvent) => void;
   onFulltimeReached?: () => void;
   onHoldClockChange?: (hold: boolean) => void;
+  /** Fired once per `matchKey` as soon as images & recolored sprite bank are ready to paint frame 0 */
+  onReady?: () => void;
 }
 
 const RUN_CYCLE: readonly OutfieldSpriteKey[] = ['run_mid', 'run_a', 'idle', 'run_b'];
@@ -544,12 +606,17 @@ export const MatchPitchCanvas: React.FC<MatchPitchCanvasProps> = ({
   onHalftimeOverlay,
   onFulltimeReached,
   onHoldClockChange,
+  onReady,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const spriteBankRef = useRef<MatchSpriteBank | null>(null);
   const simRef = useRef<MatchSimState | null>(null);
   const lastKickoffSeqRef = useRef<number>(0);
   const lastHoldClockRef = useRef<boolean>(false);
+  const bankLoadSettledRef = useRef<string | null>(null);
+  const lastReportedReadyKeyRef = useRef<string | null>(null);
+  const [settledMatchKey, setSettledMatchKey] = useState<string | null>(null);
+  const isBankReady = settledMatchKey === matchKey;
 
   // All reactive props live in a ref so the 60 FPS rAF loop NEVER restarts on React re-renders!
   const propsRef = useRef({
@@ -578,6 +645,7 @@ export const MatchPitchCanvas: React.FC<MatchPitchCanvasProps> = ({
     onHalftimeOverlay,
     onFulltimeReached,
     onHoldClockChange,
+    onReady,
   });
   propsRef.current = {
     homeClub,
@@ -605,14 +673,15 @@ export const MatchPitchCanvas: React.FC<MatchPitchCanvasProps> = ({
     onHalftimeOverlay,
     onFulltimeReached,
     onHoldClockChange,
+    onReady,
   };
 
-  // Load & build HSL sprite bank once per match (pre-baked for all home & away player appearances!)
+  // Load & build pre-indexed HSL sprite bank once per match (instant <10ms if preloaded!)
   useEffect(() => {
-    let cancelled = false;
-    void loadMatchVisualAssets()
-      .then((raw) => {
-        if (cancelled) return;
+    return startPitchAssetLoad({
+      getCached: getCachedRawMatchAssets,
+      loadAsync: loadMatchVisualAssets,
+      onBankBuilt: (raw) => {
         spriteBankRef.current = buildMatchSpriteBank(
           raw,
           homeClub,
@@ -620,14 +689,15 @@ export const MatchPitchCanvas: React.FC<MatchPitchCanvasProps> = ({
           propsRef.current.homePlayers,
           propsRef.current.awayPlayers
         );
-      })
-      .catch((err) => {
-        console.warn('Match 2.5D sprites failed to load:', err);
-      });
-    return () => {
-      cancelled = true;
-    };
+      },
+      onSettled: () => {
+        bankLoadSettledRef.current = matchKey;
+        setSettledMatchKey(matchKey);
+      },
+      safetyTimeoutMs: 1400,
+    });
   }, [
+    matchKey,
     homeClub.id,
     homeClub.primaryColor,
     homeClub.secondaryColor,
@@ -637,6 +707,20 @@ export const MatchPitchCanvas: React.FC<MatchPitchCanvasProps> = ({
     homePlayers.length,
     awayPlayers.length,
   ]);
+
+  // Emit `onReady` once per `matchKey` as soon as the sprite bank is ready (StrictMode-safe)
+  useEffect(() => {
+    if (!isBankReady) return;
+    if (lastReportedReadyKeyRef.current !== matchKey) {
+      lastReportedReadyKeyRef.current = matchKey;
+      onReady?.();
+    }
+    return () => {
+      if (lastReportedReadyKeyRef.current === matchKey) {
+        lastReportedReadyKeyRef.current = null;
+      }
+    };
+  }, [isBankReady, matchKey, onReady]);
 
   // Persistent 60 FPS continuous simulation & rendering loop — keyed STRICTLY on `matchKey` ONLY!
   useEffect(() => {
@@ -703,10 +787,11 @@ export const MatchPitchCanvas: React.FC<MatchPitchCanvasProps> = ({
           ? p.awaySlotStates.map((s) => s.active)
           : sim.away.map((_, i) => i < Math.max(7, 11 - p.awayRedCards));
 
-      // Step continuous 60 FPS physics & state machine
-      const stepOut = stepMatchSimulation(sim, dt, {
+      // Step continuous 60 FPS fixed-timestep physics (1/60s accumulator for 100% deterministic replays)
+      const effectivePaused = p.isPaused || bankLoadSettledRef.current !== matchKey;
+      const stepOut = stepMatchSimulationFixed(sim, dt, {
         targetMatchSec: p.targetMatchSec,
-        isPaused: p.isPaused,
+        isPaused: effectivePaused,
         homeActiveSlots,
         awayActiveSlots,
         homeLiveSlotIds: p.homeLiveSlotIds,
@@ -884,7 +969,7 @@ export const MatchPitchCanvas: React.FC<MatchPitchCanvasProps> = ({
               spriteCanvas = bank.getOutfieldSprite(ent.team, ent.appearanceKey, key);
             }
 
-            const scale = (baseSpriteH * proj.depthScale) / 218;
+            const scale = (baseSpriteH * proj.depthScale) / bank.referenceSpriteHeight;
             const dw = spriteCanvas.width * scale;
             const dh = spriteCanvas.height * scale;
 
@@ -928,7 +1013,7 @@ export const MatchPitchCanvas: React.FC<MatchPitchCanvasProps> = ({
             }
             const sw = 'naturalWidth' in sprite ? sprite.naturalWidth : sprite.width;
             const sh = 'naturalHeight' in sprite ? sprite.naturalHeight : sprite.height;
-            const scale = (baseSpriteH * 0.96 * rp.depthScale) / 218;
+            const scale = (baseSpriteH * 0.96 * rp.depthScale) / bank.referenceSpriteHeight;
             const dw = sw * scale;
             const dh = sh * scale;
             ctx.save();
@@ -1087,11 +1172,24 @@ export const MatchPitchCanvas: React.FC<MatchPitchCanvasProps> = ({
   }, [matchKey]);
 
   return (
-    <canvas
-      ref={canvasRef}
-      data-testid="match-pitch-25d-canvas"
-      className="w-full h-auto block aspect-[16/10] bg-[#0B140F]"
-      aria-label="Retransmisión 2.5D pixel-art del partido"
-    />
+    <div className="relative w-full aspect-[16/10] bg-[#16572E] overflow-hidden">
+      <canvas
+        ref={canvasRef}
+        data-testid="match-pitch-25d-canvas"
+        className="w-full h-full block"
+        aria-label="Retransmisión 2.5D pixel-art del partido"
+      />
+      {!isBankReady && (
+        <div
+          data-testid="match-pitch-loading-overlay"
+          className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-gradient-to-b from-[#0E261A]/95 via-[#154A2A]/92 to-[#0E261A]/95 text-[#EDF5F0]"
+        >
+          <span className="w-2.5 h-2.5 rounded-full bg-[#56D382] animate-ping" />
+          <span className="font-display text-sm sm:text-base font-bold tracking-wider uppercase text-[#D8F3E0]">
+            Saltando al césped...
+          </span>
+        </div>
+      )}
+    </div>
   );
 };
