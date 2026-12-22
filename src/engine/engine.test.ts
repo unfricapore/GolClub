@@ -63,6 +63,8 @@ import {
 } from '../views/MatchSimulatorModal';
 import { startPitchAssetLoad } from '../views/MatchPitchCanvas';
 import { DashboardTab } from '../views/DashboardTab';
+import { LeagueTab } from '../views/LeagueTab';
+import { LeagueModal } from '../views/LeagueModal';
 import { ClubTab } from '../views/ClubTab';
 import { StadiumTab } from '../views/StadiumTab';
 import { DraftRoomView } from '../components/draft/DraftRoomView';
@@ -181,7 +183,28 @@ import {
   isPlayerProtectedRookie,
   shouldShowClubTab,
   sortStandings,
+  sortStandingsByDivision,
 } from './calculations';
+import { NATIONAL_BOT_CLUBS } from '../config/botClubs';
+import {
+  BOT_SCALING_CONFIG,
+  DIVISIONS_CONFIG,
+  LEAGUE_TROPHY_SPRITE_PATH,
+} from '../config/botScalingBalance';
+import {
+  getClubDivision,
+  getCurrentSeasonSlot,
+  getDivisionPromoRelegCount,
+  getDivisionSize,
+  getMatchDivision,
+  isDivisionsLeague,
+  resolveSeasonSlots,
+} from './calendarSlots';
+import {
+  computeClubStartingXiAvgOvr,
+  computeFilteredAvgHumanXiOvr,
+  runOffseasonBotSummerMarket,
+} from './botScaling';
 import {
   ALL_COUNTRY_CODES,
   COUNTRY_CATALOG,
@@ -252,6 +275,7 @@ import {
   setLeagueFranchisePlayerEnabled,
   setLeagueGameMode,
   setLeagueMatchVisualMode,
+  setLeagueStructureSettings,
   settleDilemmaBetsAndTickEffects,
   signDynamicSponsor,
   signPrivateScoutPlayer,
@@ -9578,5 +9602,873 @@ test('2.5D Goal Physics & Clock Sync Invariants: zero phantom goals without SHOT
     run30.sim.rngState,
     run60.sim.rngState,
     'Fixed-timestep 30 FPS and 60 FPS runs must end with identical deterministic rngState'
+  );
+});
+
+// ============================================================================
+// PHASE 1 EXPANSION TESTS: DIVISIONS, UNIFIED SLOTS, BOT SUMMER MARKET, 64 BOT POOL & TROPHY
+// ============================================================================
+
+test('Phase 1.1 — National Bot Pool has 64 unique clubs & zero collisions in 24-club (12+12) Divisions league', () => {
+  assert.equal(NATIONAL_BOT_CLUBS.length, 64, 'National bot pool must contain exactly 64 unique clubs');
+  assert.equal(BOT_CLUB_CATALOG_SIZE, 64, 'BOT_CLUB_CATALOG_SIZE must equal 64');
+
+  const nameSet = new Set(NATIONAL_BOT_CLUBS.map((c) => c.name.trim().toLowerCase()));
+  const shortSet = new Set(NATIONAL_BOT_CLUBS.map((c) => c.short.trim().toUpperCase()));
+  assert.equal(nameSet.size, 64, 'All 64 national bot club names must be strictly unique');
+  assert.equal(shortSet.size, 64, 'All 64 national bot 3-letter short codes must be strictly unique');
+
+  const lobby = createNewLeagueLobby({
+    leagueName: 'Liga Nacional 24',
+    gameMode: 'arcade',
+    leagueStructure: 'divisions',
+    divisionSize: 12,
+    humanStartDivision: 'first',
+    maxTeams: 24,
+    matchesPerDay: 1,
+    marketSize: 20,
+    adminId: 'u_div24',
+    managerName: 'Rubén',
+    clubName: 'Real Prueba 24',
+    primaryColor: '#15803D',
+    secondaryColor: '#FFFFFF',
+  });
+  const started = startLeagueSeason(lobby);
+  assert.equal(started.clubs.length, 24);
+  const leagueNames = new Set(started.clubs.map((c) => c.clubName.toLowerCase()));
+  const leagueShorts = new Set(started.clubs.map((c) => c.shortName.toUpperCase()));
+  assert.equal(leagueNames.size, 24, 'All 24 clubs across 1ª and 2ª División must have unique names');
+  assert.equal(leagueShorts.size, 24, 'All 24 clubs across 1ª and 2ª División must have unique short codes');
+});
+
+test('Phase 1.2 — Divisions Mode (10+10 & 12+12): parallel Berger, SeasonSlots, Lobby Estándar/Desde Abajo, T2+ newcomer in 2ª & promo/releg', () => {
+  // 1) 10+10 Estándar (1ª Div.) + structure settings toggle in Lobby T1
+  let lobby = createNewLeagueLobby({
+    leagueName: 'Liga Divisiones 10',
+    gameMode: 'arcade',
+    leagueStructure: 'draft',
+    maxTeams: 12,
+    matchesPerDay: 1,
+    marketSize: 16,
+    adminId: 'u_adm',
+    managerName: 'Admin',
+    clubName: 'Club Admin',
+    primaryColor: '#15803D',
+    secondaryColor: '#FFFFFF',
+  });
+  assert.equal(isDivisionsLeague(lobby), false);
+
+  lobby = setLeagueStructureSettings(lobby, {
+    leagueStructure: 'divisions',
+    divisionSize: 10,
+    humanStartDivision: 'first',
+  });
+  assert.equal(isDivisionsLeague(lobby), true);
+  assert.equal(lobby.draftEnabled, false, 'Divisions Mode must force draftEnabled = false');
+  assert.equal(lobby.maxTeams, 20);
+  assert.equal(getClubDivision(lobby.clubs[0]), 1);
+
+  // Switch to "Desde Abajo" -> moves Lobby human to 2ª División
+  lobby = setLeagueStructureSettings(lobby, { humanStartDivision: 'second' });
+  assert.equal(getClubDivision(lobby.clubs[0]), 2);
+
+  // Switch back to Estándar and add 11 extra humans -> 10 in 1ª, overflow (2) in 2ª
+  lobby = setLeagueStructureSettings(lobby, { humanStartDivision: 'first' });
+  for (let i = 1; i <= 11; i++) {
+    lobby = requestJoinLeague(lobby, `u_h_${i}`, `Manager ${i}`, `Human FC ${i}`, '#1D4ED8', '#FFFFFF');
+    const pending = lobby.clubs.find((c) => c.userId === `u_h_${i}`)!;
+    lobby = approvePendingMember(lobby, pending.id);
+  }
+  const lobbyDiv1 = lobby.clubs.filter((c) => c.status === 'approved' && getClubDivision(c) === 1);
+  const lobbyDiv2 = lobby.clubs.filter((c) => c.status === 'approved' && getClubDivision(c) === 2);
+  assert.equal(lobbyDiv1.length, 10, 'First 10 approved humans must fill 1ª División');
+  assert.equal(lobbyDiv2.length, 2, 'Overflow humans in T1 Lobby must spill cleanly into 2ª División');
+
+  // Start T1 -> 10 in 1ª + 10 in 2ª, 18 rounds, parallel Berger integrity, 18 league SeasonSlots
+  const started10 = startLeagueSeason(lobby);
+  assert.equal(started10.totalRounds, 18);
+  assert.equal(started10.clubs.filter((c) => getClubDivision(c) === 1).length, 10);
+  assert.equal(started10.clubs.filter((c) => getClubDivision(c) === 2).length, 10);
+  assert.equal(resolveSeasonSlots(started10).length, 18);
+  assert.equal(getCurrentSeasonSlot(started10)?.roundNumber, 1);
+
+  // Locked once season is active
+  const triedChangeActive = setLeagueStructureSettings(started10, { leagueStructure: 'draft' });
+  assert.equal(isDivisionsLeague(triedChangeActive), true, 'Structure must be locked while season is active');
+  const triedDraftActive = setLeagueDraftSettings(started10, { draftEnabled: true });
+  assert.equal(triedDraftActive.draftEnabled, false, 'Draft cannot be enabled in Divisions Mode');
+
+  // Parallel Berger check: 90 matches in Div 1, 90 matches in Div 2, 0 cross-division fixtures
+  const clubDivMap = new Map(started10.clubs.map((c) => [c.id, getClubDivision(c)]));
+  const div1Matches = started10.matches.filter((m) => getMatchDivision(m) === 1);
+  const div2Matches = started10.matches.filter((m) => getMatchDivision(m) === 2);
+  assert.equal(div1Matches.length, 90);
+  assert.equal(div2Matches.length, 90);
+  for (const m of started10.matches) {
+    assert.equal(
+      clubDivMap.get(m.homeClubId),
+      clubDivMap.get(m.awayClubId),
+      `Cross-division match detected: ${m.id}`
+    );
+  }
+
+  // 2) 12+12 full close -> 22 rounds, 3 promoted & 3 relegated, T2+ newcomer enters 2ª replacing a 2ª Bot
+  let lobby12 = createNewLeagueLobby({
+    leagueName: 'Liga Divisiones 12',
+    gameMode: 'arcade',
+    leagueStructure: 'divisions',
+    divisionSize: 12,
+    humanStartDivision: 'second',
+    maxTeams: 24,
+    matchesPerDay: 1,
+    marketSize: 18,
+    adminId: 'u_d12',
+    managerName: 'Rubén',
+    clubName: 'Subida CF',
+    primaryColor: '#15803D',
+    secondaryColor: '#FFFFFF',
+  });
+  let active12 = startLeagueSeason(lobby12);
+  assert.equal(active12.totalRounds, 22);
+  assert.equal(getDivisionPromoRelegCount(getDivisionSize(active12)), 3);
+  const adminClub = active12.clubs.find((c) => c.userId === 'u_d12')!;
+  assert.equal(getClubDivision(adminClub), 2, 'Desde Abajo must place admin in 2ª División');
+
+  // Fast-forward final round with deterministic standings so we know exact 3 promoted & 3 relegated
+  const div1Before = active12.clubs.filter((c) => getClubDivision(c) === 1);
+  const div2Before = active12.clubs.filter((c) => getClubDivision(c) === 2);
+  const expectedRelIds = new Set(div1Before.slice(-3).map((c) => c.id));
+  // Make adminClub finish 1st in 2ª División and next 2 clubs finish 2nd & 3rd
+  const orderedDiv2 = [adminClub, ...div2Before.filter((c) => c.id !== adminClub.id)];
+  const expectedPromoIds = new Set(orderedDiv2.slice(0, 3).map((c) => c.id));
+
+  const preFinal12: typeof active12 = {
+    ...active12,
+    currentRound: active12.totalRounds,
+    clubs: active12.clubs.map((c) => {
+      const idx1 = div1Before.findIndex((x) => x.id === c.id);
+      if (idx1 >= 0) {
+        return { ...c, standing: { ...c.standing, points: 90 - idx1 * 5, goalsFor: 60 - idx1 * 3 } };
+      }
+      const idx2 = orderedDiv2.findIndex((x) => x.id === c.id);
+      return { ...c, standing: { ...c.standing, points: 95 - idx2 * 5, goalsFor: 65 - idx2 * 3 } };
+    }),
+  };
+
+  let closed12 = completeCurrentRound(preFinal12);
+  assert.equal(closed12.status, 'offseason');
+  assert.equal(closed12.currentSeason, 2);
+  assert.equal(closed12.draftState, undefined, 'Divisions Mode must NEVER open Draft Room');
+
+  // Verify exact 3 up & 3 down
+  for (const id of expectedPromoIds) {
+    assert.equal(getClubDivision(closed12.clubs.find((c) => c.id === id)!), 1, `Club ${id} must promote to 1ª`);
+  }
+  for (const id of expectedRelIds) {
+    assert.equal(getClubDivision(closed12.clubs.find((c) => c.id === id)!), 2, `Club ${id} must relegate to 2ª`);
+  }
+  assert.equal(closed12.clubs.filter((c) => getClubDivision(c) === 1).length, 12);
+  assert.equal(closed12.clubs.filter((c) => getClubDivision(c) === 2).length, 12);
+
+  // Verify T2+ newcomer human ALWAYS enters 2ª División replacing a 2ª Bot (1ª stays 12 intact)
+  const div1IdsBeforeNewcomer = new Set(
+    closed12.clubs.filter((c) => getClubDivision(c) === 1).map((c) => c.id)
+  );
+  closed12 = requestJoinLeague(closed12, 'u_new_t2', 'Nuevo T2', 'Recién Llegado FC', '#7C3AED', '#FFFFFF');
+  const pendingT2 = closed12.clubs.find((c) => c.userId === 'u_new_t2')!;
+  closed12 = approvePendingMember(closed12, pendingT2.id);
+
+  const approvedT2 = closed12.clubs.find((c) => c.userId === 'u_new_t2')!;
+  assert.equal(getClubDivision(approvedT2), 2, 'T2+ newcomer in Divisions Mode must enter 2ª División');
+  assert.equal(approvedT2.joinedSeason, 2);
+  assert.equal(closed12.clubs.filter((c) => getClubDivision(c) === 1).length, 12);
+  assert.equal(closed12.clubs.filter((c) => getClubDivision(c) === 2).length, 12);
+  for (const id of div1IdsBeforeNewcomer) {
+    assert.ok(
+      closed12.clubs.some((c) => c.id === id && getClubDivision(c) === 1),
+      'Approving a T2 newcomer must NEVER remove a 1ª División club'
+    );
+  }
+});
+
+test('Phase 1.3 — Differentiated Divisions economy: 1ª vs 2ª prizes, +€1.2M promo bonus, 2ª Champion Elite Pack, 0.85x gate & Partidazo TV priority', () => {
+  let lobby = createNewLeagueLobby({
+    leagueName: 'Liga Economía Div',
+    gameMode: 'arcade',
+    leagueStructure: 'divisions',
+    divisionSize: 10,
+    humanStartDivision: 'first',
+    maxTeams: 20,
+    matchesPerDay: 1,
+    marketSize: 16,
+    adminId: 'u_e1',
+    managerName: 'Human 1ª',
+    clubName: 'Élite 1ª FC',
+    primaryColor: '#15803D',
+    secondaryColor: '#FFFFFF',
+  });
+  // Add a second human who starts in 2ª
+  lobby = setLeagueStructureSettings(lobby, { humanStartDivision: 'second' });
+  lobby = requestJoinLeague(lobby, 'u_e2', 'Human 2ª', 'Plata 2ª FC', '#2563EB', '#FFFFFF');
+  const p2 = lobby.clubs.find((c) => c.userId === 'u_e2')!;
+  lobby = approvePendingMember(lobby, p2.id);
+  // Put u_e1 in 1ª and u_e2 in 2ª
+  lobby = {
+    ...lobby,
+    clubs: lobby.clubs.map((c) =>
+      c.userId === 'u_e1' ? { ...c, division: 1 } : c.userId === 'u_e2' ? { ...c, division: 2 } : c
+    ),
+  };
+
+  const active = startLeagueSeason(lobby);
+  const h1 = active.clubs.find((c) => c.userId === 'u_e1')!;
+  const h2 = active.clubs.find((c) => c.userId === 'u_e2')!;
+
+  // 1) Gate receipts 0.85× in 2ª División vs identical home club in 1ª División
+  const div1Match = active.matches.find((m) => m.round === 1 && m.homeClubId === h1.id)
+    ?? active.matches.find((m) => m.round === 1 && getMatchDivision(m) === 1)!;
+  const homeTemplate = {
+    ...h1,
+    stadiumLevel: 4,
+    fanHappiness: 75,
+    ticketPrice: 'normal' as const,
+  };
+  const awayTemplate = active.clubs.find((c) => c.id === div1Match.awayClubId)!;
+  const homePlayers = active.players.filter((p) => p.ownerClubId === h1.id);
+  const awayPlayers = active.players.filter((p) => p.ownerClubId === awayTemplate.id);
+
+  const simDiv1 = simulateDeterministicMatch(
+    { ...div1Match, division: 1 },
+    { ...homeTemplate, division: 1 },
+    { ...awayTemplate, division: 1 },
+    homePlayers,
+    awayPlayers,
+    18,
+    { dynamicTicketingEnabled: true }
+  );
+  const settledDiv1 = applyMatchSettlement(
+    simDiv1,
+    active.clubs.map((c) =>
+      c.id === homeTemplate.id
+        ? { ...homeTemplate, division: 1 }
+        : c.id === awayTemplate.id
+          ? { ...awayTemplate, division: 1 }
+          : c
+    ),
+    active.players,
+    18,
+    { leagueContext: active }
+  );
+  const simDiv2 = simulateDeterministicMatch(
+    { ...div1Match, division: 2 },
+    { ...homeTemplate, division: 2 },
+    { ...awayTemplate, division: 2 },
+    homePlayers,
+    awayPlayers,
+    18,
+    { dynamicTicketingEnabled: true }
+  );
+  const settledDiv2 = applyMatchSettlement(
+    simDiv2,
+    active.clubs.map((c) =>
+      c.id === homeTemplate.id
+        ? { ...homeTemplate, division: 2 }
+        : c.id === awayTemplate.id
+          ? { ...awayTemplate, division: 2 }
+          : c
+    ),
+    active.players,
+    18,
+    { leagueContext: active }
+  );
+  assert.ok(settledDiv1.updatedMatch.economics && settledDiv2.updatedMatch.economics);
+  const ratio =
+    settledDiv2.updatedMatch.economics.home.gateReceipts /
+    settledDiv1.updatedMatch.economics.home.gateReceipts;
+  assert.ok(
+    Math.abs(ratio - DIVISIONS_CONFIG.secondDivisionGateMultiplier) < 0.02,
+    `2ª División gate receipts should be ~0.85x of 1ª (got ratio ${ratio.toFixed(3)})`
+  );
+
+  // 2) Partidazo TV priority: Human vs Bot in 1ª beats Human vs Bot in 2ª
+  const featuredId = selectFeaturedMatchId(active, 1);
+  const featuredMatch = active.matches.find((m) => m.id === featuredId)!;
+  assert.equal(getMatchDivision(featuredMatch), 1, 'Partidazo TV must prioritize 1ª División human fixture over 2ª');
+  assert.ok(
+    featuredMatch.homeClubId === h1.id || featuredMatch.awayClubId === h1.id,
+    'Partidazo TV should pick the 1ª División human club match'
+  );
+
+  // 3) End-of-season prizes, 2ª Champion Elite Pack, separate secondDivisionChampions & movement mails
+  const preFinal: typeof active = {
+    ...active,
+    currentRound: active.totalRounds,
+    clubs: active.clubs.map((c) => {
+      if (c.id === h1.id) {
+        // Put h1 last in 1ª so it gets relegated and receives relegation mail
+        return { ...c, budget: 0, standing: { ...c.standing, points: 1, goalsFor: 5, goalsAgainst: 50 } };
+      }
+      if (c.id === h2.id) {
+        // Put h2 1st in 2ª so it wins 2ª, gets +1.2M promotion bonus + Elite Pack + Champion 2ª mail
+        return { ...c, budget: 0, standing: { ...c.standing, points: 95, goalsFor: 70, goalsAgainst: 5 } };
+      }
+      return {
+        ...c,
+        budget: 0,
+        standing: { ...c.standing, points: getClubDivision(c) === 1 ? 50 : 30, goalsFor: 30, goalsAgainst: 20 },
+      };
+    }),
+  };
+
+  const closed = completeCurrentRound(preFinal);
+  const h1After = closed.clubs.find((c) => c.id === h1.id)!;
+  const h2After = closed.clubs.find((c) => c.id === h2.id)!;
+
+  assert.equal(getClubDivision(h1After), 2, 'Last in 1ª must relegate to 2ª');
+  assert.equal(getClubDivision(h2After), 1, '1st in 2ª must promote to 1ª');
+  assert.ok(
+    h2After.pendingPacks?.some((pk) => pk.type === 'elite'),
+    '2ª División human champion must receive 1 Elite Pack'
+  );
+  assert.ok(
+    h2After.mailbox?.some((m) => m.subject.includes('2ª División')),
+    '2ª División human champion must receive Champion 2ª mail'
+  );
+  assert.ok(
+    h1After.mailbox?.some((m) => m.subject.includes('Descenso')),
+    'Relegated human club must receive official relegation mail'
+  );
+  // 2ª Champion base prize (~45% of 5M = 2.25M) + 1.2M promo bonus = ~3.45M > 1ª last place (500k)
+  assert.ok(
+    h2After.budget > h1After.budget + 1_000_000,
+    `2ª Champion + promotion bonus (${h2After.budget}) must clearly exceed 1ª relegated prize (${h1After.budget})`
+  );
+  assert.equal(closed.champions.length, 1);
+  assert.equal(closed.secondDivisionChampions?.length, 1);
+  assert.equal(closed.secondDivisionChampions?.[0].clubId, h2.id);
+  assert.notEqual(
+    closed.champions[0].clubId,
+    h2.id,
+    '2ª División title must NEVER be mixed into 1ª División champions list'
+  );
+  assert.ok(
+    closed.feed.some((f) => f.message.includes('Ascensos y Descensos')),
+    'Feed must publish Ascensos y Descensos summary'
+  );
+});
+
+test('Phase 1.4 — Automatic AI Bot Scaling ("Mercado de Verano"): 0.70 factor, hierarchy, anti-rookie safeguard, 2ª gap (-7..-9), realistic signings & protection', () => {
+  let lobby = createNewLeagueLobby({
+    leagueName: 'Liga Scaling',
+    gameMode: 'arcade',
+    leagueStructure: 'divisions',
+    divisionSize: 10,
+    humanStartDivision: 'first',
+    maxTeams: 20,
+    matchesPerDay: 1,
+    marketSize: 16,
+    franchisePlayerEnabled: true,
+    adminId: 'u_s1',
+    managerName: 'Veterano',
+    clubName: 'Real Veterano',
+    primaryColor: '#15803D',
+    secondaryColor: '#FFFFFF',
+  });
+  // Add a T2 newcomer human with weak squad to verify anti-rookie safeguard
+  lobby = requestJoinLeague(lobby, 'u_rookie_mgr', 'Novato T2', 'Novato FC', '#DC2626', '#FFFFFF');
+  lobby = approvePendingMember(lobby, lobby.clubs.find((c) => c.userId === 'u_rookie_mgr')!.id);
+  let active = startLeagueSeason(lobby);
+
+  const veteranHuman = active.clubs.find((c) => c.userId === 'u_s1')!;
+  const rookieHuman = active.clubs.find((c) => c.userId === 'u_rookie_mgr')!;
+
+  // Boost veteranHuman XI to ~84 OVR while rookieHuman (joinedSeason: 2) stays weak (~56 OVR)
+  const scalingTestRng = createSeededRng('phase1_scaling_test');
+  const boostedPlayers = active.players.map((p) => {
+    if (p.ownerClubId === veteranHuman.id) {
+      return {
+        ...generatePlayerForTargetOvr(`vet_${p.id}`, veteranHuman.id, p.position, 84, scalingTestRng),
+        age: 24,
+      };
+    }
+    if (p.ownerClubId === rookieHuman.id) {
+      return {
+        ...generatePlayerForTargetOvr(`new_${p.id}`, rookieHuman.id, p.position, 56, scalingTestRng),
+        age: 22,
+      };
+    }
+    return p;
+  });
+  const updatedClubs = active.clubs.map((c) =>
+    c.id === rookieHuman.id ? { ...c, joinedSeason: 2 } : c
+  );
+
+  // 1) Anti-rookie safeguard excludes weak T2 newcomer from avgHumanOvr
+  const filtered = computeFilteredAvgHumanXiOvr(
+    updatedClubs.filter((c) => !c.isBot && getClubDivision(c) === 1),
+    boostedPlayers,
+    2
+  );
+  assert.ok(
+    filtered.excludedNewcomerIds.includes(rookieHuman.id),
+    'Weak T2 newcomer human lagging > 4 OVR below veterans must be excluded from avgHumanOvr'
+  );
+  assert.ok((filtered.avgOvr ?? 0) >= 80, `Filtered avgHumanOvr should stay near veteran ~84 (got ${filtered.avgOvr})`);
+
+  // 2) Tag a Bot player as Franchise & another as Rookie + add a 34y veteran to verify realistic replacement
+  const div1Bots = updatedClubs.filter((c) => c.isBot && getClubDivision(c) === 1);
+  const topBot = div1Bots[0];
+  const midBot = div1Bots[3];
+  const bottomBot = div1Bots[div1Bots.length - 1];
+  const botFranchise = boostedPlayers.find((p) => p.ownerClubId === topBot.id && p.isFranchisePlayer)!;
+  assert.ok(botFranchise, 'Top Bot must have a Franchise player');
+  const botRookieCandidate = boostedPlayers.find(
+    (p) => p.ownerClubId === midBot.id && !p.isFranchisePlayer
+  )!;
+  const botVeteran34 = boostedPlayers.find(
+    (p) => p.ownerClubId === bottomBot.id && !p.isFranchisePlayer
+  )!;
+
+  const prepPlayers = boostedPlayers.map((p) => {
+    if (p.id === botRookieCandidate.id) {
+      return { ...p, isRookie: true, rookieSeasonsLeft: 1, seasonSalary: calculateRookieSeasonSalary(p.ovr) };
+    }
+    if (p.id === botVeteran34.id) {
+      return { ...p, age: 34, ovr: 55, stats: { atk: 55, def: 55, gk: 55, pas: 55, dri: 55 } };
+    }
+    return p;
+  });
+
+  const rankByClubId = new Map<string, number>();
+  const divCountById = new Map<string, number>();
+  div1Bots.forEach((b, i) => {
+    rankByClubId.set(b.id, i + 1);
+    divCountById.set(b.id, 10);
+  });
+  updatedClubs
+    .filter((c) => c.isBot && getClubDivision(c) === 2)
+    .forEach((b, i) => {
+      rankByClubId.set(b.id, i + 1);
+      divCountById.set(b.id, 10);
+    });
+
+  const avgBot1Before =
+    div1Bots.reduce((acc, b) => acc + computeClubStartingXiAvgOvr(b, prepPlayers), 0) / div1Bots.length;
+
+  const result = runOffseasonBotSummerMarket({
+    clubs: updatedClubs,
+    players: prepPlayers,
+    league: active,
+    completedSeason: 2,
+    rankByClubId,
+    divisionClubCountById: divCountById,
+  });
+
+  assert.equal(BOT_SCALING_CONFIG.scalingFactor, 0.7);
+  assert.ok(result.globalDelta > 0, `Expected positive globalDelta toward ~84 OVR human, got ${result.globalDelta}`);
+
+  const avgBot1After =
+    div1Bots.reduce(
+      (acc, b) => acc + computeClubStartingXiAvgOvr(result.clubs.find((c) => c.id === b.id)!, result.players),
+      0
+    ) / div1Bots.length;
+  const div2Bots = updatedClubs.filter((c) => c.isBot && getClubDivision(c) === 2);
+  const avgBot2After =
+    div2Bots.reduce(
+      (acc, b) => acc + computeClubStartingXiAvgOvr(result.clubs.find((c) => c.id === b.id)!, result.players),
+      0
+    ) / div2Bots.length;
+
+  // 1ª División Bots scaled up toward veteran human, while staying within [48..92]
+  assert.ok(avgBot1After > avgBot1Before + 2, `1ª Bots must scale up (${avgBot1Before.toFixed(1)} -> ${avgBot1After.toFixed(1)})`);
+  assert.ok(avgBot1After <= BOT_SCALING_CONFIG.ovrMax && avgBot1After >= BOT_SCALING_CONFIG.ovrMin);
+
+  // Hierarchy preserved: topBot > bottomBot
+  const topBotAfterOvr = computeClubStartingXiAvgOvr(
+    result.clubs.find((c) => c.id === topBot.id)!,
+    result.players
+  );
+  const bottomBotAfterOvr = computeClubStartingXiAvgOvr(
+    result.clubs.find((c) => c.id === bottomBot.id)!,
+    result.players
+  );
+  assert.ok(
+    topBotAfterOvr > bottomBotAfterOvr,
+    `Bot hierarchy must be preserved: top (${topBotAfterOvr.toFixed(1)}) > bottom (${bottomBotAfterOvr.toFixed(1)})`
+  );
+
+  // 2ª División Bots anchored noticeably below 1ª División (gap ~7..9 OVR)
+  const divGap = avgBot1After - avgBot2After;
+  assert.ok(
+    divGap >= 4.5 && divGap <= 11.5,
+    `2ª División Bots must sit ~7-9 OVR below 1ª División (got gap ${divGap.toFixed(1)}: 1ª=${avgBot1After.toFixed(1)}, 2ª=${avgBot2After.toFixed(1)})`
+  );
+
+  // Franchise Star & active Rookie strictly untouched
+  const franchiseAfter = result.players.find((p) => p.id === botFranchise.id)!;
+  assert.ok(franchiseAfter, 'Bot Franchise Star must never be released');
+  assert.equal(franchiseAfter.ovr, botFranchise.ovr, 'Bot Franchise Star OVR must be untouched');
+  const rookieAfter = result.players.find((p) => p.id === botRookieCandidate.id)!;
+  assert.ok(rookieAfter, 'Bot protected Rookie must never be released');
+  assert.equal(rookieAfter.ovr, botRookieCandidate.ovr, 'Bot protected Rookie OVR must be untouched');
+
+  // Every new summer signing has realistic age 19..30 and properly recalculated seasonSalary
+  const newSignings = result.players.filter((p) => p.id.startsWith('bsm_s'));
+  assert.ok(newSignings.length > 0, 'Summer market must produce realistic new signings');
+  for (const s of newSignings) {
+    assert.ok(s.age >= 19 && s.age <= 30, `Summer signing age ${s.age} must be 19..30`);
+    assert.equal(s.seasonSalary, calculateSeasonSalary(s.ovr), 'Summer signing salary must match calculateSeasonSalary(ovr)');
+  }
+  // 34y veteran never received an artificial +18 jump (either replaced or untouched)
+  const vet34After = result.players.find((p) => p.id === botVeteran34.id);
+  if (vet34After) {
+    assert.equal(vet34After.ovr, 55, '34-year-old veteran must NEVER receive artificial OVR boosts');
+  }
+});
+
+test('Phase 1.5 — 24-club (12+12) × 22-round Firestore v4 compaction (< 350 KiB), legacy migration & SSR Trophy/Divisions UI', () => {
+  // 1) Simulate full 22-round season for 24 clubs (12+12) -> 264 matches!
+  let league = createNewLeagueLobby({
+    leagueName: 'Gran Liga 24x22',
+    gameMode: 'arcade',
+    leagueStructure: 'divisions',
+    divisionSize: 12,
+    humanStartDivision: 'first',
+    maxTeams: 24,
+    matchesPerDay: 1,
+    marketSize: 20,
+    adminId: 'u_pack24',
+    managerName: 'Rubén',
+    clubName: 'Real 24 FC',
+    primaryColor: '#15803D',
+    secondaryColor: '#FFFFFF',
+  });
+  league = startLeagueSeason(league);
+  assert.equal(league.clubs.length, 24);
+  assert.equal(league.totalRounds, 22);
+  assert.equal(league.matches.length, 264);
+
+  for (let r = 1; r <= 22; r++) {
+    league = completeCurrentRound(league);
+  }
+  assert.equal(league.status, 'offseason');
+  assert.equal(league.champions.length, 1);
+  assert.equal(league.secondDivisionChampions?.length, 1);
+
+  const packed = packStateSnapshot(league);
+  const byteSize = Buffer.byteLength(packed.json, 'utf8');
+  assert.ok(
+    byteSize < 350 * 1024,
+    `24-club × 22-round Divisions snapshot must stay < 350 KiB (got ${(byteSize / 1024).toFixed(1)} KiB)`
+  );
+
+  // Round-trip lossless check
+  const unpacked = unpackStateSnapshot(packed)!;
+  assert.equal(unpacked.leagueStructure, 'divisions');
+  assert.equal(unpacked.divisionSize, 12);
+  assert.equal(unpacked.clubs.filter((c) => getClubDivision(c) === 1).length, 12);
+  assert.equal(unpacked.clubs.filter((c) => getClubDivision(c) === 2).length, 12);
+  assert.equal(unpacked.matches.filter((m) => getMatchDivision(m) === 2).length, 132);
+  assert.equal(unpacked.secondDivisionChampions?.length, 1);
+
+  // 2) Legacy migration preserves existing Firestore leagues seamlessly
+  const legacyRaw = {
+    ...createDemoLeagueState('u_leg_p1', 'Legacy', 'leg_p1'),
+    leagueStructure: undefined,
+    divisionSize: undefined,
+    humanStartDivision: undefined,
+    nationalCupEnabled: undefined,
+    europeanCupEnabled: undefined,
+    clubs: createDemoLeagueState('u_leg_p1', 'Legacy', 'leg_p1').clubs.map((c) => {
+      const copy = { ...c };
+      delete copy.division;
+      delete copy.joinedSeason;
+      return copy;
+    }),
+  } as unknown as LeagueState;
+  const migrated = migrateLeagueState(legacyRaw);
+  assert.equal(migrated.leagueStructure, 'draft');
+  assert.equal(migrated.nationalCupEnabled, false);
+  assert.equal(migrated.europeanCupEnabled, false);
+  assert.ok(migrated.clubs.every((c) => c.division === 1 && c.joinedSeason === 1));
+
+  // 3) SSR UI checks: LeagueTab (switcher + Palmarés Trophy), DashboardTab (trophy in offseason), LeagueModal (NO Cup/Europe toggles yet)
+  const myClub = unpacked.clubs.find((c) => c.userId === 'u_pack24')!;
+  const leagueTabHtml = renderToStaticMarkup(
+    React.createElement(LeagueTab, {
+      league: unpacked,
+      myClub,
+      isDemo: true,
+      isAdmin: true,
+      nowMs: Date.now(),
+      onOpenMatch: () => {},
+    })
+  );
+  assert.ok(leagueTabHtml.includes('1ª División') && leagueTabHtml.includes('2ª División'), 'LeagueTab must render 1ª/2ª División switcher');
+
+  const dashHtml = renderToStaticMarkup(
+    React.createElement(DashboardTab, {
+      league: unpacked,
+      myClub,
+      isDemo: true,
+      isAdmin: true,
+      nowMs: Date.now(),
+      onNavigate: () => {},
+      onOpenMatch: () => {},
+      onOpenLeagueAdmin: () => {},
+    })
+  );
+  assert.ok(dashHtml.includes(LEAGUE_TROPHY_SPRITE_PATH), 'DashboardTab offseason banner must display pixel-art League Trophy');
+
+  const modalHtml = renderToStaticMarkup(
+    React.createElement(LeagueModal, {
+      user: { uid: 'u_pack24', username: 'Rubén', email: null, avatarSeed: 'u_pack24', isDemo: true },
+      leagues: [unpacked],
+      activeLeague: unpacked,
+      initialMode: 'create',
+      onSelectLeague: () => {},
+      onCreateLeague: () => {},
+      onJoinByCode: async () => '',
+      onApproveMember: () => {},
+      onRemoveMember: () => {},
+      onStartSeason: () => {},
+      onClose: () => {},
+    })
+  );
+  assert.ok(modalHtml.includes('Estructura de la Liga'), 'LeagueModal must show Estructura de la Liga selector');
+  assert.ok(modalHtml.includes('Modo Divisiones'), 'LeagueModal must show Modo Divisiones option');
+  assert.ok(
+    !modalHtml.includes('Copa Nacional') && !modalHtml.includes('Competición Europea'),
+    'Phase 1 UI must NOT expose Cup or European competition toggles yet'
+  );
+});
+
+test('Phase 1 Offseason Bugfixes (1-4) — J18 full playerRatings (>=22) after syncCodec, Bot Summer Market deferred to startNextSeason (0 numeric "2"/"6" names), offseason Replay access & 0-0 Frame-0 zero-spoiler', () => {
+  // 1) Simulate full 18-round Divisions season (10+10) into offseason
+  let league = createNewLeagueLobby({
+    leagueName: 'Liga Divisiones J18 QA',
+    gameMode: 'arcade',
+    leagueStructure: 'divisions',
+    divisionSize: 10,
+    humanStartDivision: 'first',
+    maxTeams: 20,
+    matchesPerDay: 1,
+    marketSize: 16,
+    adminId: 'u_j18',
+    managerName: 'Rubén',
+    clubName: 'Real Final CF',
+    primaryColor: '#15803D',
+    secondaryColor: '#FFFFFF',
+  });
+  league = startLeagueSeason(league);
+  const myClubId = league.clubs.find((c) => c.userId === 'u_j18')!.id;
+
+  // Record Bot player IDs during T1 BEFORE J18 closes
+  const sampleBotClub = league.clubs.find((c) => c.isBot && getClubDivision(c) === 1)!;
+  const botPlayerIdsBeforeJ18 = new Set(
+    league.players.filter((p) => p.ownerClubId === sampleBotClub.id).map((p) => p.id)
+  );
+
+  for (let r = 1; r <= 18; r++) {
+    league = completeCurrentRound(league);
+  }
+  assert.equal(league.status, 'offseason');
+  assert.equal(league.currentSeason, 2);
+
+  // Round-trip pack/unpack through syncCodec v4 in offseason
+  const packedDiv = packStateSnapshot(league);
+  const unpackedDiv = unpackStateSnapshot(packedDiv)!;
+  const divBytes = Buffer.byteLength(packedDiv.json, 'utf8');
+  assert.ok(divBytes < 350 * 1024, `20-club Divisions offseason snapshot must stay < 350 KiB (got ${(divBytes / 1024).toFixed(1)} KiB)`);
+
+  // Bug 1 check: J18 matches preserve FULL >= 22 playerRatings + lineups + economics after syncCodec round-trip
+  const myJ18Match = unpackedDiv.matches.find(
+    (m) =>
+      m.season === 1 &&
+      m.round === 18 &&
+      m.status === 'finished' &&
+      (m.homeClubId === myClubId || m.awayClubId === myClubId)
+  )!;
+  assert.ok(myJ18Match, 'J18 match must remain persisted in league.matches during offseason');
+  assert.ok(myJ18Match.analytics, 'J18 match must retain analytics in offseason');
+  assert.ok(
+    myJ18Match.analytics.playerRatings.length >= 22,
+    `J18 must preserve >= 22 playerRatings in offseason (got ${myJ18Match.analytics.playerRatings.length})`
+  );
+  assert.ok(myJ18Match.lineups, 'J18 match must preserve exact lineups in offseason');
+
+  // Also verify older rounds (e.g. J1..J16) ARE compacted (analytics undefined) so payloads stay tiny
+  const myJ1Match = unpackedDiv.matches.find((m) => m.season === 1 && m.round === 1)!;
+  assert.equal(myJ1Match.analytics, undefined, 'Older rounds (< J18) must still be compacted');
+
+  // Verify 10-team single-division offseason payload with full J18 ratings STILL stays < 90 KiB
+  let single10 = createNewLeagueLobby({
+    leagueName: 'Liga 10x18 QA',
+    gameMode: 'arcade',
+    leagueStructure: 'draft',
+    draftEnabled: false,
+    maxTeams: 10,
+    matchesPerDay: 1,
+    marketSize: 16,
+    adminId: 'u_s10',
+    managerName: 'Rubén',
+    clubName: 'Club Diez',
+    primaryColor: '#15803D',
+    secondaryColor: '#FFFFFF',
+  });
+  single10 = startLeagueSeason(single10);
+  for (let r = 1; r <= 18; r++) {
+    single10 = completeCurrentRound(single10);
+  }
+  const packed10 = packStateSnapshot(single10);
+  const bytes10 = Buffer.byteLength(packed10.json, 'utf8');
+  assert.ok(
+    bytes10 < 90 * 1024,
+    `10-team × 18-round offseason snapshot with full J18 ratings must stay < 90 KiB (got ${(bytes10 / 1024).toFixed(1)} KiB)`
+  );
+
+  // Bug 2 check: Bot Summer Market did NOT run during J18 close — Bots keep their exact T1 players in offseason
+  assert.equal(
+    unpackedDiv.players.some((p) => p.id.startsWith('bsm_s')),
+    false,
+    'Bot Summer Market must NOT replace Bot rosters during J18 close / offseason'
+  );
+  const botSquadInOffseason = unpackedDiv.players.filter((p) => p.ownerClubId === sampleBotClub.id);
+  const overlapCount = botSquadInOffseason.filter((p) => botPlayerIdsBeforeJ18.has(p.id)).length;
+  assert.ok(
+    overlapCount >= 11,
+    `Bot club must retain its T1 players during offseason (found ${overlapCount} matching IDs)`
+  );
+
+  // Resolve participants + 2.5D pitch surnames on J18 match -> ZERO bare numeric fallbacks like "2" or "6"
+  const j18HomeClub = unpackedDiv.clubs.find((c) => c.id === myJ18Match.homeClubId)!;
+  const j18AwayClub = unpackedDiv.clubs.find((c) => c.id === myJ18Match.awayClubId)!;
+  const j18HomePlayers = resolveMatchParticipantsForClub(myJ18Match, 'home', j18HomeClub, unpackedDiv.players);
+  const j18AwayPlayers = resolveMatchParticipantsForClub(myJ18Match, 'away', j18AwayClub, unpackedDiv.players);
+  assert.ok(j18HomePlayers.length >= 11 && j18AwayPlayers.length >= 11);
+  for (const p of [...j18HomePlayers, ...j18AwayPlayers]) {
+    assert.ok(
+      !/^\d+$/.test(p.name.trim()) && p.name !== 'Jugador',
+      `Every J18 participant must have a real name, got "${p.name}"`
+    );
+  }
+  assert.equal(formatPitchSurname(undefined, 'UDA 2'), 'UDA', 'formatPitchSurname must strip bare numeric tokens');
+  assert.equal(formatPitchSurname(undefined, 'RMA 6'), 'RMA', 'formatPitchSurname must strip bare numeric tokens');
+
+  // Verify Bot Summer Market DOES run when starting T2 (`startLeagueSeason` from offseason)
+  const startedT2 = startLeagueSeason(unpackedDiv);
+  assert.equal(startedT2.status, 'active');
+  assert.equal(startedT2.currentSeason, 2);
+  assert.ok(
+    startedT2.players.some((p) => p.id.startsWith('bsm_s2_')),
+    'Bot Summer Market must execute cleanly on startLeagueSeason (offseason -> active T2)'
+  );
+
+  // Bug 3 check: Offseason Replay access in LeagueTab & DashboardTab before T2 starts
+  const myClubOffseason = unpackedDiv.clubs.find((c) => c.id === myClubId)!;
+  const dashOffseasonHtml = renderToStaticMarkup(
+    React.createElement(DashboardTab, {
+      league: unpackedDiv,
+      myClub: myClubOffseason,
+      isDemo: true,
+      isAdmin: true,
+      nowMs: Date.now(),
+      onNavigate: () => {},
+      onOpenMatch: () => {},
+      onOpenLeagueAdmin: () => {},
+    })
+  );
+  assert.ok(
+    dashOffseasonHtml.includes('Diferido J18') && dashOffseasonHtml.includes('Resumen J18'),
+    'DashboardTab offseason banner must expose direct Replay & Summary buttons for J18'
+  );
+  const leagueOffseasonHtml = renderToStaticMarkup(
+    React.createElement(LeagueTab, {
+      league: unpackedDiv,
+      myClub: myClubOffseason,
+      isDemo: true,
+      isAdmin: true,
+      nowMs: Date.now(),
+      onOpenMatch: () => {},
+    })
+  );
+  assert.ok(
+    leagueOffseasonHtml.includes('Resumen Final Temporada 1') &&
+      leagueOffseasonHtml.includes('Final T1'),
+    'LeagueTab during offseason must show finished T1 recap instead of empty T2 calendar'
+  );
+
+  // Bug 4 check: ZERO spoiler in Frame 0 of MatchSimulatorModal for a finished 6 - 1 match
+  const finishedSixOneMatch: MatchRecord = {
+    ...myJ18Match,
+    status: 'finished',
+    homeScore: 6,
+    awayScore: 1,
+    forfeit: undefined,
+  };
+  for (const mode of ['broadcast', 'replay'] as const) {
+    const html = renderToStaticMarkup(
+      React.createElement(MatchSimulatorModal, {
+        match: finishedSixOneMatch,
+        mode,
+        homeClub: j18HomeClub,
+        awayClub: j18AwayClub,
+        homePlayers: j18HomePlayers,
+        awayPlayers: j18AwayPlayers,
+        homeRank: 1,
+        awayRank: 5,
+        currentRound: 18,
+        myClubId,
+        isDemo: true,
+        isAdmin: true,
+        isArcade: true,
+        matchVisualMode: '25d',
+        nowMs: Date.now(),
+        onStartMatch: () => {},
+        onAdjustLineup: () => {},
+        onSettleRound: () => {},
+        onClose: () => {},
+      })
+    );
+    assert.ok(
+      html.includes('data-testid="match-score">0 - 0<'),
+      `MatchSimulatorModal in mode="${mode}" MUST render 0 - 0 on Frame 0 (zero spoiler of 6 - 1!)`
+    );
+    assert.ok(
+      !html.includes('data-testid="match-score">6 - 1<') && !html.includes('Acta Final, Estadísticas y MVP'),
+      `MatchSimulatorModal in mode="${mode}" must NEVER expose 6 - 1 or MatchSummaryView on Frame 0`
+    );
+  }
+
+  // Neutral launching transition also renders 0 - 0 without leaking 6 - 1
+  const launchingHtml = renderToStaticMarkup(
+    React.createElement(MatchSimulatorModal, {
+      match: finishedSixOneMatch,
+      mode: 'default',
+      homeClub: j18HomeClub,
+      awayClub: j18AwayClub,
+      homePlayers: j18HomePlayers,
+      awayPlayers: j18AwayPlayers,
+      homeRank: 1,
+      awayRank: 5,
+      currentRound: 18,
+      myClubId,
+      isDemo: true,
+      isAdmin: true,
+      isArcade: true,
+      isLaunchingMatch: true,
+      matchVisualMode: '25d',
+      nowMs: Date.now(),
+      onStartMatch: () => {},
+      onAdjustLineup: () => {},
+      onSettleRound: () => {},
+      onClose: () => {},
+    })
+  );
+  assert.ok(
+    launchingHtml.includes('Preparando partido...') &&
+      launchingHtml.includes('data-testid="match-score">0 - 0<') &&
+      !launchingHtml.includes('data-testid="match-score">6 - 1<'),
+    'Launching transition must show neutral "Preparando partido..." at 0 - 0 without leaking final score'
   );
 });

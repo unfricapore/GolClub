@@ -3,6 +3,7 @@ import { ArrowLeft, Check, Handshake, Scale, Sparkles, X } from 'lucide-react';
 import type { Club, ClubMailCategory, ClubMailMessage, Player } from '../types/game';
 import { formatExactMoney, getPositionFullName } from '../engine/calculations';
 import { PACK_DEFINITIONS } from '../config/packBalance';
+import { LEAGUE_TROPHY_SPRITE_PATH } from '../config/botScalingBalance';
 import { DILEMMA_CATEGORY_META } from '../config/dilemmasCatalog';
 import {
   CONSUMABLE_LOCKER_LIMIT,
@@ -419,6 +420,26 @@ export const ClubMailboxModal: React.FC<ClubMailboxModalProps> = ({
       return <YouthDirectorAvatar primaryColor={club.primaryColor} size={size} />;
     }
     if (msg.category === 'system' && !msg.senderPlayerId) {
+      const isChampionMail =
+        Boolean(msg.packId?.includes('_r1_')) ||
+        Boolean(msg.packId?.includes('_d2c_')) ||
+        /campeon(es|ato)?|t[ií]tulo/i.test(msg.subject);
+      if (isChampionMail) {
+        return (
+          <div
+            style={{ width: `${size}px`, height: `${size}px` }}
+            className="rounded-lg bg-[#FEF3C7]/75 dark:bg-[#2B2210] border-2 border-[#D97706]/80 dark:border-[#F5C451]/65 flex items-center justify-center shrink-0 p-0.5"
+          >
+            <img
+              src={LEAGUE_TROPHY_SPRITE_PATH}
+              alt="Trofeo de Liga"
+              draggable={false}
+              style={{ imageRendering: 'pixelated' }}
+              className="w-full h-full object-contain drop-shadow-[0_2px_4px_rgba(0,0,0,0.35)]"
+            />
+          </div>
+        );
+      }
       return (
         <div
           style={{ width: `${size}px`, height: `${size}px` }}

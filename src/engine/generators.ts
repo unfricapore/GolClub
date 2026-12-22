@@ -2,6 +2,7 @@ import type {
   ActiveConsumableEffect,
   Club,
   ClubCrestConfig,
+  ClubDivision,
   CountryCode,
   FormationId,
   LeagueState,
@@ -10,6 +11,7 @@ import type {
   PlayerStats,
   Position,
 } from '../types/game';
+import { BOT_CLUB_CATALOG_SIZE, NATIONAL_BOT_CLUBS } from '../config/botClubs';
 import {
   ALL_POSITIONS,
   calculateMarketValue,
@@ -108,226 +110,7 @@ function pickUniquePlayerIdentity(
   return { name: fallbackName, nationality: initialCountry };
 }
 
-const BOT_CLUBS: {
-  name: string;
-  short: string;
-  p: string;
-  s: string;
-  crest: ClubCrestConfig;
-}[] = [
-  {
-    name: 'Atlético Norte',
-    short: 'ATN',
-    p: '#B91C1C',
-    s: '#F8FAFC',
-    crest: { shape: 'classic', pattern: 'stripes', accentColor: 'gold', stars: 0, crown: 'none', frame: 'none', doubleBorder: true, textBanner: 'horizontal', emblem: 'none' },
-  },
-  {
-    name: 'Real Valdivia',
-    short: 'RVA',
-    p: '#1D4ED8',
-    s: '#FEF08A',
-    crest: { shape: 'english', pattern: 'sash', accentColor: 'gold', stars: 0, crown: 'royal', frame: 'none', doubleBorder: true, textBanner: 'ribbon', emblem: 'none' },
-  },
-  {
-    name: 'Sporting Bruma',
-    short: 'SPB',
-    p: '#15803D',
-    s: '#FFFFFF',
-    crest: { shape: 'modern', pattern: 'half_v', accentColor: 'silver', stars: 1, crown: 'none', frame: 'none', doubleBorder: true, textBanner: 'capsule', emblem: 'none' },
-  },
-  {
-    name: 'Deportivo Sol',
-    short: 'DSO',
-    p: '#D97706',
-    s: '#1E293B',
-    crest: { shape: 'spanish', pattern: 'chief_stripes', accentColor: 'gold', stars: 0, crown: 'none', frame: 'none', doubleBorder: true, textBanner: 'top_chief', emblem: 'sun' },
-  },
-  {
-    name: 'Unión Costera',
-    short: 'UCO',
-    p: '#0369A1',
-    s: '#E0F2FE',
-    crest: { shape: 'nordic', pattern: 'nordic_cross', accentColor: 'secondary', stars: 0, crown: 'none', frame: 'none', doubleBorder: true, textBanner: 'top_chief', emblem: 'anchor' },
-  },
-  {
-    name: 'CD Montaña',
-    short: 'CDM',
-    p: '#4D7C0F',
-    s: '#FEF3C7',
-    crest: { shape: 'hexagon', pattern: 'chevron', accentColor: 'gold', stars: 0, crown: 'none', frame: 'none', doubleBorder: true, textBanner: 'none', emblem: 'tower' },
-  },
-  {
-    name: 'Rayo Sur',
-    short: 'RSU',
-    p: '#991B1B',
-    s: '#FDE047',
-    crest: { shape: 'vertex', pattern: 'sash_inv', accentColor: 'gold', stars: 0, crown: 'none', frame: 'none', doubleBorder: true, textBanner: 'diagonal', emblem: 'bolt' },
-  },
-  {
-    name: 'CF Ribera',
-    short: 'CFR',
-    p: '#334155',
-    s: '#F1F5F9',
-    crest: { shape: 'banner', pattern: 'center_bar', accentColor: 'silver', stars: 0, crown: 'mural', frame: 'none', doubleBorder: true, textBanner: 'horizontal', emblem: 'none' },
-  },
-  {
-    name: 'Olímpico Arena',
-    short: 'OLA',
-    p: '#0F766E',
-    s: '#CCFBF1',
-    crest: { shape: 'medallion', pattern: 'cross', accentColor: 'gold', stars: 2, crown: 'none', frame: 'laurel', doubleBorder: true, textBanner: 'none', emblem: 'none' },
-  },
-  {
-    name: 'Racing Mirador',
-    short: 'RMI',
-    p: '#1E3A8A',
-    s: '#BFDBFE',
-    crest: { shape: 'octagon', pattern: 'checker', accentColor: 'silver', stars: 0, crown: 'none', frame: 'none', doubleBorder: true, textBanner: 'capsule', emblem: 'none' },
-  },
-  {
-    name: 'Juventud Valle',
-    short: 'JVA',
-    p: '#7C2D12',
-    s: '#FFEDD5',
-    crest: { shape: 'italian', pattern: 'pinstripes', accentColor: 'bronze', stars: 0, crown: 'none', frame: 'none', doubleBorder: true, textBanner: 'diagonal', emblem: 'lion' },
-  },
-  {
-    name: 'Inter Puerto',
-    short: 'IPU',
-    p: '#111827',
-    s: '#38BDF8',
-    crest: { shape: 'french', pattern: 'stripes', accentColor: 'silver', stars: 1, crown: 'none', frame: 'none', doubleBorder: true, textBanner: 'horizontal', emblem: 'none' },
-  },
-  {
-    name: 'Estrella Roja FC',
-    short: 'ERF',
-    p: '#DC2626',
-    s: '#FFFFFF',
-    crest: { shape: 'south_american', pattern: 'quarters', accentColor: 'gold', stars: 2, crown: 'none', frame: 'none', doubleBorder: true, textBanner: 'ribbon', emblem: 'none' },
-  },
-  {
-    name: 'Titanes del Llano',
-    short: 'TDL',
-    p: '#52525B',
-    s: '#FACC15',
-    crest: { shape: 'gothic', pattern: 'thirds_h', accentColor: 'gold', stars: 0, crown: 'modern', frame: 'none', doubleBorder: true, textBanner: 'horizontal', emblem: 'none' },
-  },
-  {
-    name: 'Celta Bravo',
-    short: 'CBR',
-    p: '#0284C7',
-    s: '#FFFFFF',
-    crest: { shape: 'eagle', pattern: 'hoops', accentColor: 'silver', stars: 0, crown: 'none', frame: 'none', doubleBorder: true, textBanner: 'top_chief', emblem: 'eagle' },
-  },
-  {
-    name: 'Huracán Este',
-    short: 'HES',
-    p: '#EA580C',
-    s: '#FFF7ED',
-    crest: { shape: 'diamond', pattern: 'double_chevron', accentColor: 'gold', stars: 0, crown: 'none', frame: 'none', doubleBorder: true, textBanner: 'capsule', emblem: 'flame' },
-  },
-  {
-    name: 'Castillo Real',
-    short: 'CRE',
-    p: '#6D28D9',
-    s: '#F5F3FF',
-    crest: { shape: 'baroque', pattern: 'half_v', accentColor: 'gold', stars: 1, crown: 'mural', frame: 'none', doubleBorder: true, textBanner: 'ribbon', emblem: 'tower' },
-  },
-  {
-    name: 'Águilas del Norte',
-    short: 'AGN',
-    p: '#0F172A',
-    s: '#FACC15',
-    crest: { shape: 'eagle', pattern: 'chevron', accentColor: 'gold', stars: 0, crown: 'none', frame: 'wings', doubleBorder: true, textBanner: 'top_chief', emblem: 'eagle' },
-  },
-  {
-    name: 'Leones FC',
-    short: 'LEO',
-    p: '#9F1239',
-    s: '#FEF3C7',
-    crest: { shape: 'english', pattern: 'stripes', accentColor: 'gold', stars: 1, crown: 'royal', frame: 'none', doubleBorder: true, textBanner: 'horizontal', emblem: 'lion' },
-  },
-  {
-    name: 'Atlético Volcán',
-    short: 'AVO',
-    p: '#7F1D1D',
-    s: '#FB923C',
-    crest: { shape: 'vertex', pattern: 'rays', accentColor: 'bronze', stars: 0, crown: 'none', frame: 'none', doubleBorder: true, textBanner: 'diagonal', emblem: 'flame' },
-  },
-  {
-    name: 'Sol de Levante',
-    short: 'SLV',
-    p: '#CA8A04',
-    s: '#1E3A8A',
-    crest: { shape: 'laurel_medallion', pattern: 'rays', accentColor: 'gold', stars: 0, crown: 'none', frame: 'laurel', doubleBorder: true, textBanner: 'capsule', emblem: 'sun' },
-  },
-  {
-    name: 'Faro Atlántico',
-    short: 'FAT',
-    p: '#0E7490',
-    s: '#F8FAFC',
-    crest: { shape: 'nordic', pattern: 'hoops', accentColor: 'silver', stars: 0, crown: 'none', frame: 'none', doubleBorder: true, textBanner: 'top_chief', emblem: 'anchor' },
-  },
-  {
-    name: 'Alianza Sierra',
-    short: 'ASI',
-    p: '#166534',
-    s: '#DCFCE7',
-    crest: { shape: 'hexagon', pattern: 'double_chevron', accentColor: 'silver', stars: 0, crown: 'none', frame: 'none', doubleBorder: true, textBanner: 'horizontal', emblem: 'none' },
-  },
-  {
-    name: 'Ciclón Dorado',
-    short: 'CDO',
-    p: '#1E293B',
-    s: '#F59E0B',
-    crest: { shape: 'winged', pattern: 'sash', accentColor: 'gold', stars: 2, crown: 'none', frame: 'none', doubleBorder: true, textBanner: 'diagonal', emblem: 'bolt' },
-  },
-  {
-    name: 'UD Alameda',
-    short: 'UDA',
-    p: '#047857',
-    s: '#FEF9C3',
-    crest: { shape: 'ribbon_shield', pattern: 'pinstripes', accentColor: 'gold', stars: 0, crown: 'none', frame: 'none', doubleBorder: true, textBanner: 'ribbon', emblem: 'ball' },
-  },
-  {
-    name: 'Real Pinar',
-    short: 'RPI',
-    p: '#14532D',
-    s: '#FFFFFF',
-    crest: { shape: 'spanish', pattern: 'center_bar', accentColor: 'gold', stars: 0, crown: 'royal', frame: 'none', doubleBorder: true, textBanner: 'horizontal', emblem: 'none' },
-  },
-  {
-    name: 'Vanguardia CF',
-    short: 'VCF',
-    p: '#4338CA',
-    s: '#E0E7FF',
-    crest: { shape: 'modern', pattern: 'chevron', accentColor: 'silver', stars: 0, crown: 'modern', frame: 'none', doubleBorder: true, textBanner: 'capsule', emblem: 'bolt' },
-  },
-  {
-    name: 'Corona del Sur',
-    short: 'CSU',
-    p: '#881337',
-    s: '#FDE68A',
-    crest: { shape: 'gothic', pattern: 'quarters', accentColor: 'gold', stars: 1, crown: 'royal', frame: 'none', doubleBorder: true, textBanner: 'top_chief', emblem: 'lion' },
-  },
-  {
-    name: 'Halcones Grises',
-    short: 'HGR',
-    p: '#475569',
-    s: '#E2E8F0',
-    crest: { shape: 'italian', pattern: 'saltire', accentColor: 'silver', stars: 0, crown: 'none', frame: 'wings', doubleBorder: true, textBanner: 'horizontal', emblem: 'eagle' },
-  },
-  {
-    name: 'Bahía Azul FC',
-    short: 'BAZ',
-    p: '#2563EB',
-    s: '#BAE6FD',
-    crest: { shape: 'medallion', pattern: 'half_h', accentColor: 'silver', stars: 0, crown: 'none', frame: 'none', doubleBorder: true, textBanner: 'ribbon', emblem: 'anchor' },
-  },
-];
-
-export const BOT_CLUB_CATALOG_SIZE = BOT_CLUBS.length;
+export { BOT_CLUB_CATALOG_SIZE, NATIONAL_BOT_CLUBS };
 
 function randInt(rng: () => number, min: number, max: number): number {
   return Math.floor(rng() * (max - min + 1)) + min;
@@ -1015,7 +798,11 @@ export function generateBotClubsAndPlayers(
   seed: string,
   usedNames?: Set<string>,
   initialBudget = DEFAULT_INITIAL_BUDGET,
-  existingShortNames: string[] = []
+  existingShortNames: string[] = [],
+  options?: {
+    division?: ClubDivision;
+    joinedSeason?: number;
+  }
 ): { clubs: Club[]; players: Player[] } {
   const rng = createSeededRng(`bots_${seed}`);
   const localUsed = usedNames ?? new Set<string>();
@@ -1024,8 +811,8 @@ export function generateBotClubsAndPlayers(
   const clubs: Club[] = [];
   const players: Player[] = [];
 
-  // Fisher-Yates shuffle of the 30-club bot pool so every league gets a fresh, varied set of rivals
-  const shuffledPool = [...BOT_CLUBS];
+  // Fisher-Yates shuffle of the 64-club national bot pool so every league gets a fresh, varied set of rivals
+  const shuffledPool = [...NATIONAL_BOT_CLUBS];
   for (let i = shuffledPool.length - 1; i > 0; i--) {
     const j = Math.floor(rng() * (i + 1));
     [shuffledPool[i], shuffledPool[j]] = [shuffledPool[j], shuffledPool[i]];
@@ -1091,6 +878,8 @@ export function generateBotClubsAndPlayers(
         goalsAgainst: 0,
         points: 0,
       },
+      ...(options?.division ? { division: options.division } : {}),
+      joinedSeason: options?.joinedSeason ?? season,
     });
     players.push(...squad);
   }
@@ -1215,7 +1004,8 @@ export function generateRoundRobinSchedule(
   matchesPerDay: 1 | 2,
   firstMatchTimeMs: number,
   matchHours?: string[],
-  leagueSeed?: string
+  leagueSeed?: string,
+  division?: ClubDivision
 ): MatchRecord[] {
   const baseIds = [...clubIds].sort();
   if (baseIds.length % 2 !== 0) {
@@ -1269,10 +1059,13 @@ export function generateRoundRobinSchedule(
   const allPairs = [...firstLeg, ...secondLeg];
   const intervalMs = matchesPerDay === 2 ? 12 * 3600 * 1000 : 24 * 3600 * 1000;
 
+  const divSuffix = division === 2 ? '_d2' : '';
   return allPairs.map((pair, idx) => ({
-    id: `m_s${season}_r${pair.round}_${idx + 1}`,
+    id: `m_s${season}_r${pair.round}_${idx + 1}${divSuffix}`,
     season,
     round: pair.round,
+    ...(division ? { division } : {}),
+    slotIndex: pair.round - 1,
     homeClubId: pair.home,
     awayClubId: pair.away,
     scheduledAt: matchHours?.length

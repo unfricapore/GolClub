@@ -58,6 +58,8 @@ import {
   getEnergyPerformanceMultiplier,
 } from '../config/careerBalance';
 import { getClubStaffLevel, STAFF_EFFECT_TABLES } from '../config/staffBalance';
+import { DIVISIONS_CONFIG } from '../config/botScalingBalance';
+import { getMatchDivision, isDivisionsLeague } from './calendarSlots';
 
 export const CLASSIC_MATCH_DURATION_SEC = 360; // 6 real minutes = 94 match minutes (~3.83s/match min)
 export const ARCADE_2D_MATCH_DURATION_SEC = 60; // 1 real minute in classic 2D tokens mode
@@ -1813,9 +1815,15 @@ export function applyMatchSettlement(
   const homePlayers = players.filter((p) => p.ownerClubId === home.id);
   const awayPlayers = players.filter((p) => p.ownerClubId === away.id);
 
-  // 1. Gate receipts (Dynamic Ticketing vs Classic) + home dilemma modifiers
+  // 1. Gate receipts (Dynamic Ticketing vs Classic) + home dilemma modifiers + 2ª División (~0.85x) scaling
   const homeAttendancePctDelta = getDilemmaSumPct(home, 'attendance_pct', { isHome: true });
   const homeTicketRevPctDelta = getDilemmaSumPct(home, 'ticket_revenue_pct', { isHome: true });
+  const isSecondDivisionMatch =
+    Boolean(lgCtx && isDivisionsLeague(lgCtx)) &&
+    (match.division === 2 || home.division === 2 || getMatchDivision(match) === 2);
+  const divisionGateMultiplier = isSecondDivisionMatch
+    ? DIVISIONS_CONFIG.secondDivisionGateMultiplier
+    : 1;
   let matchAppealScore: number | undefined;
   let homeGate: { attendance: number; gateReceipts: number };
 
@@ -1834,7 +1842,10 @@ export function applyMatchSettlement(
         ticketRevenuePctDelta: homeTicketRevPctDelta,
       }
     );
-    homeGate = { attendance: dyn.attendance, gateReceipts: dyn.gateReceipts };
+    homeGate = {
+      attendance: Math.round(dyn.attendance * divisionGateMultiplier),
+      gateReceipts: Math.round(dyn.gateReceipts * divisionGateMultiplier),
+    };
   } else {
     const baseGate = calculateAttendanceAndGateReceipts(
       home.stadiumLevel,
@@ -1848,7 +1859,10 @@ export function applyMatchSettlement(
     const finalRev = homeTicketRevPctDelta
       ? Math.max(0, Math.round(scaledRev * Math.max(0.1, 1 + homeTicketRevPctDelta / 100)))
       : scaledRev;
-    homeGate = { attendance: att, gateReceipts: finalRev };
+    homeGate = {
+      attendance: Math.round(att * divisionGateMultiplier),
+      gateReceipts: Math.round(finalRev * divisionGateMultiplier),
+    };
   }
 
   // 2. Sponsors, Salaries, Merchandising, Partidazo TV & Bank Loan Installments
@@ -2484,6 +2498,7 @@ export function resolveMatchParticipantsForClub(
       }
       if (ev.subInPlayerId) {
         addId(ev.subInPlayerId);
+        if (ev.subInPlayerName) timelineNameById.set(ev.subInPlayerId, ev.subInPlayerName);
       }
     } else if (ev.team !== 'neutral' && ev.keeperId) {
       addId(ev.keeperId);

@@ -4,6 +4,7 @@ import type {
   BankId,
   BankRateStatus,
   Club,
+  ClubDivision,
   ClubLoan,
   ClubMailMessage,
   ConsumableItem,
@@ -2183,52 +2184,81 @@ export function compactLeagueForStorage(league: LeagueState): LeagueState {
   const currentSeason = league.currentSeason;
   const currentRound = league.currentRound;
 
+  // Determine the latest actually played (season, round) so that during 'offseason'
+  // (when `currentSeason` has already advanced to T+1), the just-finished final round
+  // (e.g. J18 / J22 of T) is STILL preserved with full lineups, economics & >= 22 playerRatings!
+  let latestPlayedSeason = 0;
+  let latestPlayedRound = 0;
+  for (const m of league.matches) {
+    if (m.status !== 'finished') continue;
+    if (
+      m.season > latestPlayedSeason ||
+      (m.season === latestPlayedSeason && m.round > latestPlayedRound)
+    ) {
+      latestPlayedSeason = m.season;
+      latestPlayedRound = m.round;
+    }
+  }
+
   const compactedMatches = league.matches.map((m) => {
     if (m.status !== 'finished') return m;
 
-    const isOldMatch =
-    m.season < currentSeason || (m.season === currentSeason && currentRound - m.round > 1);
+    const isLatestPlayedRound =
+      latestPlayedSeason > 0 &&
+      m.season === latestPlayedSeason &&
+      m.round === latestPlayedRound;
+
+    const isRecentActiveMatch =
+      league.status === 'active' &&
+      m.season === currentSeason &&
+      currentRound - m.round <= 1;
+
+    const keepRichMatch = isLatestPlayedRound || isRecentActiveMatch;
+    const isOldMatch = !keepRichMatch;
 
     const prunedTimeline =
       m.timeline.length > 0
-            ? isOldMatch
-              ? m.timeline
-                .filter((ev) => ev.kind === 'goal' || ev.kind === 'penalty_goal')
-                .map((ev) => ({
-                  minute: ev.minute,
-                  kind: ev.kind,
-                  team: ev.team,
-                  playerId: ev.playerId,
-                  playerName: ev.playerName,
-                  isPenalty: ev.isPenalty,
-                  homeScore: ev.homeScore,
-                  awayScore: ev.awayScore,
-                  ballZone: 0,
-                  ballY: 0.5,
-                  text: '',
-                }))
+        ? isOldMatch
+          ? m.timeline
+              .filter((ev) => ev.kind === 'goal' || ev.kind === 'penalty_goal')
+              .map((ev) => ({
+                minute: ev.minute,
+                kind: ev.kind,
+                team: ev.team,
+                playerId: ev.playerId,
+                playerName: ev.playerName,
+                isPenalty: ev.isPenalty,
+                homeScore: ev.homeScore,
+                awayScore: ev.awayScore,
+                ballZone: 0,
+                ballY: 0.5,
+                text: '',
+              }))
           : m.timeline.filter((ev) => KEY_HISTORY_EVENT_KINDS.has(ev.kind))
         : m.timeline;
 
-  let compactedAnalytics = isOldMatch ? undefined : m.analytics;
-  if (!isOldMatch && m.analytics && m.analytics.playerRatings.length > 1) {
-    const mvpEntry = m.analytics.playerRatings.find(
-      (r) => r.playerId === m.analytics!.mvpPlayerId
-    );
-    compactedAnalytics = {
-      ...m.analytics,
-      playerRatings: mvpEntry ? [mvpEntry] : [],
-    };
-  }
+    // Keep full >= 22 playerRatings ONLY on the latest played round (even in offseason!) so
+    // MatchSummaryView & MatchPitchCanvas always have 100% real names, ratings & deltas.
+    // For older kept matches (e.g. round N-1 while round N is active), keep MVP only to stay compact.
+    let compactedAnalytics = isOldMatch ? undefined : m.analytics;
+    if (!isOldMatch && !isLatestPlayedRound && m.analytics && m.analytics.playerRatings.length > 1) {
+      const mvpEntry = m.analytics.playerRatings.find(
+        (r) => r.playerId === m.analytics!.mvpPlayerId
+      );
+      compactedAnalytics = {
+        ...m.analytics,
+        playerRatings: mvpEntry ? [mvpEntry] : [],
+      };
+    }
 
-  return {
-    ...m,
-    timeline: prunedTimeline,
-    lineups: isOldMatch ? undefined : m.lineups,
-    analytics: compactedAnalytics,
-    economics: isOldMatch ? undefined : m.economics,
-  };
-});
+    return {
+      ...m,
+      timeline: prunedTimeline,
+      lineups: isOldMatch ? undefined : m.lineups,
+      analytics: compactedAnalytics,
+      economics: isOldMatch ? undefined : m.economics,
+    };
+  });
 
 // Bound minigameScores to the active round + most recent cycle key (at most 2 keys);
 // outside active seasons ('lobby' / 'offseason') competitive scores are empty.
@@ -2506,6 +2536,10 @@ export function migrateLeagueState(league: LeagueState): LeagueState {
           (c.activeConsumableEffects === undefined ||
             c.activeConsumableEffects.length === cleanActiveEffects.length);
 
+    const hasValidDivision = c.division === 1 || c.division === 2;
+    const hasValidJoinedSeason =
+      typeof c.joinedSeason === 'number' && Number.isFinite(c.joinedSeason) && c.joinedSeason >= 1;
+
     const alreadySynced =
       Boolean(c.crest) &&
       isClubCrestConfigEqual(c.crest!, sanitized) &&
@@ -2514,12 +2548,16 @@ export function migrateLeagueState(league: LeagueState): LeagueState {
       hasValidMailbox &&
       hasValidPacks &&
       hasValidConsumables &&
+      hasValidDivision &&
+      hasValidJoinedSeason &&
       !hasBotEconomyJunk &&
       !hasDefaultStaff;
     if (alreadySynced) return c;
     clubsChanged = true;
     const nextClub: Club = {
       ...c,
+      division: c.division === 2 ? 2 : 1,
+      joinedSeason: hasValidJoinedSeason ? Math.floor(c.joinedSeason!) : 1,
       crest: sanitized,
       crestShape: sanitized.shape,
       crestPattern: sanitized.pattern,
@@ -2576,6 +2614,11 @@ export function migrateLeagueState(league: LeagueState): LeagueState {
     league.stateVersion >= 1;
   const hasGameMode = league.gameMode === 'classic' || league.gameMode === 'arcade';
   const hasMatchVisualMode = league.matchVisualMode === '2d' || league.matchVisualMode === '25d';
+  const hasLeagueStructure =
+    league.leagueStructure === 'draft' || league.leagueStructure === 'divisions';
+  const hasCupFlags =
+    typeof league.nationalCupEnabled === 'boolean' &&
+    typeof league.europeanCupEnabled === 'boolean';
   const hasReadyIds = Array.isArray(league.arcadeReadyClubIds);
 
   // Retrocompatibility: recover any legacy Arcade league saved mid-old-2-phase ('live' unsettled round)
@@ -2675,6 +2718,8 @@ export function migrateLeagueState(league: LeagueState): LeagueState {
     hasStateVersion &&
     hasGameMode &&
     hasMatchVisualMode &&
+    hasLeagueStructure &&
+    hasCupFlags &&
     hasReadyIds
   ) {
     return league;
@@ -2693,10 +2738,22 @@ export function migrateLeagueState(league: LeagueState): LeagueState {
         ? 0
         : LEGACY_MIGRATED_DRAFT_SETTINGS.postDraftMarketRotations;
 
+  const normalizedLeagueStructure =
+    league.leagueStructure === 'divisions' ? ('divisions' as const) : ('draft' as const);
   const migrated: LeagueState = {
     ...league,
     gameMode: league.gameMode === 'arcade' ? 'arcade' : 'classic',
     matchVisualMode: league.matchVisualMode === '25d' ? '25d' : '2d',
+    leagueStructure: normalizedLeagueStructure,
+    ...(normalizedLeagueStructure === 'divisions'
+      ? {
+          divisionSize: league.divisionSize === 12 ? (12 as const) : (10 as const),
+          humanStartDivision:
+            league.humanStartDivision === 'second' ? ('second' as const) : ('first' as const),
+        }
+      : {}),
+    nationalCupEnabled: Boolean(league.nationalCupEnabled),
+    europeanCupEnabled: Boolean(league.europeanCupEnabled),
     arcadeReadyClubIds: hasLegacyArcadeLiveMatches
       ? []
       : hasReadyIds
@@ -2706,9 +2763,11 @@ export function migrateLeagueState(league: LeagueState): LeagueState {
     initialBudget: hasInitialBudget ? league.initialBudget : DEFAULT_INITIAL_BUDGET,
     franchisePlayerEnabled: hasFranchiseFlag ? league.franchisePlayerEnabled : false,
     draftEnabled:
-      typeof league.draftEnabled === 'boolean'
-        ? league.draftEnabled
-        : LEGACY_MIGRATED_DRAFT_SETTINGS.draftEnabled,
+      normalizedLeagueStructure === 'divisions'
+        ? false
+        : typeof league.draftEnabled === 'boolean'
+          ? league.draftEnabled
+          : LEGACY_MIGRATED_DRAFT_SETTINGS.draftEnabled,
     draftFormat: normalizedDraftFormat,
     draftTurnDurationHours: normalizedDraftHours,
     postDraftMarketRotations: normalizedPostDraftRotations,
@@ -2750,6 +2809,10 @@ export function sortStandings(clubs: Club[]): Club[] {
     });
 }
 
+export function sortStandingsByDivision(clubs: Club[], division: ClubDivision): Club[] {
+  return sortStandings(clubs.filter((c) => (c.division === 2 ? 2 : 1) === division));
+}
+
 export interface TopScorerEntry {
   key: string;
   playerId?: string;
@@ -2773,7 +2836,8 @@ export function calculateTopScorers(
   matches: MatchRecord[],
   clubs: Club[],
   players: Player[],
-  season: number
+  season: number,
+  divisionFilter?: ClubDivision
 ): TopScorerEntry[] {
   const clubMap = new Map(clubs.map((c) => [c.id, c]));
   const playerById = new Map(players.map((p) => [p.id, p]));
@@ -2788,6 +2852,11 @@ export function calculateTopScorers(
 
   for (const m of matches) {
     if (m.season !== season || m.status !== 'finished') continue;
+    if (divisionFilter !== undefined) {
+      const mDiv: ClubDivision =
+        m.division === 2 || (!m.division && clubMap.get(m.homeClubId)?.division === 2) ? 2 : 1;
+      if (mDiv !== divisionFilter) continue;
+    }
     for (const ev of m.timeline) {
       if ((ev.kind !== 'goal' && ev.kind !== 'penalty_goal') || ev.team === 'neutral') continue;
       const clubId = ev.team === 'home' ? m.homeClubId : m.awayClubId;
@@ -3734,7 +3803,7 @@ export function calculateClubMerchandising(
  * - Priority 3: Fallback lowest rank sum if no human clubs exist.
  */
 export function selectFeaturedMatchId(
-  league: Pick<LeagueState, 'clubs' | 'matches' | 'currentSeason' | 'extraRevenueEnabled'>,
+  league: Pick<LeagueState, 'clubs' | 'matches' | 'currentSeason' | 'extraRevenueEnabled' | 'leagueStructure'>,
   targetRound: number
 ): string | undefined {
   if (!league.extraRevenueEnabled) return undefined;
@@ -3743,9 +3812,14 @@ export function selectFeaturedMatchId(
   );
   if (roundMatches.length === 0) return undefined;
 
-  const standings = sortStandings(league.clubs);
+  const isDivisions = league.leagueStructure === 'divisions';
   const rankById = new Map<string, number>();
-  standings.forEach((c, idx) => rankById.set(c.id, idx + 1));
+  if (isDivisions) {
+    sortStandingsByDivision(league.clubs, 1).forEach((c, idx) => rankById.set(c.id, idx + 1));
+    sortStandingsByDivision(league.clubs, 2).forEach((c, idx) => rankById.set(c.id, idx + 1));
+  } else {
+    sortStandings(league.clubs).forEach((c, idx) => rankById.set(c.id, idx + 1));
+  }
   const clubById = new Map(league.clubs.map((c) => [c.id, c]));
 
   const scoreMatch = (m: MatchRecord) => {
@@ -3755,15 +3829,19 @@ export function selectFeaturedMatchId(
     const aHuman = Boolean(away && !away.isBot);
     const hRank = rankById.get(m.homeClubId) ?? 99;
     const aRank = rankById.get(m.awayClubId) ?? 99;
-    const priority = hHuman && aHuman ? 0 : hHuman || aHuman ? 1 : 2;
+    const mDiv = m.division === 2 || (!m.division && home?.division === 2) ? 2 : 1;
+    // Priority: H vs H (1ª Div -> 0, 2ª Div -> 1) > H vs Bot (1ª Div -> 2, 2ª Div -> 3) > Bot vs Bot (4/5)
+    const basePriority = hHuman && aHuman ? 0 : hHuman || aHuman ? 2 : 4;
+    const priority = isDivisions ? basePriority + (mDiv === 2 ? 1 : 0) : basePriority;
     const top4Count = (hRank <= 4 ? 1 : 0) + (aRank <= 4 ? 1 : 0);
     const streakSum =
       getClubRecentStreak(league, m.homeClubId).winStreak +
       getClubRecentStreak(league, m.awayClubId).winStreak;
-    const botRank = priority === 1 ? (hHuman ? aRank : hRank) : 99;
+    const botRank = basePriority === 2 ? (hHuman ? aRank : hRank) : 99;
     return {
       matchId: m.id,
       priority,
+      basePriority,
       rankSum: hRank + aRank,
       botRank,
       top4Count,
@@ -3773,13 +3851,13 @@ export function selectFeaturedMatchId(
 
   const scored = roundMatches.map(scoreMatch).sort((a, b) => {
     if (a.priority !== b.priority) return a.priority - b.priority;
-    if (a.priority === 0) {
+    if (a.basePriority === 0) {
       if (a.rankSum !== b.rankSum) return a.rankSum - b.rankSum;
       if (b.top4Count !== a.top4Count) return b.top4Count - a.top4Count;
       if (b.streakSum !== a.streakSum) return b.streakSum - a.streakSum;
       return a.matchId.localeCompare(b.matchId);
     }
-    if (a.priority === 1) {
+    if (a.basePriority === 2) {
       if (a.botRank !== b.botRank) return a.botRank - b.botRank;
       if (a.rankSum !== b.rankSum) return a.rankSum - b.rankSum;
       if (b.streakSum !== a.streakSum) return b.streakSum - a.streakSum;

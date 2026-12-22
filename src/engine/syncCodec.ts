@@ -15,8 +15,13 @@ import type {
   DraftState,
   DynamicSponsorContract,
   LeagueState,
+  MatchAnalytics,
+  MatchEconomicsBreakdown,
   MatchEvent,
+  MatchEventKind,
+  MatchPlayerRating,
   MatchRecord,
+  MatchTeamStats,
   PendingConsumablePack,
   PendingDilemmaBet,
   Player,
@@ -416,11 +421,125 @@ type CompactPlayerTupleV4 =
     ];
 
 type CompactGoalTuple =
-  | [number, 0 | 1, 0 | 1, string, string] // minute, isPenalty, isAway, playerId, playerName
-  | [number, 0 | 1, 0 | 1, string, string, string]; // + assistPlayerName
+  | [number, 0 | 1, 0 | 1, number] // minute, isPenalty, isAway, livePlayerIdx (restores id+name from _p)
+  | [number, 0 | 1, 0 | 1, number | string, string] // + playerName ('' when livePlayerIdx)
+  | [number, 0 | 1, 0 | 1, number | string, string, string]; // + assistPlayerName
+
+type CompactRichRatingMeta =
+  | number // overridden pre-match OVR only (player present in livePlayerById)
+  | [string, Position, number, string, CountryCode | '', number]; // full fallback for retired/sold player
+
+type CompactRichRatingTuple =
+  | [number | string, number, number]
+  | [number | string, number, number, number]
+  | [number | string, number, number, number, number]
+  | [number | string, number, number, number, number, [number, number] | null]
+  | [number | string, number, number, number, number, [number, number] | null, CompactRichRatingMeta];
+
+type CompactTeamStatsTuple = [
+  number, // possessionPct
+  number, // shots
+  number, // shotsOnTarget
+  number, // fouls
+  number, // yellowCards
+  number, // redCards
+  number, // penaltiesWon
+  number, // penaltiesScored
+  number, // saves
+];
+
+type CompactEconomicsTuple = [
+  number, // gateReceipts
+  number, // attendance
+  number, // sponsorIncome
+  number, // salaryExpense
+  number, // netBalance
+  number, // fanHappinessDelta
+  ...(number | null)[], // optional [merchandisingIncome, tvBonusIncome, loanPaymentExpense, sponsorMissionBonus, matchAppeal]
+];
+
+type CompactPlayerRef = number | string | [string, string];
+
+interface CompactRichEventExt {
+  bz?: number; // ballZone * 100
+  by?: number; // ballY * 100
+  f?: number; // bitmask: 1=isPenalty, 2=isSecondYellow, 4=isKnock, 8=forcedSub
+  sl?: number; // slotIndex
+  sr?: number; // suspensionRounds
+  it?: string; // injuryType
+  ir?: number; // injuryRounds
+  kr?: CompactPlayerRef; // keeperRef (when auxRef is already occupied)
+}
+
+type CompactRichEventTuple =
+  | [number, number, 0 | 1 | 2]
+  | [number, number, 0 | 1 | 2, CompactPlayerRef | null]
+  | [number, number, 0 | 1 | 2, CompactPlayerRef | null, CompactPlayerRef | null]
+  | [
+      number,
+      number,
+      0 | 1 | 2,
+      CompactPlayerRef | null,
+      CompactPlayerRef | null,
+      CompactRichEventExt,
+    ];
+
+type CompactRichMatchEntry =
+  | [
+      'r',
+      string, // 1: id
+      number, // 2: season
+      number, // 3: round
+      string, // 4: homeClubId
+      string, // 5: awayClubId
+      number, // 6: scheduledAt
+      number, // 7: homeScore
+      number, // 8: awayScore
+      CompactRichRatingTuple[], // 9: playerRatings
+      [CompactTeamStatsTuple, CompactTeamStatsTuple, number | string] | null, // 10: analytics stats + mvpRef
+      [(number | string)[], (number | string)[]] | null, // 11: lineups [home, away]
+      [CompactEconomicsTuple, CompactEconomicsTuple] | null, // 12: economics [home, away]
+      CompactRichEventTuple[], // 13: timeline
+    ]
+  | [
+      'r',
+      string,
+      number,
+      number,
+      string,
+      string,
+      number,
+      number,
+      number,
+      CompactRichRatingTuple[],
+      [CompactTeamStatsTuple, CompactTeamStatsTuple, number | string] | null,
+      [(number | string)[], (number | string)[]] | null,
+      [CompactEconomicsTuple, CompactEconomicsTuple] | null,
+      CompactRichEventTuple[],
+      0 | 2, // 14: division (2 => div 2)
+    ]
+  | [
+      'r',
+      string,
+      number,
+      number,
+      string,
+      string,
+      number,
+      number,
+      number,
+      CompactRichRatingTuple[],
+      [CompactTeamStatsTuple, CompactTeamStatsTuple, number | string] | null,
+      [(number | string)[], (number | string)[]] | null,
+      [CompactEconomicsTuple, CompactEconomicsTuple] | null,
+      CompactRichEventTuple[],
+      0 | 2, // 14: division
+      number, // 15: slotIndex
+    ];
 
 type CompactMatchEntry =
-  | ['s', string, number, number, string, string, number] // scheduled match
+  | ['s', string, number, number, string, string, number] // scheduled match (div 1)
+  | ['s', string, number, number, string, string, number, 2] // scheduled match (div 2)
   | [
       'f',
       string,
@@ -432,8 +551,22 @@ type CompactMatchEntry =
       number,
       number,
       CompactGoalTuple[],
-    ] // old finished match (goals + score; analytics reconstructed on demand)
-  | ['o', MatchRecord]; // live or recent finished match (full timeline/analytics/economics)
+    ] // old finished match (div 1; analytics reconstructed on demand)
+  | [
+      'f',
+      string,
+      number,
+      number,
+      string,
+      string,
+      number,
+      number,
+      number,
+      CompactGoalTuple[],
+      2,
+    ] // old finished match (div 2)
+  | CompactRichMatchEntry // rich finished match (lossless compact ratings/lineups/analytics/economics/timeline)
+  | ['o', MatchRecord]; // live, forfeit, or legacy uncompacted match
 
 interface CompactLeagueWireV3 extends Omit<LeagueState, 'players' | 'matches'> {
   _p: CompactPlayerTupleV3[];
@@ -476,13 +609,40 @@ interface CompactDraftStateWire
 }
 
 interface CompactLeagueWireV4
-  extends Omit<LeagueState, 'players' | 'matches' | 'draftState' | 'matchVisualMode'> {
+  extends Omit<
+    LeagueState,
+    | 'players'
+    | 'matches'
+    | 'draftState'
+    | 'matchVisualMode'
+    | 'leagueStructure'
+    | 'divisionSize'
+    | 'humanStartDivision'
+    | 'nationalCupEnabled'
+    | 'europeanCupEnabled'
+    | 'seasonSlots'
+    | 'currentSlotIndex'
+    | 'secondDivisionChampions'
+  > {
   _p: CompactPlayerTupleV4[];
   _m: CompactMatchEntry[];
   _dr?: CompactDraftStateWire;
   /** Compact matchVisualMode wire flag: 1 => '25d', omitted/0 => '2d' */
   _mv?: 0 | 1;
   matchVisualMode?: LeagueState['matchVisualMode'];
+  /** Compact leagueStructure flag: 1 => 'divisions', omitted => 'draft' */
+  _ls?: 1;
+  /** Compact divisionSize: 12 => 12 teams/div, omitted => 10 */
+  _ds?: 12;
+  /** Compact humanStartDivision: 1 => 'second', omitted => 'first' */
+  _hs?: 1;
+  /** Future Phase 2 flags (omitted when false) */
+  _nc?: 1;
+  _ec?: 1;
+  /** Only persisted when non-standard (Cup/Europe) slots exist */
+  seasonSlots?: LeagueState['seasonSlots'];
+  currentSlotIndex?: number;
+  secondDivisionChampions?: LeagueState['secondDivisionChampions'];
 }
 
 function encodePlayerV4(p: Player): CompactPlayerTupleV4 {
@@ -632,26 +792,284 @@ function decodePlayerV3Legacy(t: CompactPlayerTupleV3): Player {
   };
 }
 
-function encodeMatch(m: MatchRecord, livePlayerIds?: ReadonlySet<string>): CompactMatchEntry {
-  if (m.status === 'scheduled' && m.timeline.length === 0 && !m.analytics && !m.economics) {
-    return ['s', m.id, m.season, m.round, m.homeClubId, m.awayClubId, m.scheduledAt];
+const RICH_EVENT_KINDS: MatchEventKind[] = [
+  'kickoff',
+  'possession',
+  'shot_missed',
+  'shot_saved',
+  'goal',
+  'penalty_goal',
+  'penalty_missed',
+  'yellow_card',
+  'red_card',
+  'foul',
+  'injury',
+  'substitution',
+  'halftime',
+  'fulltime',
+];
+
+function encodeTeamStatsTuple(s: MatchTeamStats): CompactTeamStatsTuple {
+  return [
+    s.possessionPct,
+    s.shots,
+    s.shotsOnTarget,
+    s.fouls,
+    s.yellowCards,
+    s.redCards,
+    s.penaltiesWon,
+    s.penaltiesScored,
+    s.saves,
+  ];
+}
+
+function decodeTeamStatsTuple(t: CompactTeamStatsTuple): MatchTeamStats {
+  return {
+    possessionPct: t[0] ?? 50,
+    shots: t[1] ?? 0,
+    shotsOnTarget: t[2] ?? 0,
+    fouls: t[3] ?? 0,
+    yellowCards: t[4] ?? 0,
+    redCards: t[5] ?? 0,
+    penaltiesWon: t[6] ?? 0,
+    penaltiesScored: t[7] ?? 0,
+    saves: t[8] ?? 0,
+  };
+}
+
+function encodeEconomicsTuple(e: MatchEconomicsBreakdown): CompactEconomicsTuple {
+  const base: CompactEconomicsTuple = [
+    e.gateReceipts,
+    e.attendance,
+    e.sponsorIncome,
+    e.salaryExpense,
+    e.netBalance,
+    e.fanHappinessDelta,
+  ];
+  const extras: (number | null)[] = [
+    typeof e.merchandisingIncome === 'number' ? e.merchandisingIncome : null,
+    typeof e.tvBonusIncome === 'number' ? e.tvBonusIncome : null,
+    typeof e.loanPaymentExpense === 'number' ? e.loanPaymentExpense : null,
+    typeof e.sponsorMissionBonus === 'number' ? e.sponsorMissionBonus : null,
+    typeof e.matchAppeal === 'number' ? e.matchAppeal : null,
+  ];
+  while (extras.length > 0 && extras[extras.length - 1] === null) {
+    extras.pop();
   }
-  if (m.status === 'finished' && !m.analytics && !m.economics && !m.forfeit) {
-    const goals: CompactGoalTuple[] = m.timeline
-      .filter((ev) => ev.kind === 'goal' || ev.kind === 'penalty_goal')
-      .map((ev) => {
-        const isPen: 0 | 1 = ev.kind === 'penalty_goal' || ev.isPenalty ? 1 : 0;
-        const isAway: 0 | 1 = ev.team === 'away' ? 1 : 0;
-        const pId = ev.playerId ?? '';
-        // Omit redundant scorer name on wire when pId is present in live players (restored losslessly on decode)
-        const pName = pId && livePlayerIds?.has(pId) ? '' : ev.playerName ?? '';
-        if (ev.assistPlayerName) {
-          return [ev.minute, isPen, isAway, pId, pName, ev.assistPlayerName];
-        }
-        return [ev.minute, isPen, isAway, pId, pName];
-      });
+  return extras.length > 0 ? [...base, ...extras] : base;
+}
+
+function decodeEconomicsTuple(
+  t: CompactEconomicsTuple,
+  clubId: string
+): MatchEconomicsBreakdown {
+  const econ: MatchEconomicsBreakdown = {
+    clubId,
+    gateReceipts: t[0] ?? 0,
+    attendance: t[1] ?? 0,
+    sponsorIncome: t[2] ?? 0,
+    salaryExpense: t[3] ?? 0,
+    netBalance: t[4] ?? 0,
+    fanHappinessDelta: t[5] ?? 0,
+  };
+  if (t.length > 6 && typeof t[6] === 'number') econ.merchandisingIncome = t[6];
+  if (t.length > 7 && typeof t[7] === 'number') econ.tvBonusIncome = t[7];
+  if (t.length > 8 && typeof t[8] === 'number') econ.loanPaymentExpense = t[8];
+  if (t.length > 9 && typeof t[9] === 'number') econ.sponsorMissionBonus = t[9];
+  if (t.length > 10 && typeof t[10] === 'number') econ.matchAppeal = t[10];
+  return econ;
+}
+
+function buildReconstructedEventText(
+  ev: Omit<MatchEvent, 'text'>,
+  homeClubName: string,
+  awayClubName: string
+): string {
+  const teamName = ev.team === 'home' ? homeClubName : ev.team === 'away' ? awayClubName : '';
+  const pName = ev.playerName ?? 'Jugador';
+  switch (ev.kind) {
+    case 'kickoff':
+      return `¡Arranca el partido! ${homeClubName} recibe a ${awayClubName}.`;
+    case 'halftime':
+      return `Descanso en el estadio. Marcador: ${homeClubName} ${ev.homeScore} - ${ev.awayScore} ${awayClubName}.`;
+    case 'fulltime':
+      return `Final del encuentro: ${homeClubName} ${ev.homeScore} - ${ev.awayScore} ${awayClubName}.`;
+    case 'penalty_goal':
+      return `¡GOL de penalti de ${teamName}! ${pName} transforma desde los once metros (${ev.homeScore}–${ev.awayScore}).`;
+    case 'goal':
+      return `¡GOL de ${teamName}! ${pName} define${ev.assistPlayerName ? ` tras asistencia de ${ev.assistPlayerName}` : ''} (${ev.homeScore}–${ev.awayScore}).`;
+    case 'penalty_missed':
+      return `¡Penalti fallado por ${pName} (${teamName})${ev.keeperName ? ` ante ${ev.keeperName}` : ''}!`;
+    case 'yellow_card':
+      return `Tarjeta amarilla para ${pName} (${teamName}).`;
+    case 'red_card':
+      return ev.isSecondYellow
+        ? `Segunda amarilla y expulsión para ${pName} (${teamName}).`
+        : `Tarjeta roja directa para ${pName} (${teamName}).`;
+    case 'injury':
+      return ev.isKnock
+        ? `${pName} (${teamName}) queda tocado${ev.injuryType ? `: ${ev.injuryType}` : ''}.`
+        : `Lesión de ${pName} (${teamName})${ev.injuryType ? `: ${ev.injuryType}` : ''}${ev.injuryRounds ? ` (${ev.injuryRounds} j.)` : ''}.`;
+    case 'substitution':
+      return `Cambio (${teamName}): entra ${ev.subInPlayerName ?? 'suplente'} por ${pName}.`;
+    case 'shot_saved':
+      return `Parada de ${ev.keeperName ?? 'portero'} ante el disparo de ${pName}.`;
+    default:
+      return `${teamName || homeClubName} protagoniza una acción en el minuto ${ev.minute}'.`;
+  }
+}
+
+function encodeRichMatch(
+  m: MatchRecord,
+  livePlayerById?: ReadonlyMap<string, Player>,
+  livePlayerIndexById?: ReadonlyMap<string, number>
+): CompactRichMatchEntry {
+  const ratings = m.analytics?.playerRatings ?? [];
+  const ratingIdxByPlayerId = new Map<string, number>();
+  ratings.forEach((r, idx) => {
+    ratingIdxByPlayerId.set(r.playerId, idx);
+  });
+
+  const encodedRatings: CompactRichRatingTuple[] = ratings.map((r) => {
+    const flags =
+      (r.clubId === m.awayClubId ? 1 : 0) |
+      (r.redCard ? 2 : 0) |
+      (r.injured ? 4 : 0) |
+      (r.knocked ? 8 : 0) |
+      (r.penaltyMissed ? 16 : 0);
+    const ratingTenths = Math.round(r.rating * 10);
+    const statsCode =
+      (Math.min(15, Math.max(0, r.goals)) & 0xf) |
+      ((Math.min(15, Math.max(0, r.assists)) & 0xf) << 4) |
+      ((Math.min(63, Math.max(0, r.saves)) & 0x3f) << 8) |
+      ((Math.min(3, Math.max(0, r.yellowCards)) & 0x3) << 14);
+    const mins = typeof r.minutesPlayed === 'number' ? r.minutesPlayed : 90;
+    const minInOut: [number, number] | null =
+      typeof r.minuteIn === 'number' || typeof r.minuteOut === 'number'
+        ? [typeof r.minuteIn === 'number' ? r.minuteIn : -1, typeof r.minuteOut === 'number' ? r.minuteOut : -1]
+        : null;
+
+    const live = livePlayerById?.get(r.playerId);
+    const liveIdx = livePlayerIndexById?.get(r.playerId);
+    const idOrIdx: number | string = liveIdx !== undefined ? liveIdx : r.playerId;
+    let meta: CompactRichRatingMeta | undefined;
+    if (!live || live.name !== r.name || live.position !== r.position) {
+      meta = [
+        r.name,
+        r.position,
+        r.ovr,
+        r.avatarSeed,
+        r.nationality ?? '',
+        typeof r.age === 'number' ? r.age : 24,
+      ];
+    } else if (live.ovr !== r.ovr) {
+      meta = r.ovr;
+    }
+
+    if (meta !== undefined) {
+      return [idOrIdx, flags, ratingTenths, statsCode, mins, minInOut, meta];
+    }
+    if (minInOut !== null) {
+      return [idOrIdx, flags, ratingTenths, statsCode, mins, minInOut];
+    }
+    if (mins !== 90) {
+      return [idOrIdx, flags, ratingTenths, statsCode, mins];
+    }
+    if (statsCode !== 0) {
+      return [idOrIdx, flags, ratingTenths, statsCode];
+    }
+    return [idOrIdx, flags, ratingTenths];
+  });
+
+  const encodedStats: [CompactTeamStatsTuple, CompactTeamStatsTuple, number | string] | null =
+    m.analytics
+      ? [
+          encodeTeamStatsTuple(m.analytics.homeStats),
+          encodeTeamStatsTuple(m.analytics.awayStats),
+          ratingIdxByPlayerId.has(m.analytics.mvpPlayerId)
+            ? ratingIdxByPlayerId.get(m.analytics.mvpPlayerId)!
+            : m.analytics.mvpPlayerId,
+        ]
+      : null;
+
+  const encodeLineupSide = (arr: (string | null)[]): (number | string)[] =>
+    arr.map((id) => {
+      if (!id) return -1;
+      const rIdx = ratingIdxByPlayerId.get(id);
+      return rIdx !== undefined ? rIdx : id;
+    });
+  const encodedLineups: [(number | string)[], (number | string)[]] | null = m.lineups
+    ? [encodeLineupSide(m.lineups.home), encodeLineupSide(m.lineups.away)]
+    : null;
+
+  const encodedEconomics: [CompactEconomicsTuple, CompactEconomicsTuple] | null = m.economics
+    ? [encodeEconomicsTuple(m.economics.home), encodeEconomicsTuple(m.economics.away)]
+    : null;
+
+  const encodePlayerRef = (id?: string, name?: string): CompactPlayerRef | null => {
+    if (!id && !name) return null;
+    if (id) {
+      const rIdx = ratingIdxByPlayerId.get(id);
+      if (rIdx !== undefined) return rIdx;
+      const live = livePlayerById?.get(id);
+      if (live && (!name || live.name === name)) return id;
+      return [id, name ?? live?.name ?? ''];
+    }
+    return ['', name ?? ''];
+  };
+
+  const encodedTimeline: CompactRichEventTuple[] = m.timeline.map((ev) => {
+    const kindIdx = Math.max(0, RICH_EVENT_KINDS.indexOf(ev.kind));
+    const teamIdx: 0 | 1 | 2 = ev.team === 'home' ? 0 : ev.team === 'away' ? 1 : 2;
+    const pRef = encodePlayerRef(ev.playerId, ev.playerName);
+    let auxRef: CompactPlayerRef | null = null;
+    let extraKeeperRef: CompactPlayerRef | null = null;
+
+    if (ev.kind === 'substitution') {
+      auxRef = encodePlayerRef(ev.subInPlayerId, ev.subInPlayerName);
+    } else if (ev.assistPlayerId || ev.assistPlayerName) {
+      auxRef = encodePlayerRef(ev.assistPlayerId, ev.assistPlayerName);
+      if (ev.keeperId || ev.keeperName) {
+        extraKeeperRef = encodePlayerRef(ev.keeperId, ev.keeperName);
+      }
+    } else if (ev.keeperId || ev.keeperName) {
+      auxRef = encodePlayerRef(ev.keeperId, ev.keeperName);
+    }
+
+    const ext: CompactRichEventExt = {};
+    const bz = Math.round(ev.ballZone * 100);
+    const by = Math.round(ev.ballY * 100);
+    if (bz !== 0) ext.bz = bz;
+    if (by !== 50) ext.by = by;
+    const f =
+      (ev.isPenalty ? 1 : 0) |
+      (ev.isSecondYellow ? 2 : 0) |
+      (ev.isKnock ? 4 : 0) |
+      (ev.forcedSub ? 8 : 0);
+    if (f !== 0) ext.f = f;
+    if (typeof ev.slotIndex === 'number') ext.sl = ev.slotIndex;
+    if (typeof ev.suspensionRounds === 'number') ext.sr = ev.suspensionRounds;
+    if (ev.injuryType) ext.it = ev.injuryType;
+    if (typeof ev.injuryRounds === 'number') ext.ir = ev.injuryRounds;
+    if (extraKeeperRef !== null) ext.kr = extraKeeperRef;
+
+    if (Object.keys(ext).length > 0) {
+      return [ev.minute, kindIdx, teamIdx, pRef, auxRef, ext];
+    }
+    if (auxRef !== null) {
+      return [ev.minute, kindIdx, teamIdx, pRef, auxRef];
+    }
+    if (pRef !== null) {
+      return [ev.minute, kindIdx, teamIdx, pRef];
+    }
+    return [ev.minute, kindIdx, teamIdx];
+  });
+
+  const isDiv2 = m.division === 2;
+  const hasNonDefaultSlotIndex = typeof m.slotIndex === 'number' && m.slotIndex !== m.round - 1;
+  if (hasNonDefaultSlotIndex) {
     return [
-      'f',
+      'r',
       m.id,
       m.season,
       m.round,
@@ -660,21 +1078,360 @@ function encodeMatch(m: MatchRecord, livePlayerIds?: ReadonlySet<string>): Compa
       m.scheduledAt,
       m.homeScore,
       m.awayScore,
-      goals,
+      encodedRatings,
+      encodedStats,
+      encodedLineups,
+      encodedEconomics,
+      encodedTimeline,
+      isDiv2 ? 2 : 0,
+      m.slotIndex!,
     ];
+  }
+  if (isDiv2) {
+    return [
+      'r',
+      m.id,
+      m.season,
+      m.round,
+      m.homeClubId,
+      m.awayClubId,
+      m.scheduledAt,
+      m.homeScore,
+      m.awayScore,
+      encodedRatings,
+      encodedStats,
+      encodedLineups,
+      encodedEconomics,
+      encodedTimeline,
+      2,
+    ];
+  }
+  return [
+    'r',
+    m.id,
+    m.season,
+    m.round,
+    m.homeClubId,
+    m.awayClubId,
+    m.scheduledAt,
+    m.homeScore,
+    m.awayScore,
+    encodedRatings,
+    encodedStats,
+    encodedLineups,
+    encodedEconomics,
+    encodedTimeline,
+  ];
+}
+
+function decodeRichMatch(
+  entry: CompactRichMatchEntry,
+  livePlayerById?: ReadonlyMap<string, Player>,
+  clubNameById?: ReadonlyMap<string, string>,
+  decodedPlayers?: readonly Player[]
+): MatchRecord {
+  const id = entry[1];
+  const season = entry[2];
+  const round = entry[3];
+  const homeClubId = entry[4];
+  const awayClubId = entry[5];
+  const scheduledAt = entry[6];
+  const homeScore = entry[7];
+  const awayScore = entry[8];
+  const rawRatings = entry[9] ?? [];
+  const rawStats = entry[10];
+  const rawLineups = entry[11];
+  const rawEconomics = entry[12];
+  const rawTimeline = entry[13] ?? [];
+  const division = entry.length > 14 && entry[14] === 2 ? (2 as const) : undefined;
+  const slotIndex = entry.length > 15 && typeof entry[15] === 'number' ? entry[15] : undefined;
+
+  const decodedRatings: MatchPlayerRating[] = rawRatings.map((t) => {
+    const rawIdOrIdx = t[0];
+    const indexedLive =
+      typeof rawIdOrIdx === 'number' && decodedPlayers ? decodedPlayers[rawIdOrIdx] : undefined;
+    const playerId = indexedLive ? indexedLive.id : String(rawIdOrIdx);
+    const flags = t[1] ?? 0;
+    const rating = (t[2] ?? 65) / 10;
+    const statsCode = t.length > 3 && typeof t[3] === 'number' ? t[3] : 0;
+    const minutesPlayed = t.length > 4 && typeof t[4] === 'number' ? t[4] : 90;
+    const minInOut = t.length > 5 ? t[5] : null;
+    const meta = t.length > 6 ? t[6] : undefined;
+    const live = indexedLive ?? livePlayerById?.get(playerId);
+
+    let name: string;
+    let position: Position;
+    let ovr: number;
+    let avatarSeed: string;
+    let nationality: CountryCode | undefined;
+    let age: number | undefined;
+
+    if (Array.isArray(meta)) {
+      name = meta[0];
+      position = meta[1];
+      ovr = meta[2];
+      avatarSeed = meta[3];
+      nationality = meta[4] ? (meta[4] as CountryCode) : undefined;
+      age = typeof meta[5] === 'number' && meta[5] > 0 ? meta[5] : undefined;
+    } else if (live) {
+      name = live.name;
+      position = live.position;
+      ovr = typeof meta === 'number' ? meta : live.ovr;
+      avatarSeed = live.avatarSeed;
+      nationality = live.nationality;
+      age = live.age;
+    } else {
+      name = 'Jugador';
+      position = 'MC';
+      ovr = typeof meta === 'number' ? meta : 62;
+      avatarSeed = `match_arch_${playerId}`;
+      nationality = 'ES';
+      age = 24;
+    }
+
+    const res: MatchPlayerRating = {
+      playerId,
+      clubId: (flags & 1) !== 0 ? awayClubId : homeClubId,
+      name,
+      ...(nationality ? { nationality } : {}),
+      ...(typeof age === 'number' ? { age } : {}),
+      position,
+      avatarSeed,
+      ovr,
+      tier: calculatePlayerTier(ovr),
+      goals: statsCode & 0xf,
+      assists: (statsCode >> 4) & 0xf,
+      saves: (statsCode >> 8) & 0x3f,
+      yellowCards: (statsCode >> 14) & 0x3,
+      redCard: (flags & 2) !== 0,
+      injured: (flags & 4) !== 0,
+      ...((flags & 8) !== 0 ? { knocked: true } : {}),
+      penaltyMissed: (flags & 16) !== 0,
+      minutesPlayed,
+      ...(minInOut && minInOut[0] >= 0 ? { minuteIn: minInOut[0] } : {}),
+      ...(minInOut && minInOut[1] >= 0 ? { minuteOut: minInOut[1] } : {}),
+      rating,
+    };
+    return res;
+  });
+
+  const analytics: MatchAnalytics | undefined = rawStats
+    ? {
+        homeStats: decodeTeamStatsTuple(rawStats[0]),
+        awayStats: decodeTeamStatsTuple(rawStats[1]),
+        playerRatings: decodedRatings,
+        mvpPlayerId:
+          typeof rawStats[2] === 'number'
+            ? decodedRatings[rawStats[2]]?.playerId ?? ''
+            : rawStats[2] ?? '',
+      }
+    : undefined;
+
+  const decodeLineupSide = (arr: (number | string)[]): (string | null)[] =>
+    arr.map((entryRef) => {
+      if (typeof entryRef === 'number') {
+        if (entryRef < 0) return null;
+        return decodedRatings[entryRef]?.playerId ?? null;
+      }
+      return entryRef || null;
+    });
+  const lineups = rawLineups
+    ? {
+        home: decodeLineupSide(rawLineups[0]),
+        away: decodeLineupSide(rawLineups[1]),
+      }
+    : undefined;
+
+  const economics = rawEconomics
+    ? {
+        home: decodeEconomicsTuple(rawEconomics[0], homeClubId),
+        away: decodeEconomicsTuple(rawEconomics[1], awayClubId),
+      }
+    : undefined;
+
+  const resolvePlayerRef = (
+    ref: CompactPlayerRef | null | undefined
+  ): { id?: string; name?: string } => {
+    if (ref === null || ref === undefined) return {};
+    if (typeof ref === 'number') {
+      const r = decodedRatings[ref];
+      return r ? { id: r.playerId, name: r.name } : {};
+    }
+    if (Array.isArray(ref)) {
+      const pid = ref[0] || undefined;
+      const pname = ref[1] || (pid ? livePlayerById?.get(pid)?.name : undefined);
+      return { id: pid, name: pname };
+    }
+    if (ref) {
+      return { id: ref, name: livePlayerById?.get(ref)?.name };
+    }
+    return {};
+  };
+
+  const homeClubName = clubNameById?.get(homeClubId) ?? 'Local';
+  const awayClubName = clubNameById?.get(awayClubId) ?? 'Visitante';
+  let runningHome = 0;
+  let runningAway = 0;
+
+  const timeline: MatchEvent[] = rawTimeline.map((t) => {
+    const minute = t[0];
+    const kind: MatchEventKind = RICH_EVENT_KINDS[t[1]] ?? 'possession';
+    const team: 'home' | 'away' | 'neutral' =
+      t[2] === 0 ? 'home' : t[2] === 1 ? 'away' : 'neutral';
+    if (kind === 'goal' || kind === 'penalty_goal') {
+      if (team === 'home') runningHome += 1;
+      else if (team === 'away') runningAway += 1;
+    }
+    const evHomeScore = kind === 'fulltime' ? homeScore : runningHome;
+    const evAwayScore = kind === 'fulltime' ? awayScore : runningAway;
+
+    const pInfo = resolvePlayerRef(t.length > 3 ? t[3] : null);
+    const auxInfo = resolvePlayerRef(t.length > 4 ? t[4] : null);
+    const ext = t.length > 5 ? t[5] : undefined;
+    const f = ext?.f ?? 0;
+
+    const evBase: Omit<MatchEvent, 'text'> = {
+      minute,
+      kind,
+      team,
+      ballZone: typeof ext?.bz === 'number' ? ext.bz / 100 : 0,
+      ballY: typeof ext?.by === 'number' ? ext.by / 100 : 0.5,
+      ...(pInfo.id ? { playerId: pInfo.id } : {}),
+      ...(pInfo.name ? { playerName: pInfo.name } : {}),
+      homeScore: evHomeScore,
+      awayScore: evAwayScore,
+    };
+
+    if (kind === 'substitution') {
+      if (auxInfo.id) evBase.subInPlayerId = auxInfo.id;
+      if (auxInfo.name) evBase.subInPlayerName = auxInfo.name;
+    } else if (kind === 'shot_saved' || kind === 'penalty_missed') {
+      if (auxInfo.id) evBase.keeperId = auxInfo.id;
+      if (auxInfo.name) evBase.keeperName = auxInfo.name;
+    } else if (auxInfo.id || auxInfo.name) {
+      if (auxInfo.id) evBase.assistPlayerId = auxInfo.id;
+      if (auxInfo.name) evBase.assistPlayerName = auxInfo.name;
+    }
+
+    if (ext?.kr) {
+      const kInfo = resolvePlayerRef(ext.kr);
+      if (kInfo.id) evBase.keeperId = kInfo.id;
+      if (kInfo.name) evBase.keeperName = kInfo.name;
+    }
+
+    if (f & 1) evBase.isPenalty = true;
+    if (f & 2) evBase.isSecondYellow = true;
+    if (f & 4) evBase.isKnock = true;
+    if (f & 8) evBase.forcedSub = true;
+    if (typeof ext?.sl === 'number') evBase.slotIndex = ext.sl;
+    if (typeof ext?.sr === 'number') evBase.suspensionRounds = ext.sr;
+    if (ext?.it) evBase.injuryType = ext.it;
+    if (typeof ext?.ir === 'number') evBase.injuryRounds = ext.ir;
+
+    return {
+      ...evBase,
+      text: buildReconstructedEventText(evBase, homeClubName, awayClubName),
+    };
+  });
+
+  return {
+    id,
+    season,
+    round,
+    ...(division ? { division } : {}),
+    ...(typeof slotIndex === 'number' ? { slotIndex } : {}),
+    homeClubId,
+    awayClubId,
+    scheduledAt,
+    status: 'finished',
+    homeScore,
+    awayScore,
+    timeline,
+    ...(lineups ? { lineups } : {}),
+    ...(analytics ? { analytics } : {}),
+    ...(economics ? { economics } : {}),
+  };
+}
+
+function encodeMatch(
+  m: MatchRecord,
+  livePlayerById?: ReadonlyMap<string, Player>,
+  livePlayerIndexById?: ReadonlyMap<string, number>
+): CompactMatchEntry {
+  const isDiv2 = m.division === 2;
+  if (m.status === 'scheduled' && m.timeline.length === 0 && !m.analytics && !m.economics) {
+    return isDiv2
+      ? ['s', m.id, m.season, m.round, m.homeClubId, m.awayClubId, m.scheduledAt, 2]
+      : ['s', m.id, m.season, m.round, m.homeClubId, m.awayClubId, m.scheduledAt];
+  }
+  if (m.status === 'finished' && !m.analytics && !m.economics && !m.forfeit) {
+    const goals: CompactGoalTuple[] = m.timeline
+      .filter((ev) => ev.kind === 'goal' || ev.kind === 'penalty_goal')
+      .map((ev) => {
+        const isPen: 0 | 1 = ev.kind === 'penalty_goal' || ev.isPenalty ? 1 : 0;
+        const isAway: 0 | 1 = ev.team === 'away' ? 1 : 0;
+        const pId = ev.playerId ?? '';
+        const liveIdx = pId ? livePlayerIndexById?.get(pId) : undefined;
+        if (liveIdx !== undefined) {
+          if (ev.assistPlayerName) {
+            return [ev.minute, isPen, isAway, liveIdx, '', ev.assistPlayerName];
+          }
+          return [ev.minute, isPen, isAway, liveIdx];
+        }
+        // Fallback when player is retired/deleted: preserve id & literal name
+        const pName = pId && livePlayerById?.has(pId) ? '' : ev.playerName ?? '';
+        if (ev.assistPlayerName) {
+          return [ev.minute, isPen, isAway, pId, pName, ev.assistPlayerName];
+        }
+        return [ev.minute, isPen, isAway, pId, pName];
+      });
+    return isDiv2
+      ? [
+          'f',
+          m.id,
+          m.season,
+          m.round,
+          m.homeClubId,
+          m.awayClubId,
+          m.scheduledAt,
+          m.homeScore,
+          m.awayScore,
+          goals,
+          2,
+        ]
+      : [
+          'f',
+          m.id,
+          m.season,
+          m.round,
+          m.homeClubId,
+          m.awayClubId,
+          m.scheduledAt,
+          m.homeScore,
+          m.awayScore,
+          goals,
+        ];
+  }
+  if (m.status === 'finished' && !m.forfeit) {
+    return encodeRichMatch(m, livePlayerById, livePlayerIndexById);
   }
   return ['o', m];
 }
 
 function decodeMatch(
   entry: CompactMatchEntry,
-  playerNameById?: ReadonlyMap<string, string>
+  playerNameById?: ReadonlyMap<string, string>,
+  livePlayerById?: ReadonlyMap<string, Player>,
+  clubNameById?: ReadonlyMap<string, string>,
+  decodedPlayers?: readonly Player[]
 ): MatchRecord {
   if (entry[0] === 's') {
+    const division = entry.length > 7 && entry[7] === 2 ? (2 as const) : undefined;
     return {
       id: entry[1],
       season: entry[2],
       round: entry[3],
+      ...(division ? { division } : {}),
       homeClubId: entry[4],
       awayClubId: entry[5],
       scheduledAt: entry[6],
@@ -685,6 +1442,7 @@ function decodeMatch(
     };
   }
   if (entry[0] === 'f') {
+    const division = entry.length > 10 && entry[10] === 2 ? (2 as const) : undefined;
     let runningHome = 0;
     let runningAway = 0;
     const timeline: MatchEvent[] = entry[9].map((g) => {
@@ -692,8 +1450,13 @@ function decodeMatch(
       const team: 'home' | 'away' = g[2] === 1 ? 'away' : 'home';
       if (team === 'home') runningHome += 1;
       else runningAway += 1;
-      const pId = g[3] || undefined;
-      const pName = g[4] || (pId ? playerNameById?.get(pId) : undefined);
+      const rawRef = g[3];
+      const indexedPlayer =
+        typeof rawRef === 'number' && decodedPlayers ? decodedPlayers[rawRef] : undefined;
+      const pId = indexedPlayer ? indexedPlayer.id : (typeof rawRef === 'string' && rawRef ? rawRef : undefined);
+      const rawName = g.length > 4 && typeof g[4] === 'string' ? g[4] : '';
+      const pName =
+        rawName || indexedPlayer?.name || (pId ? playerNameById?.get(pId) : undefined);
       const ev: MatchEvent = {
         minute: g[0],
         kind: isPen ? 'penalty_goal' : 'goal',
@@ -716,6 +1479,7 @@ function decodeMatch(
       id: entry[1],
       season: entry[2],
       round: entry[3],
+      ...(division ? { division } : {}),
       homeClubId: entry[4],
       awayClubId: entry[5],
       scheduledAt: entry[6],
@@ -724,6 +1488,9 @@ function decodeMatch(
       awayScore: entry[8],
       timeline,
     };
+  }
+  if (entry[0] === 'r') {
+    return decodeRichMatch(entry, livePlayerById, clubNameById, decodedPlayers);
   }
   return entry[1];
 }
@@ -1067,6 +1834,8 @@ function compactClubForWire(club: Club): CompactWireClub {
     crestShape: _s,
     crestPattern: _p,
     crest: _c,
+    division,
+    joinedSeason,
     mailbox,
     consumables,
     pendingConsumablePacks,
@@ -1084,10 +1853,12 @@ function compactClubForWire(club: Club): CompactWireClub {
     pendingDilemmaBets,
     ...baseClub
   } = club;
-  const compactedClub: CompactWireClub =
-    Object.keys(sparseCrest).length > 0
-      ? { ...baseClub, crest: sparseCrest as ClubCrestConfig }
-      : baseClub;
+  const compactedClub: CompactWireClub = {
+    ...baseClub,
+    ...(division === 2 ? { division: 2 as const } : {}),
+    ...(typeof joinedSeason === 'number' && joinedSeason > 1 ? { joinedSeason } : {}),
+    ...(Object.keys(sparseCrest).length > 0 ? { crest: sparseCrest as ClubCrestConfig } : {}),
+  };
 
   const prunedMailbox = pruneClubMailbox(mailbox);
 
@@ -1491,19 +2262,40 @@ export function packStateSnapshot(league: LeagueState): PackedStateSnapshotV2 {
     preseasonMarketState,
     lastDraftFirstPickClubId,
     matchVisualMode,
+    leagueStructure,
+    divisionSize,
+    humanStartDivision,
+    nationalCupEnabled,
+    europeanCupEnabled,
+    seasonSlots,
+    currentSlotIndex,
+    secondDivisionChampions,
     ...rest
   } = compacted;
-  const livePlayerIds = new Set(players.map((p) => p.id));
+  const livePlayerById = new Map(players.map((p) => [p.id, p]));
+  const livePlayerIndexById = new Map(players.map((p, idx) => [p.id, idx]));
+  const hasNonStandardSlots =
+    Array.isArray(seasonSlots) && seasonSlots.some((slot) => slot.type !== 'league');
   const wire: CompactLeagueWireV4 = {
     ...rest,
     ...(matchVisualMode === '25d' ? { _mv: 1 as const } : {}),
+    ...(leagueStructure === 'divisions' ? { _ls: 1 as const } : {}),
+    ...(divisionSize === 12 ? { _ds: 12 as const } : {}),
+    ...(humanStartDivision === 'second' ? { _hs: 1 as const } : {}),
+    ...(nationalCupEnabled ? { _nc: 1 as const } : {}),
+    ...(europeanCupEnabled ? { _ec: 1 as const } : {}),
+    ...(hasNonStandardSlots ? { seasonSlots } : {}),
+    ...(hasNonStandardSlots && typeof currentSlotIndex === 'number' ? { currentSlotIndex } : {}),
+    ...(Array.isArray(secondDivisionChampions) && secondDivisionChampions.length > 0
+      ? { secondDivisionChampions }
+      : {}),
     ...(lastDraftFirstPickClubId ? { lastDraftFirstPickClubId } : {}),
     ...(preseasonMarketState ? { preseasonMarketState } : {}),
     ...(draftState ? { _dr: encodeDraftStateForWire(draftState) } : {}),
     clubs: clubs.map(compactClubForWire),
     stateVersion,
     _p: players.map(encodePlayerV4),
-    _m: matches.map((m) => encodeMatch(m, livePlayerIds)),
+    _m: matches.map((m) => encodeMatch(m, livePlayerById, livePlayerIndexById)),
   };
   return {
     v: 4,
@@ -1540,10 +2332,29 @@ export function unpackStateSnapshot(raw: unknown): LeagueState | null {
   if (rec.v === 4 && typeof rec.json === 'string') {
     try {
       const wire = JSON.parse(rec.json) as CompactLeagueWireV4;
-      const { _p, _m, _dr, _mv, matchVisualMode: rawVisualMode, ...rest } = wire;
+      const {
+        _p,
+        _m,
+        _dr,
+        _mv,
+        _ls,
+        _ds,
+        _hs,
+        _nc,
+        _ec,
+        matchVisualMode: rawVisualMode,
+        ...rest
+      } = wire;
       const decodedPlayers = Array.isArray(_p) ? _p.map(decodePlayerV4) : [];
       const playerNameById = new Map(decodedPlayers.map((p) => [p.id, p.name]));
+      const livePlayerById = new Map(decodedPlayers.map((p) => [p.id, p]));
       const extraRev = Boolean(rest.extraRevenueEnabled);
+      const decodedClubs = Array.isArray(rest.clubs)
+        ? (rest.clubs as CompactWireClub[]).map((c) =>
+            inflateClubFromWire(c, playerNameById, extraRev)
+          )
+        : [];
+      const clubNameById = new Map(decodedClubs.map((c) => [c.id, c.clubName]));
       const decodedVisualMode =
         _mv === 1 || rawVisualMode === '25d'
           ? ('25d' as const)
@@ -1553,14 +2364,17 @@ export function unpackStateSnapshot(raw: unknown): LeagueState | null {
       const inflated: LeagueState = {
         ...rest,
         ...(decodedVisualMode ? { matchVisualMode: decodedVisualMode } : {}),
+        ...(_ls === 1 ? { leagueStructure: 'divisions' as const } : {}),
+        ...(_ds === 12 ? { divisionSize: 12 as const } : {}),
+        ...(_hs === 1 ? { humanStartDivision: 'second' as const } : {}),
+        ...(_nc === 1 ? { nationalCupEnabled: true } : {}),
+        ...(_ec === 1 ? { europeanCupEnabled: true } : {}),
         ...(_dr ? { draftState: decodeDraftStateFromWire(_dr) } : {}),
-        clubs: Array.isArray(rest.clubs)
-          ? (rest.clubs as CompactWireClub[]).map((c) =>
-              inflateClubFromWire(c, playerNameById, extraRev)
-            )
-          : [],
+        clubs: decodedClubs,
         players: decodedPlayers,
-        matches: Array.isArray(_m) ? _m.map((m) => decodeMatch(m, playerNameById)) : [],
+        matches: Array.isArray(_m)
+          ? _m.map((m) => decodeMatch(m, playerNameById, livePlayerById, clubNameById, decodedPlayers))
+          : [],
       };
       const migrated = migrateLeagueState(inflated);
       const version = extractStateVersion(rec);

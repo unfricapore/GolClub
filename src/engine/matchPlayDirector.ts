@@ -589,6 +589,16 @@ function setSimPhase(sim: MatchSimState, nextPhase: MatchSimPhase): void {
 
 function finalizeMatchFulltime(sim: MatchSimState, outputs: MatchSimStepOutputs): void {
   if (sim.fulltimeDone) return;
+  // Flush any active in-flight official non-goal event (e.g. a 94' yellow card mid-buildup)
+  if (
+    sim.activeEvent &&
+    isOfficialQueuedEvent(sim.activeEvent.queued) &&
+    !sim.revealedIds.has(sim.activeEvent.queued.id)
+  ) {
+    sim.revealedIds.add(sim.activeEvent.queued.id);
+    outputs.revealedEventIds.push(sim.activeEvent.queued.id);
+    applyLiveLineupEventsToSim(sim, sim.activeEvent.queued.event);
+  }
   // Flush any remaining official acta events so no official card/sub/goal/fulltime is ever lost
   while (sim.nextEventIndex < sim.eventQueue.length) {
     const rem = sim.eventQueue[sim.nextEventIndex];
@@ -626,11 +636,18 @@ export function getVisualEventId(ev: VisualMatchEvent, index: number): string {
  * Extracts clean uppercase surname for floating pitch labels (e.g. "S. ORTEGA" -> "ORTEGA").
  */
 export function formatPitchSurname(player: Player | undefined, fallbackName?: string): string {
-  const raw = (player?.name || fallbackName || '').trim();
-  if (!raw) return '';
-  const parts = raw.split(/\s+/);
-  const surname = parts.length > 1 ? parts[parts.length - 1] : parts[0];
-  return surname.toUpperCase().slice(0, 12);
+  const playerRaw = (player?.name || '').trim();
+  if (playerRaw) {
+    const parts = playerRaw.split(/\s+/);
+    const surname = parts.length > 1 ? parts[parts.length - 1] : parts[0];
+    return surname.toUpperCase().slice(0, 12);
+  }
+  const fb = (fallbackName || '').trim();
+  if (!fb) return '';
+  // Never emit bare numeric fallback tokens like "2" or "6" from strings such as "UDA 2"
+  const parts = fb.split(/\s+/).filter((tok) => !/^\d+$/.test(tok));
+  const label = parts.length > 0 ? parts[parts.length - 1] : fb;
+  return label.toUpperCase().slice(0, 12);
 }
 
 export function classifyVisualEvent(ev: VisualMatchEvent): MatchSimEventCategory | null {

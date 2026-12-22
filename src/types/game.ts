@@ -20,7 +20,20 @@ export type MinigameType = 'regate' | 'ataque' | 'defensa' | 'pases' | 'porteria
 export type LeagueStatus = 'lobby' | 'active' | 'offseason';
 export type LeagueGameMode = 'classic' | 'arcade';
 export type MatchVisualMode = '2d' | '25d';
+export type LeagueStructure = 'draft' | 'divisions';
+export type DivisionSize = 10 | 12;
+export type HumanStartDivision = 'first' | 'second';
+export type ClubDivision = 1 | 2;
+export type SeasonSlotType = 'league' | 'cup' | 'europe';
 export type ArcadeRoundPhase = 'prep' | 'live' | 'idle';
+
+export interface SeasonSlot {
+  index: number;
+  type: SeasonSlotType;
+  roundNumber: number;
+  label: string;
+  scheduledAt?: number;
+}
 export type CrestShape =
   | 'classic'
   | 'spanish'
@@ -592,6 +605,10 @@ export interface Club {
   sponsors: SponsorContract[];
   tactics: TacticsConfig;
   standing: ClubStanding;
+  /** Division tier in Divisions Mode (1 = 1ª División, 2 = 2ª División; defaults to 1). */
+  division?: ClubDivision;
+  /** Season number when this club joined the league (anti-rookie safeguard for Bot scaling; defaults to 1). */
+  joinedSeason?: number;
   mailbox?: ClubMailMessage[]; // Persistent official club messages (capped at 25 permanent + pending consumable packs)
   pendingPacks?: PendingPack[]; // Unopened player packs awaiting atomic claim
   consumables?: ConsumableItem[]; // Locker inventory (max 10; human clubs only)
@@ -790,6 +807,10 @@ export interface MatchRecord {
   id: string;
   season: number;
   round: number;
+  /** Division identifier in Divisions Mode (1 = 1ª División, 2 = 2ª División; omitted => 1). */
+  division?: ClubDivision;
+  /** Index inside `league.seasonSlots` (omitted when 1:1 with `round - 1`). */
+  slotIndex?: number;
   homeClubId: string;
   awayClubId: string;
   scheduledAt: number; // Epoch ms
@@ -827,6 +848,19 @@ export interface ChampionRecord {
   points: number;
   topScorerName?: string;
   topScorerGoals?: number;
+}
+
+export interface SecondDivisionChampionRecord {
+  season: number;
+  clubId?: string;
+  clubName: string;
+  shortName?: string;
+  primaryColor?: string;
+  secondaryColor?: string;
+  managerName: string;
+  points: number;
+  promotedClubNames?: string[];
+  relegatedClubNames?: string[];
 }
 
 export type DraftFormat = 'single_turn' | 'snake_rounds';
@@ -918,8 +952,21 @@ export interface LeagueState {
   status: LeagueStatus;
   gameMode?: LeagueGameMode; // 'classic' (scheduled daily + training) | 'arcade' (ready-check + fast matches + match stat progression)
   matchVisualMode?: MatchVisualMode; // '2d' (classic top-down tokens, 1 min Arcade / 6 min Classic) | '25d' (pixel-art stadium, 2 min Arcade / 6 min Classic)
+  /** Exclusive competition structure: 'draft' (single table + Draft Room) vs 'divisions' (1ª & 2ª División, no Draft). */
+  leagueStructure?: LeagueStructure;
+  /** Teams per division when `leagueStructure === 'divisions'` (10 => 20 total / 18 rounds, 12 => 24 total / 22 rounds). */
+  divisionSize?: DivisionSize;
+  /** Season 1 Lobby placement for human managers in Divisions Mode ('first' = 1ª Div., 'second' = 2ª Div.). */
+  humanStartDivision?: HumanStartDivision;
+  /** Phase 2 placeholders (always false until Phase 2 UI/engine ships). */
+  nationalCupEnabled?: boolean;
+  europeanCupEnabled?: boolean;
+  /** Unified season calendar slots (Phase 1: all type 'league'; Phase 2 interleaves 'cup' and 'europe'). */
+  seasonSlots?: SeasonSlot[];
+  /** Current 0-based index into `seasonSlots` (kept synced 1:1 with `currentRound - 1` in Phase 1). */
+  currentSlotIndex?: number;
   arcadeReadyClubIds?: string[]; // Human club IDs marked Ready for current Arcade phase (prep -> kickoff OR live -> settle)
-  maxTeams: number;        // 10..20
+  maxTeams: number;        // 10..20 in Draft mode; 20 (10+10) or 24 (12+12) in Divisions mode
   matchesPerDay: 1 | 2;
   matchHours: string[];    // e.g. ["20:00"] or ["13:00", "20:00"]
   marketSize: number;      // 10..50
@@ -960,6 +1007,8 @@ export interface LeagueState {
   matches: MatchRecord[];
   feed: FeedEvent[];
   champions: ChampionRecord[];
+  /** Historical 2ª División champions & promotion/relegation log (kept separate from 1ª División titles). */
+  secondDivisionChampions?: SecondDivisionChampionRecord[];
   lastTrainingResolvedDate?: string;
   lastSettledTrainingKey?: string; // Idempotency guard: "T{season}-J{round}"
 }

@@ -22,15 +22,24 @@ import {
 import type {
   Club,
   ClubCrestConfig,
+  DivisionSize,
   DraftFormat,
   DraftTurnDurationHours,
+  HumanStartDivision,
   LeagueEconomyModules,
   LeagueGameMode,
   LeagueState,
+  LeagueStructure,
   MatchVisualMode,
   PostDraftMarketRotations,
   UserProfile,
 } from '../types/game';
+import {
+  getClubDivision,
+  getDivisionSize,
+  getHumanStartDivision,
+  isDivisionsLeague,
+} from '../engine/calendarSlots';
 import {
   DEFAULT_NEW_LEAGUE_DRAFT_SETTINGS,
   DRAFT_FORMAT_OPTIONS,
@@ -73,6 +82,9 @@ interface LeagueModalProps {
     leagueName: string;
     gameMode: LeagueGameMode;
     matchVisualMode: MatchVisualMode;
+    leagueStructure: LeagueStructure;
+    divisionSize: DivisionSize;
+    humanStartDivision: HumanStartDivision;
     maxTeams: number;
     matchesPerDay: 1 | 2;
     matchHours: string[];
@@ -92,6 +104,11 @@ interface LeagueModalProps {
   }) => void;
   onChangeGameMode?: (mode: LeagueGameMode) => void;
   onChangeMatchVisualMode?: (mode: MatchVisualMode) => void;
+  onChangeLeagueStructure?: (patch: {
+    leagueStructure?: LeagueStructure;
+    divisionSize?: DivisionSize;
+    humanStartDivision?: HumanStartDivision;
+  }) => void;
   onChangeFranchisePlayerEnabled?: (enabled: boolean) => void;
   onChangeDraftSettings?: (patch: {
     draftEnabled?: boolean;
@@ -188,6 +205,7 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
   onCreateLeague,
   onChangeGameMode,
   onChangeMatchVisualMode,
+  onChangeLeagueStructure,
   onChangeFranchisePlayerEnabled,
   onChangeDraftSettings,
   onChangeEconomyModules,
@@ -229,6 +247,9 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
 
   // Create form state
   const [leagueName, setLeagueName] = useState('');
+  const [leagueStructure, setLeagueStructure] = useState<LeagueStructure>('draft');
+  const [divisionSize, setDivisionSize] = useState<DivisionSize>(10);
+  const [humanStartDivision, setHumanStartDivision] = useState<HumanStartDivision>('first');
   const [gameMode, setGameMode] = useState<LeagueGameMode>('classic');
   const [matchVisualMode, setMatchVisualMode] = useState<MatchVisualMode>('25d');
   const [maxTeams, setMaxTeams] = useState(12);
@@ -383,13 +404,16 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
       leagueName: leagueName.trim(),
       gameMode,
       matchVisualMode,
-      maxTeams,
+      leagueStructure,
+      divisionSize,
+      humanStartDivision,
+      maxTeams: leagueStructure === 'divisions' ? divisionSize * 2 : maxTeams,
       matchesPerDay: gameMode === 'arcade' ? 1 : matchesPerDay,
       matchHours: gameMode === 'arcade' ? ['20:00'] : matchHours,
       marketSize,
       initialBudget,
       franchisePlayerEnabled,
-      draftEnabled,
+      draftEnabled: leagueStructure === 'divisions' ? false : draftEnabled,
       draftFormat,
       draftTurnDurationHours,
       postDraftMarketRotations,
@@ -527,7 +551,7 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                 Ligas Privadas y Lobby
               </h2>
               <p className="text-[11px] sm:text-xs text-[var(--text-secondary)] truncate">
-                Crea tu liga entre amigos (10-20 equipos) y gestiona temporadas
+                Crea tu liga entre amigos (Franquicias o 1ª/2ª División) y gestiona temporadas
               </p>
             </div>
           </div>
@@ -662,6 +686,11 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                     {activeLeague.inviteCode}
                   </div>
                   <div className="text-xs text-[var(--text-secondary)] mt-0.5">
+                    {isDivisionsLeague(activeLeague) ? (
+                      <span className="font-semibold text-[var(--accent-bright)]">
+                        Divisiones 1ª y 2ª ({getDivisionSize(activeLeague)} eq./div.) ·{' '}
+                      </span>
+                    ) : null}
                     {activeLeague.gameMode === 'arcade' ? (
                       <>
                         <span className="font-semibold text-[var(--accent-bright)]">
@@ -682,6 +711,97 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                       </>
                     )}
                   </div>
+                  {isAdmin &&
+                    onChangeLeagueStructure &&
+                    activeLeague.currentSeason === 1 &&
+                    (() => {
+                      const canEditStructure = activeLeague.status === 'lobby';
+                      const activeDivisions = isDivisionsLeague(activeLeague);
+                      const activeDivSize = getDivisionSize(activeLeague);
+                      const activeStartDiv = getHumanStartDivision(activeLeague);
+                      const lockReason = 'Solo se puede cambiar la estructura en el Lobby antes de iniciar T1';
+                      return (
+                        <div className="mt-2.5 space-y-1.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-[11px] font-semibold text-[var(--text-secondary)]">
+                              Estructura:
+                            </span>
+                            <div
+                              className={`inline-flex p-0.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-subtle)] ${
+                                !canEditStructure ? 'opacity-65' : ''
+                              }`}
+                              title={!canEditStructure ? lockReason : undefined}
+                            >
+                              <button
+                                type="button"
+                                disabled={!canEditStructure}
+                                onClick={() => onChangeLeagueStructure({ leagueStructure: 'draft' })}
+                                className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                                  !canEditStructure ? 'cursor-not-allowed' : 'cursor-pointer'
+                                } ${
+                                  !activeDivisions
+                                    ? 'bg-[#14201A] dark:bg-[#1E3529] text-white'
+                                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                                }`}
+                              >
+                                Franquicias (Draft)
+                              </button>
+                              <button
+                                type="button"
+                                disabled={!canEditStructure}
+                                onClick={() => onChangeLeagueStructure({ leagueStructure: 'divisions' })}
+                                className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                                  !canEditStructure ? 'cursor-not-allowed' : 'cursor-pointer'
+                                } ${
+                                  activeDivisions
+                                    ? 'bg-[var(--accent-primary)] text-white'
+                                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                                }`}
+                              >
+                                Divisiones (1ª y 2ª)
+                              </button>
+                            </div>
+                            {!canEditStructure && (
+                              <span className="text-[10px] text-[var(--text-muted)]">
+                                Bloqueado tras iniciar T1
+                              </span>
+                            )}
+                          </div>
+                          {activeDivisions && (
+                            <div className="flex flex-wrap items-center gap-2 pl-1">
+                              <button
+                                type="button"
+                                disabled={!canEditStructure}
+                                onClick={() =>
+                                  onChangeLeagueStructure({
+                                    divisionSize: activeDivSize === 10 ? 12 : 10,
+                                  })
+                                }
+                                className={`px-2 py-1 rounded-md border text-[11px] font-semibold bg-[var(--bg-card)] border-[var(--border-subtle)] text-[var(--text-primary)] ${
+                                  !canEditStructure ? 'opacity-65 cursor-not-allowed' : 'cursor-pointer'
+                                }`}
+                              >
+                                {activeDivSize} eq./div. ({activeDivSize * 2} totales · {activeDivSize === 12 ? 3 : 2} suben/bajan)
+                              </button>
+                              <button
+                                type="button"
+                                disabled={!canEditStructure}
+                                onClick={() =>
+                                  onChangeLeagueStructure({
+                                    humanStartDivision: activeStartDiv === 'first' ? 'second' : 'first',
+                                  })
+                                }
+                                className={`px-2 py-1 rounded-md border text-[11px] font-semibold bg-[var(--bg-card)] border-[var(--border-subtle)] text-[var(--text-primary)] ${
+                                  !canEditStructure ? 'opacity-65 cursor-not-allowed' : 'cursor-pointer'
+                                }`}
+                              >
+                                Arranque T1: {activeStartDiv === 'second' ? 'Desde Abajo (2ª Div.)' : 'Estándar (1ª Div.)'}
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                   {isAdmin &&
                     onChangeGameMode &&
                     (() => {
@@ -830,7 +950,7 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                       </div>
                     );
                   })()}
-                  {isAdmin && onChangeDraftSettings && (() => {
+                  {isAdmin && onChangeDraftSettings && !isDivisionsLeague(activeLeague) && (() => {
                     const canEditDraft =
                       activeLeague.status !== 'active' &&
                       !activeLeague.draftState &&
@@ -1212,9 +1332,15 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                   Clubes Participantes ({approvedClubs.length}/{activeLeague.maxTeams})
                 </h3>
                 <div className="divide-y divide-[var(--border-inner)] border border-[var(--border-inner)] rounded-lg overflow-hidden">
-                  {approvedClubs.map((c) => {
+                  {(isDivisionsLeague(activeLeague)
+                    ? [...approvedClubs].sort(
+                        (a, b) => getClubDivision(a) - getClubDivision(b) || Number(a.isBot) - Number(b.isBot)
+                      )
+                    : approvedClubs
+                  ).map((c) => {
                     const isMine = !c.isBot && c.userId === user.uid;
                     const isLeagueAdminClub = c.userId === activeLeague.adminId;
+                    const clubDiv = getClubDivision(c);
                     const canPromoteToAdmin =
                       isAdmin &&
                       !c.isBot &&
@@ -1242,6 +1368,17 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                           <div className="min-w-0">
                             <div className="font-semibold text-[var(--text-primary)] truncate flex items-center gap-1.5">
                               <span>{c.clubName}</span>
+                              {isDivisionsLeague(activeLeague) && (
+                                <span
+                                  className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded border ${
+                                    clubDiv === 1
+                                      ? 'bg-[#FEF3C7]/75 dark:bg-[#2B2210] border-[#D97706]/45 text-[#92400E] dark:text-[#FDE047]'
+                                      : 'bg-[var(--bg-elevated)] border-[var(--border-subtle)] text-[var(--text-secondary)]'
+                                  }`}
+                                >
+                                  {clubDiv}ª Div.
+                                </span>
+                              )}
                               {isMine && (
                                 <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[var(--bg-card)] border border-[var(--border-subtle)] text-[var(--accent-bright)]">
                                   Tú
@@ -1398,6 +1535,120 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                 />
               </div>
 
+              {/* Exclusive League Structure Selector: Franchise (Draft) vs Divisions (1ª & 2ª) */}
+              <div className="space-y-2.5">
+                <span className="block text-xs font-semibold text-[var(--text-secondary)]">
+                  Estructura de la Liga
+                </span>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    data-testid="create-structure-draft"
+                    onClick={() => setLeagueStructure('draft')}
+                    className={`p-3 rounded-lg border text-left transition-colors cursor-pointer ${
+                      leagueStructure === 'draft'
+                        ? 'bg-[var(--bg-highlight)] border-[var(--accent-primary)]'
+                        : 'bg-[var(--bg-elevated)] border-[var(--border-subtle)] hover:border-[var(--accent-primary)]/50'
+                    }`}
+                  >
+                    <div className="text-xs font-bold text-[var(--text-primary)]">
+                      Modo Franquicias (Draft)
+                    </div>
+                    <p className="text-[11px] text-[var(--text-secondary)] mt-1 leading-snug">
+                      División única (10–20 equipos), sin ascensos/descensos, con Sala del Draft y Rookies entre temporadas.
+                    </p>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="create-structure-divisions"
+                    onClick={() => setLeagueStructure('divisions')}
+                    className={`p-3 rounded-lg border text-left transition-colors cursor-pointer ${
+                      leagueStructure === 'divisions'
+                        ? 'bg-[var(--bg-highlight)] border-[var(--accent-primary)]'
+                        : 'bg-[var(--bg-elevated)] border-[var(--border-subtle)] hover:border-[var(--accent-primary)]/50'
+                    }`}
+                  >
+                    <div className="text-xs font-bold text-[var(--text-primary)]">
+                      Modo Divisiones (Ascensos y Descensos)
+                    </div>
+                    <p className="text-[11px] text-[var(--text-secondary)] mt-1 leading-snug">
+                      1ª y 2ª División simétricas (10 o 12 eq./div.), ascensos/descensos directos y sin Draft.
+                    </p>
+                  </button>
+                </div>
+
+                {leagueStructure === 'divisions' && (
+                  <div className="p-3 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-inner)] space-y-2.5">
+                    <div>
+                      <span className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1">
+                        Equipos por división
+                      </span>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {([
+                          { size: 10 as DivisionSize, label: '10 equipos (20 totales · 2 suben/bajan)', rounds: 18 },
+                          { size: 12 as DivisionSize, label: '12 equipos (24 totales · 3 suben/bajan)', rounds: 22 },
+                        ]).map((opt) => (
+                          <button
+                            key={opt.size}
+                            type="button"
+                            data-testid={`create-division-size-${opt.size}`}
+                            onClick={() => setDivisionSize(opt.size)}
+                            className={`p-2 rounded-lg border text-left text-xs font-semibold transition-colors cursor-pointer ${
+                              divisionSize === opt.size
+                                ? 'bg-[var(--bg-highlight)] border-[var(--accent-primary)] text-[var(--text-primary)]'
+                                : 'bg-[var(--bg-card)] border-[var(--border-subtle)] text-[var(--text-secondary)]'
+                            }`}
+                          >
+                            <div>{opt.label}</div>
+                            <div className="text-[10.5px] font-normal text-[var(--text-muted)] mt-0.5">
+                              {opt.rounds} jornadas por temporada
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div>
+                      <span className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1">
+                        Arranque de mánagers (T1)
+                      </span>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          data-testid="create-start-division-first"
+                          onClick={() => setHumanStartDivision('first')}
+                          className={`p-2 rounded-lg border text-left text-xs font-semibold transition-colors cursor-pointer ${
+                            humanStartDivision === 'first'
+                              ? 'bg-[var(--bg-highlight)] border-[var(--accent-primary)] text-[var(--text-primary)]'
+                              : 'bg-[var(--bg-card)] border-[var(--border-subtle)] text-[var(--text-secondary)]'
+                          }`}
+                        >
+                          <div>Estándar (1ª División)</div>
+                          <div className="text-[10.5px] font-normal text-[var(--text-muted)] mt-0.5">
+                            Los mánagers del Lobby arrancan en 1ª (excedente a 2ª).
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="create-start-division-second"
+                          onClick={() => setHumanStartDivision('second')}
+                          className={`p-2 rounded-lg border text-left text-xs font-semibold transition-colors cursor-pointer ${
+                            humanStartDivision === 'second'
+                              ? 'bg-[var(--bg-highlight)] border-[var(--accent-primary)] text-[var(--text-primary)]'
+                              : 'bg-[var(--bg-card)] border-[var(--border-subtle)] text-[var(--text-secondary)]'
+                          }`}
+                        >
+                          <div>Desde Abajo (2ª División)</div>
+                          <div className="text-[10.5px] font-normal text-[var(--text-muted)] mt-0.5">
+                            Todos los mánagers arrancan en 2ª luchando por ascender.
+                          </div>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+
               {/* Game Mode Selector: Classic vs Arcade */}
               <div>
                 <span className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
@@ -1487,27 +1738,36 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
               </div>
 
               <div
-                className={`grid grid-cols-1 ${gameMode === 'classic' ? 'sm:grid-cols-3' : 'sm:grid-cols-2'
-                  } gap-4`}
+                className={`grid grid-cols-1 ${
+                  leagueStructure === 'divisions'
+                    ? gameMode === 'classic'
+                      ? 'sm:grid-cols-2'
+                      : 'sm:grid-cols-1'
+                    : gameMode === 'classic'
+                      ? 'sm:grid-cols-3'
+                      : 'sm:grid-cols-2'
+                } gap-4`}
               >
-                <div>
-                  <label
-                    htmlFor="max-teams"
-                    className="block text-xs font-semibold text-[var(--text-secondary)] mb-1"
-                  >
-                    Equipos ({maxTeams}) · Mín 10 / Máx 20
-                  </label>
-                  <input
-                    id="max-teams"
-                    type="range"
-                    min={10}
-                    max={20}
-                    step={2}
-                    value={maxTeams}
-                    onChange={(e) => setMaxTeams(Number(e.target.value))}
-                    className="w-full accent-[#3E8E52]"
-                  />
-                </div>
+                {leagueStructure !== 'divisions' && (
+                  <div>
+                    <label
+                      htmlFor="max-teams"
+                      className="block text-xs font-semibold text-[var(--text-secondary)] mb-1"
+                    >
+                      Equipos ({maxTeams}) · Mín 10 / Máx 20
+                    </label>
+                    <input
+                      id="max-teams"
+                      type="range"
+                      min={10}
+                      max={20}
+                      step={2}
+                      value={maxTeams}
+                      onChange={(e) => setMaxTeams(Number(e.target.value))}
+                      className="w-full accent-[#3E8E52]"
+                    />
+                  </div>
+                )}
                 <div>
                   <label
                     htmlFor="market-size"
@@ -1610,7 +1870,8 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                 </button>
               </div>
 
-              {/* End-of-Season Draft & Post-Draft Market Settings */}
+              {/* End-of-Season Draft & Post-Draft Market Settings (Franchise/Draft mode only) */}
+              {leagueStructure !== 'divisions' && (
               <div className="p-3.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-inner)] space-y-3">
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
@@ -1724,6 +1985,7 @@ export const LeagueModal: React.FC<LeagueModalProps> = ({
                   </div>
                 )}
               </div>
+              )}
 
               {/* 6 Configurable Economy & Management Modules */}
               <div className="p-3.5 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-inner)] space-y-2.5">

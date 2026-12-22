@@ -25,7 +25,10 @@ import {
   isPlayerAvailableForMatch,
   MINIGAME_META,
   sortStandings,
+  sortStandingsByDivision,
 } from '../engine/calculations';
+import { getClubDivision, getDivisionSize, isDivisionsLeague } from '../engine/calendarSlots';
+import { LEAGUE_TROPHY_SPRITE_PATH } from '../config/botScalingBalance';
 import type { ClassicRoundWindowInfo } from '../engine/leagueActions';
 import { getMatchDurationMinutesLabel } from '../engine/matchSimulator';
 import { isFeedEventSpoiler } from '../utils/spoilerShield';
@@ -96,6 +99,8 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
   onSimulateDemoSeason,
 }) => {
   const isArcade = league.gameMode === 'arcade';
+  const divisionsMode = isDivisionsLeague(league);
+  const myDivision = getClubDivision(myClub);
   const protectedRounds = spoilerProtectedRounds ?? new Set<number>();
   const hasUnseenSpoilers = spoilerFreeEnabled && unseenMatches.length > 0;
   const oldestUnseenMatch = unseenMatches[0] ?? null;
@@ -110,9 +115,29 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
   const amIReady = arcadeReadySet.has(myClub.id);
   const [showFullTable, setShowFullTable] = useState(false);
 
-  const standings = useMemo(() => sortStandings(league.clubs), [league.clubs]);
+  const standings = useMemo(
+    () =>
+      divisionsMode
+        ? sortStandingsByDivision(league.clubs, myDivision)
+        : sortStandings(league.clubs),
+    [divisionsMode, league.clubs, myDivision]
+  );
   const myPosition = standings.findIndex((c) => c.id === myClub.id) + 1;
   const clubMap = useMemo(() => new Map(league.clubs.map((c) => [c.id, c])), [league.clubs]);
+
+  const lastPlayedOffseasonMatch = useMemo(() => {
+    if (league.status !== 'offseason' || league.currentSeason <= 1) return null;
+    const prevSeason = league.currentSeason - 1;
+    const myPrevFinished = league.matches
+      .filter(
+        (m) =>
+          m.season === prevSeason &&
+          m.status === 'finished' &&
+          (m.homeClubId === myClub.id || m.awayClubId === myClub.id)
+      )
+      .sort((a, b) => b.round - a.round);
+    return myPrevFinished[0] ?? null;
+  }, [league.currentSeason, league.matches, league.status, myClub.id]);
 
   const nextMatch = useMemo(() => {
     return league.matches.find(
@@ -269,19 +294,64 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
       )}
 
       {/* League Lobby / Offseason Notice Banner */}
-      {league.status !== 'active' && (
+      {league.status !== 'active' && (() => {
+        const latestChamp = league.status === 'offseason' ? league.champions[0] : undefined;
+        return (
         <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-3.5 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-3 sm:gap-4 overflow-hidden">
-          <div className="min-w-0">
-            <h2 className="font-display text-2xl font-bold text-[var(--text-primary)]">
-              {league.status === 'lobby'
-                ? 'Pretemporada abierta · Esperando inicio de liga'
-                : `Pretemporada · Temporada ${league.currentSeason}`}
-            </h2>
-            <p className="text-sm text-[var(--text-secondary)] mt-1">
-              Comparte el código <strong className="font-mono text-[var(--text-primary)]">{league.inviteCode}</strong> con tus amigos. Al iniciar la temporada se rellenarán los huecos con Bots IA hasta completar los <strong className="text-[var(--text-primary)]">{league.maxTeams} clubes</strong> de la liga.
-            </p>
+          <div className="flex items-start gap-3 min-w-0">
+            {latestChamp && (
+              <div className="w-12 h-14 sm:w-14 sm:h-16 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex items-center justify-center p-1 shrink-0">
+                <img
+                  src={LEAGUE_TROPHY_SPRITE_PATH}
+                  alt="Trofeo de Liga"
+                  draggable={false}
+                  style={{ imageRendering: 'pixelated' }}
+                  className="max-h-full max-w-full object-contain drop-shadow-[0_3px_8px_rgba(14,165,233,0.25)]"
+                />
+              </div>
+            )}
+            <div className="min-w-0">
+              <h2 className="font-display text-2xl font-bold text-[var(--text-primary)]">
+                {league.status === 'lobby'
+                  ? 'Pretemporada abierta · Esperando inicio de liga'
+                  : `Pretemporada · Temporada ${league.currentSeason}`}
+              </h2>
+              {latestChamp && (
+                <p className="text-xs font-semibold text-[#B45309] dark:text-[#FDE047] mt-0.5">
+                  Vigente Campeón T{latestChamp.season}: {latestChamp.clubName} ({latestChamp.points} pts)
+                </p>
+              )}
+              <p className="text-sm text-[var(--text-secondary)] mt-1">
+                Comparte el código <strong className="font-mono text-[var(--text-primary)]">{league.inviteCode}</strong> con tus amigos.{' '}
+                {divisionsMode
+                  ? `Al iniciar la temporada se completarán 1ª y 2ª División con Bots IA (${getDivisionSize(league)} clubes por división · ${getDivisionSize(league) * 2} totales).`
+                  : `Al iniciar la temporada se rellenarán los huecos con Bots IA hasta completar los ${league.maxTeams} clubes de la liga.`}
+              </p>
+            </div>
           </div>
           <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto lg:shrink-0">
+            {lastPlayedOffseasonMatch && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => onOpenMatch(lastPlayedOffseasonMatch, false, 'replay')}
+                  data-testid="offseason-last-match-replay-btn"
+                  className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3 sm:px-3.5 py-2.5 bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--accent-primary)]/50 text-[var(--accent-bright)] text-xs sm:text-sm font-semibold rounded-lg transition-colors cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">Diferido J{lastPlayedOffseasonMatch.round}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenMatch(lastPlayedOffseasonMatch)}
+                  data-testid="offseason-last-match-summary-btn"
+                  className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3 sm:px-3.5 py-2.5 bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-[var(--text-primary)] text-xs sm:text-sm font-semibold rounded-lg transition-colors cursor-pointer"
+                >
+                  <FileText className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">Resumen J{lastPlayedOffseasonMatch.round}</span>
+                </button>
+              </>
+            )}
             {onCustomizeClub && (
               <button
                 type="button"
@@ -301,7 +371,8 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
             </button>
           </div>
         </section>
-      )}
+        );
+      })()}
 
       {/* Free Sponsor Slot Reminder when Dynamic Sponsors are ON and club has 0 active sponsors */}
       {needsFirstSponsor && (
@@ -376,6 +447,11 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                 <span>
                   Próximo partido · Jornada {nextMatch?.round ?? league.currentRound}/{league.totalRounds || 18}
                 </span>
+                {divisionsMode && (
+                  <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] font-mono text-[10px] font-bold text-[var(--text-primary)]">
+                    {myDivision}ª Div.
+                  </span>
+                )}
                 {isNextMatchFeatured && (
                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#FEF3C7] dark:bg-[#2B2210] border border-[#D97706]/60 text-[#92400E] dark:text-[#FDE047] font-mono text-[10px] font-bold">
                     <Tv className="w-3 h-3" />
@@ -848,7 +924,9 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
         <section className="lg:col-span-6 bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl overflow-hidden">
           <div className="px-3.5 sm:px-5 py-3.5 sm:py-4 border-b border-[var(--border-inner)] flex items-center justify-between gap-2">
             <div className="min-w-0">
-              <h2 className="font-display text-2xl font-bold text-[var(--text-primary)]">Clasificación</h2>
+              <h2 className="font-display text-2xl font-bold text-[var(--text-primary)]">
+                Clasificación{divisionsMode ? ` · ${myDivision}ª Div.` : ''}
+              </h2>
               <p className="text-xs text-[var(--text-secondary)] truncate">
                 Tu posición: {protectedRounds.size > 0 ? '?' : `${myPosition}º`} de {standings.length} · Temporada {league.currentSeason}
               </p>

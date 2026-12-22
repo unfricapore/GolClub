@@ -54,6 +54,7 @@ interface MatchPreviewViewProps {
   clubStaffEnabled?: boolean;
   arcadeReady?: ArcadeReadyControlProps;
   busyAction?: string | null;
+  isLaunchingMatch?: boolean;
   nowMs: number;
   onAdjustLineup: () => void;
   onStartMatch: (forceStart?: boolean) => void;
@@ -93,6 +94,7 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
   clubStaffEnabled = false,
   arcadeReady,
   busyAction,
+  isLaunchingMatch = false,
   nowMs,
   onAdjustLineup,
   onStartMatch,
@@ -516,6 +518,13 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
 
                       {/* Pinned Action Footer */}
                       <div className="shrink-0 px-3 sm:px-5 py-2.5 sm:py-3.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pb-3.5 bg-[#0B1410] border-t border-[#24392E] flex flex-wrap items-center justify-between gap-2 sm:gap-3">
+                        {isLaunchingMatch ? (
+                          <div className="w-full py-1.5 flex items-center justify-center gap-2 text-xs font-semibold text-[#86EFAC]">
+                            <span className="w-3.5 h-3.5 rounded-full border-2 border-[#56D382]/35 border-t-[#56D382] animate-spin" />
+                            <span>Preparando partido...</span>
+                          </div>
+                        ) : (
+                        <>
                         {involvesMyClub ? (
                           <button
                             type="button"
@@ -631,6 +640,8 @@ export const MatchPreviewView: React.FC<MatchPreviewViewProps> = ({
                             </button>
                           )}
                         </div>
+                        </>
+                        )}
                       </div>
                     </div>
                     );

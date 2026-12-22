@@ -22,13 +22,16 @@ import { useTheme } from './context/ThemeContext';
 import type {
   BankId,
   ClubCrestConfig,
+  DivisionSize,
   DraftAutoPickStrategy,
   DraftFormat,
   DraftTurnDurationHours,
   FormationId,
+  HumanStartDivision,
   LeagueEconomyModules,
   LeagueGameMode,
   LeagueState,
+  LeagueStructure,
   MatchRecord,
   MatchVisualMode,
   Mentality,
@@ -52,7 +55,9 @@ import {
   isPlayerProtectedRookie,
   shouldShowClubTab,
   sortStandings,
+  sortStandingsByDivision,
 } from './engine/calculations';
+import { getClubDivision, isDivisionsLeague } from './engine/calendarSlots';
 import { createDemoLeagueState, generatePackRewardPlayer } from './engine/generators';
 import {
   advanceArcadePhase,
@@ -95,6 +100,7 @@ import {
   setLeagueFranchisePlayerEnabled,
   setLeagueGameMode,
   setLeagueMatchVisualMode,
+  setLeagueStructureSettings,
   signClubSponsor,
   signDynamicSponsor,
   signPrivateScoutPlayer,
@@ -253,6 +259,7 @@ export default function App() {
     matchId: string;
     mode: 'default' | 'replay' | 'broadcast';
   } | null>(null);
+  const [launchingMatch, setLaunchingMatch] = useState(false);
   const activeMatchModalRef = useRef(activeMatchModal);
   activeMatchModalRef.current = activeMatchModal;
   const pendingSeasonEndToastRef = useRef<string | null>(null);
@@ -752,6 +759,9 @@ export default function App() {
     leagueName: string;
     gameMode: LeagueGameMode;
     matchVisualMode: MatchVisualMode;
+    leagueStructure: LeagueStructure;
+    divisionSize: DivisionSize;
+    humanStartDivision: HumanStartDivision;
     maxTeams: number;
     matchesPerDay: 1 | 2;
     matchHours: string[];
@@ -2015,10 +2025,13 @@ export default function App() {
     }
     if (!user?.isDemo && !timeReached && !forceStart) return;
 
+    setLaunchingMatch(true);
     void mutateActiveLeague((lg) => startCurrentRoundMatches(lg, getTrustedNow()), {
       conflictMode: 'strict_conflict',
       requireAdmin: forceStart,
       actionKey: 'advance_round',
+    }).finally(() => {
+      setLaunchingMatch(false);
     });
   };
 
@@ -2104,16 +2117,20 @@ export default function App() {
 
       if (shouldAutoOpen && finishedMatch) {
         sfx.whistle();
+        setLaunchingMatch(false);
         setActiveMatchModal({ matchId: finishedMatch.id, mode: 'broadcast' });
         if (cur.status === 'offseason') {
           pendingSeasonEndToastRef.current = `¡Fin de la Temporada ${prev.season}! Premios repartidos y pretemporada abierta.`;
         }
       } else if (cur.status === 'offseason') {
+        setLaunchingMatch(false);
         sfx.score();
         showToast(
           'info',
           `¡Fin de la Temporada ${prev.season}! Premios repartidos y pretemporada abierta.`
         );
+      } else {
+        setLaunchingMatch(false);
       }
     } else if (cur.readyCount > prev.readyCount) {
       sfx.uiClick();
@@ -2135,6 +2152,16 @@ export default function App() {
       const lg = activeLeagueRef.current;
       if (!lg || !myClub || lg.gameMode !== 'arcade') return;
       const expectedRound = lg.currentRound;
+      const reqClubs = getArcadeRequiredReadyClubs(lg);
+      const alreadyReady = new Set((lg.arcadeReadyClubIds ?? []).filter((id) => reqClubs.some((c) => c.id === id)));
+      const amIReadyNow = alreadyReady.has(myClub.id);
+      const isFinalWithMultiple = lg.totalRounds > 0 && expectedRound >= lg.totalRounds && reqClubs.length > 1;
+      const willTriggerMatchNow =
+        !amIReadyNow && !isFinalWithMultiple && alreadyReady.size + 1 >= reqClubs.length;
+
+      if (willTriggerMatchNow) {
+        setLaunchingMatch(true);
+      }
 
       void mutateActiveLeague(
         (cur) => toggleArcadeReady(cur, myClub.id, phase, expectedRound, getTrustedNow()),
@@ -2144,7 +2171,9 @@ export default function App() {
           actionKey: 'arcade_ready',
           actionName: `arcade_ready_${phase}`,
         }
-      );
+      ).then((ok) => {
+        if (!ok) setLaunchingMatch(false);
+      });
     },
     [mutateActiveLeague, myClub]
   );
@@ -2154,6 +2183,7 @@ export default function App() {
       const lg = activeLeagueRef.current;
       if (!lg || !myClub || lg.gameMode !== 'arcade') return;
       const expectedRound = lg.currentRound;
+      setLaunchingMatch(true);
       void mutateActiveLeague(
         (cur) => advanceArcadePhase(cur, phase, expectedRound, getTrustedNow(), true),
         {
@@ -2162,7 +2192,9 @@ export default function App() {
           actionKey: 'arcade_force',
           actionName: `arcade_force_${phase}`,
         }
-      );
+      ).then((ok) => {
+        if (!ok) setLaunchingMatch(false);
+      });
     },
     [mutateActiveLeague, myClub]
   );
@@ -2213,6 +2245,24 @@ export default function App() {
     [mutateActiveLeague]
   );
 
+  const handleChangeLeagueStructure = useCallback(
+    (patch: {
+      leagueStructure?: LeagueStructure;
+      divisionSize?: DivisionSize;
+      humanStartDivision?: HumanStartDivision;
+    }) => {
+      const lg = activeLeagueRef.current;
+      if (!lg || lg.status !== 'lobby' || lg.currentSeason !== 1) return;
+      void mutateActiveLeague((cur) => setLeagueStructureSettings(cur, patch), {
+        conflictMode: 'strict_conflict',
+        requireAdmin: true,
+        actionKey: 'change_league_structure',
+        actionName: 'change_league_structure',
+      });
+    },
+    [mutateActiveLeague]
+  );
+
   const handleInspectClub = useCallback(
     (clubId: string) => {
       if (!clubId) return;
@@ -2229,10 +2279,13 @@ export default function App() {
   );
 
   // Header derived metrics
-  const standings = useMemo(
-    () => (activeLeague ? sortStandings(activeLeague.clubs) : []),
-    [activeLeague]
-  );
+  const standings = useMemo(() => {
+    if (!activeLeague) return [];
+    if (isDivisionsLeague(activeLeague) && myClub) {
+      return sortStandingsByDivision(activeLeague.clubs, getClubDivision(myClub));
+    }
+    return sortStandings(activeLeague.clubs);
+  }, [activeLeague, myClub]);
   const myRank = myClub ? standings.findIndex((c) => c.id === myClub.id) + 1 : 0;
   const myPlayers = useMemo(
     () =>
@@ -2601,12 +2654,22 @@ export default function App() {
                 <div className="font-display text-lg sm:text-xl font-bold leading-none text-[var(--text-primary)] truncate">
                   {myClub.clubName}
                 </div>
-                <div className="text-[11px] sm:text-xs text-[var(--text-secondary)] mt-0.5 truncate">
-                  {activeLeague.name} ·{' '}
-                  <span className="hidden sm:inline">Posición </span>
-                  <strong className="font-mono text-[var(--text-primary)]">
-                    {spoilerProtectedRounds.size > 0 ? '?' : `${myRank || '-'}º`}
-                  </strong>
+                <div className="text-[11px] sm:text-xs text-[var(--text-secondary)] mt-0.5 truncate flex items-center gap-1.5">
+                  <span className="truncate">{activeLeague.name}</span>
+                  {isDivisionsLeague(activeLeague) && (
+                    <span
+                      data-testid="header-division-badge"
+                      className="inline-flex items-center px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] font-mono text-[10px] font-bold text-[var(--text-primary)] shrink-0 leading-none"
+                    >
+                      {getClubDivision(myClub)}ª Div.
+                    </span>
+                  )}
+                  <span className="shrink-0">
+                    · <span className="hidden sm:inline">Posición </span>
+                    <strong className="font-mono text-[var(--text-primary)]">
+                      {spoilerProtectedRounds.size > 0 ? '?' : `${myRank || '-'}º`}
+                    </strong>
+                  </span>
                 </div>
               </div>
             </div>
@@ -3186,6 +3249,7 @@ export default function App() {
           onCreateLeague={(params) => void handleCreateLeague(params)}
           onChangeGameMode={handleChangeGameMode}
           onChangeMatchVisualMode={handleChangeMatchVisualMode}
+          onChangeLeagueStructure={handleChangeLeagueStructure}
           onChangeFranchisePlayerEnabled={handleChangeFranchisePlayerEnabled}
           onChangeDraftSettings={handleChangeDraftSettings}
           onChangeEconomyModules={handleChangeEconomyModules}
@@ -3278,8 +3342,18 @@ export default function App() {
           awayClub={awayClubForModal}
           homePlayers={homePlayersForModal}
           awayPlayers={awayPlayersForModal}
-          homeRank={standings.findIndex((c) => c.id === homeClubForModal.id) + 1}
-          awayRank={standings.findIndex((c) => c.id === awayClubForModal.id) + 1}
+          homeRank={
+            (isDivisionsLeague(activeLeague)
+              ? sortStandingsByDivision(activeLeague.clubs, getClubDivision(homeClubForModal))
+              : standings
+            ).findIndex((c) => c.id === homeClubForModal.id) + 1
+          }
+          awayRank={
+            (isDivisionsLeague(activeLeague)
+              ? sortStandingsByDivision(activeLeague.clubs, getClubDivision(awayClubForModal))
+              : standings
+            ).findIndex((c) => c.id === awayClubForModal.id) + 1
+          }
           currentRound={activeLeague.currentRound}
           myClubId={myClub.id}
           isDemo={user.isDemo}
@@ -3293,6 +3367,7 @@ export default function App() {
           extraRevenueEnabled={Boolean(activeLeague.extraRevenueEnabled)}
           arcadeReady={arcadeReadyProps}
           busyAction={busyAction}
+          isLaunchingMatch={launchingMatch}
           nowMs={nowMs}
           onStartMatch={handleStartActiveMatch}
           onMatchSeen={(matchId) => handleMarkMatchesSeen([matchId])}
@@ -3308,6 +3383,7 @@ export default function App() {
             })
           }
           onClose={() => {
+            setLaunchingMatch(false);
             setActiveMatchModal(null);
             if (pendingSeasonEndToastRef.current) {
               const msg = pendingSeasonEndToastRef.current;
@@ -3317,6 +3393,22 @@ export default function App() {
             }
           }}
         />
+      )}
+
+      {/* Neutral anti-spoiler overlay when launching a round from Dashboard/League (hides final score flash) */}
+      {launchingMatch && !activeMatchModal && (
+        <div
+          data-testid="global-match-launching-overlay"
+          className="fixed inset-0 z-[74] bg-[#0B140F]/85 backdrop-blur-sm flex flex-col items-center justify-center p-6 text-center gap-3 text-white"
+        >
+          <div className="w-10 h-10 rounded-full border-2 border-[#56D382]/30 border-t-[#56D382] animate-spin" />
+          <div className="font-display text-2xl font-bold tracking-wide">
+            Preparando partido...
+          </div>
+          <p className="text-xs text-[#9AB3A3] max-w-xs">
+            Saltando al campo para comenzar la retransmisión desde el minuto 0&apos;.
+          </p>
+        </div>
       )}
       {/* Club Mailbox Modal (Pixel Art 32-bit, localStorage read state) */}
       {showMailboxModal && (

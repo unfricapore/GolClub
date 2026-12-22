@@ -15,13 +15,22 @@ import {
   Trophy,
   Tv,
 } from 'lucide-react';
-import type { Club, LeagueState, MatchRecord } from '../types/game';
+import type { Club, ClubDivision, LeagueState, MatchRecord } from '../types/game';
 import {
   calculateTopScorers,
   getPositionFullName,
   getTierLabel,
   sortStandings,
+  sortStandingsByDivision,
 } from '../engine/calculations';
+import {
+  getClubDivision,
+  getDivisionPromoRelegCount,
+  getDivisionSize,
+  getMatchDivision,
+  isDivisionsLeague,
+} from '../engine/calendarSlots';
+import { DIVISIONS_CONFIG, LEAGUE_TROPHY_SPRITE_PATH } from '../config/botScalingBalance';
 import type { ClassicRoundWindowInfo } from '../engine/leagueActions';
 import {
   getMatchDurationMinutesLabel,
@@ -85,6 +94,37 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
   onInspectClub,
 }) => {
   const isArcade = league.gameMode === 'arcade';
+  const divisionsMode = isDivisionsLeague(league);
+  const isOffseasonRecap =
+    league.status === 'offseason' &&
+    league.currentSeason > 1 &&
+    !league.matches.some((m) => m.season === league.currentSeason) &&
+    league.matches.some((m) => m.season === league.currentSeason - 1);
+  const displaySeason = isOffseasonRecap ? league.currentSeason - 1 : league.currentSeason;
+
+  const seasonMatches = useMemo(
+    () => league.matches.filter((m) => m.season === displaySeason),
+    [displaySeason, league.matches]
+  );
+
+  // During offseason recap in Divisions Mode, reconstruct each club's played division in `displaySeason`
+  // from `seasonMatches` so final T1 standings & promotion/relegation zones stay 100% faithful!
+  const playedDivByClubId = useMemo(() => {
+    const map = new Map<string, ClubDivision>();
+    if (!divisionsMode || !isOffseasonRecap) return map;
+    for (const m of seasonMatches) {
+      const div = getMatchDivision(m);
+      map.set(m.homeClubId, div);
+      map.set(m.awayClubId, div);
+    }
+    return map;
+  }, [divisionsMode, isOffseasonRecap, seasonMatches]);
+
+  const myDivision: ClubDivision =
+    (isOffseasonRecap ? playedDivByClubId.get(myClub.id) : undefined) ?? getClubDivision(myClub);
+  const [selectedDivision, setSelectedDivision] = useState<ClubDivision>(myDivision);
+  const activeDivision: ClubDivision = divisionsMode ? selectedDivision : 1;
+  const promoRelegCount = getDivisionPromoRelegCount(getDivisionSize(league));
   const protectedRounds = spoilerProtectedRounds ?? new Set<number>();
   const unseenMatchIdSet = useMemo(
     () => new Set(unseenMatches.map((m) => m.id)),
@@ -93,18 +133,49 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
   const oldestUnseenMatch = unseenMatches[0] ?? null;
   const hasUnseenSpoilers = spoilerFreeEnabled && unseenMatches.length > 0;
   const [subTab, setSubTab] = useState<LeagueSubTab>('standings');
-  const maxRound = Math.max(1, league.totalRounds || 18);
+  const maxRound = Math.max(
+    1,
+    league.totalRounds || 0,
+    seasonMatches.reduce((mx, m) => Math.max(mx, m.round), 0) || 18
+  );
   const [selectedRound, setSelectedRound] = useState<number>(() =>
-    Math.min(maxRound, Math.max(1, league.currentRound || 1))
+    isOffseasonRecap ? maxRound : Math.min(maxRound, Math.max(1, league.currentRound || 1))
   );
   const [onlyMyMatches, setOnlyMyMatches] = useState(false);
 
-  const standings = useMemo(() => sortStandings(league.clubs), [league.clubs]);
+  const standings = useMemo(() => {
+    if (!divisionsMode) return sortStandings(league.clubs);
+    if (isOffseasonRecap && playedDivByClubId.size > 0) {
+      const clubsInPlayedDiv = league.clubs.filter(
+        (c) =>
+          c.status === 'approved' &&
+          (playedDivByClubId.get(c.id) ?? getClubDivision(c)) === activeDivision
+      );
+      return sortStandings(clubsInPlayedDiv);
+    }
+    return sortStandingsByDivision(league.clubs, activeDivision);
+  }, [activeDivision, divisionsMode, isOffseasonRecap, league.clubs, playedDivByClubId]);
+  const firstDivisionStandings = useMemo(() => {
+    if (!divisionsMode) return sortStandings(league.clubs);
+    if (isOffseasonRecap && playedDivByClubId.size > 0) {
+      return sortStandings(
+        league.clubs.filter(
+          (c) =>
+            c.status === 'approved' &&
+            (playedDivByClubId.get(c.id) ?? getClubDivision(c)) === 1
+        )
+      );
+    }
+    return sortStandingsByDivision(league.clubs, 1);
+  }, [divisionsMode, isOffseasonRecap, league.clubs, playedDivByClubId]);
   const clubMap = useMemo(() => new Map(league.clubs.map((c) => [c.id, c])), [league.clubs]);
 
-  const seasonMatches = useMemo(
-    () => league.matches.filter((m) => m.season === league.currentSeason),
-    [league.currentSeason, league.matches]
+  const divisionSeasonMatches = useMemo(
+    () =>
+      divisionsMode
+        ? seasonMatches.filter((m) => getMatchDivision(m) === activeDivision)
+        : seasonMatches,
+    [activeDivision, divisionsMode, seasonMatches]
   );
 
   const displayedMatches = useMemo(() => {
@@ -113,14 +184,14 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
         .filter((m) => m.homeClubId === myClub.id || m.awayClubId === myClub.id)
         .sort((a, b) => a.round - b.round);
     }
-    return seasonMatches
+    return divisionSeasonMatches
       .filter((m) => m.round === selectedRound)
       .sort((a, b) => {
         const aMine = a.homeClubId === myClub.id || a.awayClubId === myClub.id ? 0 : 1;
         const bMine = b.homeClubId === myClub.id || b.awayClubId === myClub.id ? 0 : 1;
         return aMine - bMine || a.scheduledAt - b.scheduledAt;
       });
-  }, [myClub.id, onlyMyMatches, seasonMatches, selectedRound]);
+  }, [divisionSeasonMatches, myClub.id, onlyMyMatches, seasonMatches, selectedRound]);
 
   const topScorers = useMemo(
     () =>
@@ -128,9 +199,10 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
         league.matches,
         league.clubs,
         league.players,
-        league.currentSeason
+        displaySeason,
+        divisionsMode ? activeDivision : undefined
       ),
-    [league.clubs, league.currentSeason, league.matches, league.players]
+    [activeDivision, displaySeason, divisionsMode, league.clubs, league.matches, league.players]
   );
 
   const titleCounts = useMemo(() => {
@@ -174,7 +246,7 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
     return Array.from(map.values()).sort((a, b) => b.titles - a.titles || a.clubName.localeCompare(b.clubName));
   }, [clubMap, league.champions]);
 
-  const finishedCount = seasonMatches.filter((m) => m.status === 'finished').length;
+  const finishedCount = divisionSeasonMatches.filter((m) => m.status === 'finished').length;
 
   const subTabs: { id: LeagueSubTab; label: string; shortLabel: string; icon: React.ComponentType<{ className?: string }> }[] = [
     { id: 'standings', label: 'Clasificación', shortLabel: 'Tabla', icon: ListOrdered },
@@ -193,7 +265,10 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
               {league.name}
             </h2>
             <p className="text-xs sm:text-sm text-[var(--text-secondary)] mt-0.5">
-              Temporada {league.currentSeason} · Jornada {league.currentRound || 0}/{league.totalRounds || 0} ·{' '}
+              {isOffseasonRecap
+                ? `Resumen Final Temporada ${displaySeason} (Pretemporada T${league.currentSeason} abierta)`
+                : `Temporada ${league.currentSeason} · Jornada ${league.currentRound || 0}/${league.totalRounds || 0}`}{' '}
+              ·{' '}
               {isArcade
                 ? `Modo Arcade (Ready-Check · ${getMatchDurationMinutesLabel(league)} · ${getMatchVisualMode(league) === '25d' ? '2.5D' : '2D'})`
                 : `${league.matchesPerDay} partido(s)/día (${league.matchHours?.join(' y ') || '20:00'}) · ${getMatchVisualMode(league) === '25d' ? '2.5D' : '2D'}`}
@@ -202,7 +277,7 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
           <div className="flex items-center gap-2 text-xs font-mono bg-[var(--bg-elevated)] border border-[var(--border-inner)] rounded-lg px-3 py-1.5 text-[var(--text-secondary)] shrink-0">
             <span>{standings.length} clubes</span>
             <span className="text-[var(--text-muted)]">·</span>
-            <span>{finishedCount}/{seasonMatches.length} jugados</span>
+            <span>{finishedCount}/{divisionSeasonMatches.length} jugados</span>
           </div>
         </div>
 
@@ -228,6 +303,52 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
             );
           })}
         </div>
+
+        {/* 1ª División | 2ª División Switcher (Divisions Mode across Standings, Calendar & Scorers) */}
+        {divisionsMode && subTab !== 'honours' && (
+          <div
+            data-testid="division-switcher"
+            className="flex items-center justify-between flex-wrap gap-2 pt-0.5"
+          >
+            <div className="inline-flex p-1 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-inner)] gap-1">
+              {([1, 2] as ClubDivision[]).map((div) => {
+                const active = activeDivision === div;
+                const isMineDiv = myDivision === div;
+                return (
+                  <button
+                    key={div}
+                    type="button"
+                    data-testid={`division-tab-${div}`}
+                    onClick={() => setSelectedDivision(div)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-bold transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-[var(--accent-primary)] text-white shadow-xs'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    <span>{div === 1 ? '1ª División' : '2ª División'}</span>
+                    {isMineDiv && (
+                      <span
+                        className={`text-[10px] px-1.5 py-0.5 rounded font-semibold leading-none ${
+                          active
+                            ? 'bg-white/20 text-white'
+                            : 'bg-[var(--bg-card)] border border-[var(--border-subtle)] text-[var(--accent-bright)]'
+                        }`}
+                      >
+                        Tu div.
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+            <span className="text-[11px] text-[var(--text-muted)]">
+              {activeDivision === 1
+                ? `${promoRelegCount} descensos directos a 2ª`
+                : `${promoRelegCount} ascensos directos a 1ª`}
+            </span>
+          </div>
+        )}
       </section>
 
       {/* Anti-Spoiler Banner */}
@@ -276,19 +397,47 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
           <div className="px-4 sm:px-5 py-3.5 border-b border-[var(--border-inner)] flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="font-display text-2xl font-bold text-[var(--text-primary)]">
-                Clasificación · Temporada {league.currentSeason}
+                Clasificación{divisionsMode ? ` · ${activeDivision}ª División` : ''} ·{' '}
+                {isOffseasonRecap ? `Final T${displaySeason}` : `Temporada ${displaySeason}`}
               </h3>
               <p className="text-xs text-[var(--text-secondary)]">
                 Desempate por puntos, diferencia de goles (DG) y goles a favor (GF).
               </p>
             </div>
-            <div className="flex items-center gap-3 text-[11px] text-[var(--text-secondary)]">
-              <span className="inline-flex items-center gap-1">
-                <span className="w-2.5 h-2.5 rounded-full bg-[#CA8A04] dark:bg-[#FDE047]" /> Líder
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <span className="w-2.5 h-2.5 rounded-full bg-[#15803D] dark:bg-[#56D382]" /> Podio
-              </span>
+            <div className="flex flex-wrap items-center gap-3 text-[11px] text-[var(--text-secondary)]">
+              {divisionsMode ? (
+                activeDivision === 1 ? (
+                  <>
+                    <span className="inline-flex items-center gap-1">
+                      <span className="w-2.5 h-2.5 rounded-full bg-[#CA8A04] dark:bg-[#FDE047]" /> Campeón
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <span className="w-2.5 h-2.5 rounded-full bg-[#0284C7] dark:bg-[#38BDF8]" /> Top {DIVISIONS_CONFIG.europeTopSlots} Europa
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <span className="w-2.5 h-2.5 rounded-full bg-[#DC2626] dark:bg-[#F87171]" /> Descenso ({promoRelegCount})
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span className="inline-flex items-center gap-1">
+                      <span className="w-2.5 h-2.5 rounded-full bg-[#CA8A04] dark:bg-[#FDE047]" /> Campeón 2ª
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <span className="w-2.5 h-2.5 rounded-full bg-[#15803D] dark:bg-[#56D382]" /> Ascenso directo ({promoRelegCount})
+                    </span>
+                  </>
+                )
+              ) : (
+                <>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="w-2.5 h-2.5 rounded-full bg-[#CA8A04] dark:bg-[#FDE047]" /> Líder
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="w-2.5 h-2.5 rounded-full bg-[#15803D] dark:bg-[#56D382]" /> Podio
+                  </span>
+                </>
+              )}
             </div>
           </div>
 
@@ -345,25 +494,48 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
                   const rank = idx + 1;
                   const gd = club.standing.goalsFor - club.standing.goalsAgainst;
                   const isMine = club.id === myClub.id;
+                  const isRelegationZone =
+                    divisionsMode &&
+                    activeDivision === 1 &&
+                    standings.length > promoRelegCount &&
+                    rank > standings.length - promoRelegCount;
+                  const isEuropeZone =
+                    divisionsMode &&
+                    activeDivision === 1 &&
+                    rank > 1 &&
+                    rank <= DIVISIONS_CONFIG.europeTopSlots;
+                  const isPromotionZone =
+                    divisionsMode && activeDivision === 2 && rank <= promoRelegCount;
                   return (
                     <tr
                       key={club.id}
                       className={
                         isMine
                           ? 'bg-[var(--bg-highlight)] font-semibold'
-                          : rank === 1
-                            ? 'bg-[#FFFDF2] hover:bg-[#FEF9DC] dark:bg-[#EAB308]/10 dark:hover:bg-[#EAB308]/16'
-                            : 'hover:bg-[var(--bg-hover)]/50 transition-colors'
+                          : isRelegationZone
+                            ? 'bg-[#FEF2F2]/75 hover:bg-[#FEE2E2]/80 dark:bg-[#7F1D1D]/18 dark:hover:bg-[#7F1D1D]/28 transition-colors'
+                            : rank === 1
+                              ? 'bg-[#FFFDF2] hover:bg-[#FEF9DC] dark:bg-[#EAB308]/10 dark:hover:bg-[#EAB308]/16'
+                              : isPromotionZone
+                                ? 'bg-[#F0FDF4]/70 hover:bg-[#DCFCE7]/75 dark:bg-[#14532D]/18 dark:hover:bg-[#14532D]/28 transition-colors'
+                                : 'hover:bg-[var(--bg-hover)]/50 transition-colors'
                       }
                     >
                       <td className="py-2.5 pl-3 pr-1 sm:pl-4 sm:pr-2 font-mono text-xs tabular-nums">
                         <span
-                          className={`inline-flex items-center justify-center w-6 h-6 rounded-md font-bold ${rank === 1
+                          className={`inline-flex items-center justify-center w-6 h-6 rounded-md font-bold ${
+                            rank === 1
                               ? 'tier-ovr-gold'
-                              : rank <= 3
-                                ? 'bg-[#DCFCE7] text-[#166534] dark:bg-[#3E8E52]/25 dark:text-[#56D382]'
-                                : 'text-[var(--text-secondary)]'
-                            }`}
+                              : isRelegationZone
+                                ? 'bg-[#FEE2E2] text-[#991B1B] dark:bg-[#991B1B]/45 dark:text-[#FCA5A5]'
+                                : isPromotionZone
+                                  ? 'bg-[#DCFCE7] text-[#166534] dark:bg-[#3E8E52]/30 dark:text-[#56D382]'
+                                  : isEuropeZone
+                                    ? 'bg-[#E0F2FE] text-[#0369A1] dark:bg-[#0C4A6E]/45 dark:text-[#38BDF8]'
+                                    : !divisionsMode && rank <= 3
+                                      ? 'bg-[#DCFCE7] text-[#166534] dark:bg-[#3E8E52]/25 dark:text-[#56D382]'
+                                      : 'text-[var(--text-secondary)]'
+                          }`}
                         >
                           {rank}
                         </span>
@@ -456,11 +628,17 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
                     className="min-w-[164px]"
                     value={String(selectedRound)}
                     onChange={(v) => setSelectedRound(Number(v))}
-                    options={Array.from({ length: maxRound }, (_, i) => i + 1).map((r) => ({
-                      value: String(r),
-                      label: `Jornada ${r}`,
-                      badge: r === league.currentRound ? 'Actual' : undefined,
-                    }))}
+                      options={Array.from({ length: maxRound }, (_, i) => i + 1).map((r) => ({
+                        value: String(r),
+                        label: `Jornada ${r}`,
+                        badge: isOffseasonRecap
+                          ? r === maxRound
+                            ? 'Última'
+                            : undefined
+                          : r === league.currentRound
+                            ? 'Actual'
+                            : undefined,
+                      }))}
                   />
                   <button
                     type="button"
@@ -728,7 +906,8 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
         <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl overflow-hidden">
           <div className="px-4 sm:px-5 py-4 border-b border-[var(--border-inner)]">
             <h3 className="font-display text-2xl font-bold text-[var(--text-primary)]">
-              Máximos Goleadores · Temporada {league.currentSeason}
+              Máximos Goleadores{divisionsMode ? ` · ${activeDivision}ª División` : ''} ·{' '}
+              {isOffseasonRecap ? `Final T${displaySeason}` : `Temporada ${displaySeason}`}
             </h3>
             <p className="text-xs text-[var(--text-secondary)]">
               Tabla de Pichichi contabilizando todos los partidos liquidados de la temporada actual.
@@ -880,41 +1059,72 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
       {subTab === 'honours' && (
         <div className="space-y-5">
           {league.champions.length === 0 ? (
-            <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-6 text-center space-y-2">
-              <Trophy className="w-9 h-9 text-[#CA8A04] dark:text-[#FDE047] mx-auto" />
+            <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-6 text-center space-y-2.5">
+              <div className="mx-auto w-20 h-24 sm:w-24 sm:h-28 flex items-center justify-center">
+                <img
+                  src={LEAGUE_TROPHY_SPRITE_PATH}
+                  alt="Trofeo de Liga Footbito"
+                  draggable={false}
+                  style={{ imageRendering: 'pixelated' }}
+                  className="max-h-full max-w-full object-contain drop-shadow-[0_6px_14px_rgba(14,165,233,0.22)]"
+                />
+              </div>
               <h3 className="font-display text-2xl font-bold text-[var(--text-primary)]">
                 Palmarés Histórico sin inaugurar
               </h3>
               <p className="text-sm text-[var(--text-secondary)] max-w-md mx-auto">
                 Todavía se está disputando la Temporada {league.currentSeason}. Al completar las{' '}
-                {league.totalRounds || 18} jornadas, el campeón y el máximo goleador quedarán grabados aquí para siempre.
+                {league.totalRounds || 18} jornadas, el campeón{divisionsMode ? ' de 1ª División' : ''} y el máximo goleador levantarán el Trofeo de Liga y quedarán grabados aquí para siempre.
               </p>
-              {standings[0] && (
-                <div className="pt-3 inline-flex items-center gap-2.5 px-4 py-2 tier-card-gold border rounded-lg text-xs">
+              {firstDivisionStandings[0] && (
+                <div className="pt-2 inline-flex items-center gap-2.5 px-4 py-2 tier-card-gold border rounded-lg text-xs">
                   <ClubCrest
-                    primaryColor={standings[0].primaryColor}
-                    secondaryColor={standings[0].secondaryColor}
-                    shortName={standings[0].shortName}
-                    crest={standings[0].crest}
-                    crestShape={standings[0].crestShape}
-                    crestPattern={standings[0].crestPattern}
+                    primaryColor={firstDivisionStandings[0].primaryColor}
+                    secondaryColor={firstDivisionStandings[0].secondaryColor}
+                    shortName={firstDivisionStandings[0].shortName}
+                    crest={firstDivisionStandings[0].crest}
+                    crestShape={firstDivisionStandings[0].crestShape}
+                    crestPattern={firstDivisionStandings[0].crestPattern}
                     size={22}
                   />
                   <span className="text-[var(--text-secondary)]">
-                    Líder provisional:{' '}
-                    <strong className="text-[var(--text-primary)]">{standings[0].clubName}</strong> (
-                    {standings[0].standing.points} pts)
+                    Líder provisional{divisionsMode ? ' (1ª Div.)' : ''}:{' '}
+                    <strong className="text-[var(--text-primary)]">{firstDivisionStandings[0].clubName}</strong> (
+                    {firstDivisionStandings[0].standing.points} pts)
                   </span>
                 </div>
               )}
             </section>
           ) : (
             <>
-              {/* Trophy Cabinet Summary */}
-              <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-5">
-                <h3 className="font-display text-2xl font-bold text-[var(--text-primary)] mb-3">
-                  Ranking de Títulos de Liga
-                </h3>
+              {/* Trophy Cabinet Summary — Multi-competition layout ready for Phase 2 Cup & Europe */}
+              <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl p-4 sm:p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[var(--border-inner)]">
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    <div className="w-14 h-16 sm:w-16 sm:h-20 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex items-center justify-center p-1.5 shrink-0">
+                      <img
+                        src={LEAGUE_TROPHY_SPRITE_PATH}
+                        alt="Trofeo de Liga Footbito"
+                        draggable={false}
+                        style={{ imageRendering: 'pixelated' }}
+                        className="max-h-full max-w-full object-contain drop-shadow-[0_4px_10px_rgba(14,165,233,0.22)]"
+                      />
+                    </div>
+                    <div className="min-w-0">
+                      <span className="inline-flex items-center gap-1 text-[10px] font-mono font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-[#E0F2FE] dark:bg-[#0C4A6E]/45 text-[#0369A1] dark:text-[#38BDF8]">
+                        {divisionsMode ? '1ª División · Liga' : 'Campeonato de Liga'}
+                      </span>
+                      <h3 className="font-display text-2xl sm:text-3xl font-bold text-[var(--text-primary)] leading-tight mt-0.5">
+                        Campeones de Liga
+                      </h3>
+                      <p className="text-xs text-[var(--text-secondary)]">
+                        {league.champions.length}{' '}
+                        {league.champions.length === 1 ? 'temporada completada' : 'temporadas completadas'}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                   {titleCounts.map((item, idx) => (
                     <div
@@ -943,8 +1153,15 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
                           </div>
                         </div>
                       </div>
-                      <div className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg tier-ovr-gold font-mono text-sm shrink-0">
-                        <Trophy className="w-3.5 h-3.5" />
+                      <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg tier-ovr-gold font-mono text-sm shrink-0">
+                        <img
+                          src={LEAGUE_TROPHY_SPRITE_PATH}
+                          alt=""
+                          aria-hidden="true"
+                          draggable={false}
+                          style={{ imageRendering: 'pixelated' }}
+                          className="w-4 h-5 object-contain"
+                        />
                         {item.titles}
                       </div>
                     </div>
@@ -956,7 +1173,7 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
               <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl overflow-hidden">
                 <div className="px-5 py-4 border-b border-[var(--border-inner)]">
                   <h3 className="font-display text-2xl font-bold text-[var(--text-primary)]">
-                    Historial de Temporadas
+                    Historial de Temporadas{divisionsMode ? ' · 1ª División' : ''}
                   </h3>
                 </div>
                 <div className="divide-y divide-[var(--border-inner)]">
@@ -1002,6 +1219,82 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
                   })}
                 </div>
               </section>
+
+              {/* Separate 2ª División Honours & Promotions History (never mixed into 1ª title counts) */}
+              {divisionsMode && (league.secondDivisionChampions?.length ?? 0) > 0 && (
+                <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl overflow-hidden">
+                  <div className="px-5 py-4 border-b border-[var(--border-inner)]">
+                    <h3 className="font-display text-2xl font-bold text-[var(--text-primary)]">
+                      2ª División · Campeones y Ascensos
+                    </h3>
+                    <p className="text-xs text-[var(--text-secondary)]">
+                      Historial separado de la categoría de plata (no computa como título de 1ª División).
+                    </p>
+                  </div>
+                  <div className="divide-y divide-[var(--border-inner)]">
+                    {(league.secondDivisionChampions ?? []).map((ch2) => {
+                      const liveClub = ch2.clubId ? clubMap.get(ch2.clubId) : undefined;
+                      return (
+                        <div
+                          key={`d2_${ch2.season}`}
+                          className="px-4 sm:px-5 py-3.5 space-y-2"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-3">
+                            <div className="flex items-center gap-3 min-w-0">
+                              <span className="px-2.5 py-1 rounded-lg bg-[#DCFCE7] dark:bg-[#14532D]/40 text-[#166534] dark:text-[#56D382] font-mono text-xs font-bold shrink-0">
+                                T{ch2.season} · 2ª
+                              </span>
+                              <ClubCrest
+                                primaryColor={ch2.primaryColor ?? liveClub?.primaryColor ?? '#15803D'}
+                                secondaryColor={ch2.secondaryColor ?? liveClub?.secondaryColor ?? '#F8FAFC'}
+                                shortName={ch2.shortName ?? liveClub?.shortName ?? ch2.clubName.slice(0, 3).toUpperCase()}
+                                crest={liveClub?.crest}
+                                crestShape={liveClub?.crestShape}
+                                crestPattern={liveClub?.crestPattern}
+                                size={28}
+                              />
+                              <div className="min-w-0">
+                                <div className="font-semibold text-sm text-[var(--text-primary)] truncate">
+                                  {ch2.clubName}
+                                </div>
+                                <div className="text-xs text-[var(--text-secondary)]">
+                                  Campeón 2ª · {ch2.managerName} · <strong className="font-mono text-[var(--text-primary)]">{ch2.points} pts</strong>
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                          {ch2.promotedClubNames && ch2.promotedClubNames.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-1.5 pl-1 text-[11px] text-[var(--text-secondary)]">
+                              <span className="font-semibold text-[#15803D] dark:text-[#56D382]">↑ Ascendidos a 1ª:</span>
+                              {ch2.promotedClubNames.map((name) => (
+                                <span
+                                  key={`up_${name}`}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-inner)] text-[var(--text-primary)] font-medium"
+                                >
+                                  {name}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                          {ch2.relegatedClubNames && ch2.relegatedClubNames.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-1.5 pl-1 text-[11px] text-[var(--text-secondary)]">
+                              <span className="font-semibold text-[#DC2626] dark:text-[#F87171]">↓ Descendidos a 2ª:</span>
+                              {ch2.relegatedClubNames.map((name) => (
+                                <span
+                                  key={`dn_${name}`}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-inner)] text-[var(--text-primary)] font-medium"
+                                >
+                                  {name}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
             </>
           )}
         </div>

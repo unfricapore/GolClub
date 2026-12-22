@@ -388,3 +388,40 @@ export function buildDraftActaMail(params: {
     body: sections.join('\n\n'),
   };
 }
+
+/**
+ * Official President mail for the 2ª División Champion awarding 1 Elite Pack + promotion celebration.
+ */
+export function buildSecondDivisionChampionMail(
+  club: Club,
+  completedSeason: number,
+  promotionBonusFormatted: string
+): MailDraft {
+  return {
+    subject: `¡Campeones de 2ª División (T${completedSeason}) y Ascenso a 1ª!`,
+    body: `¡Enhorabuena, Míster ${club.managerName}!\n\n${club.clubName} ha conquistado el campeonato de 2ª División en la Temporada ${completedSeason} y logra el ascenso directo a la máxima categoría.\n\nAdemás del premio deportivo y la prima de ascenso (${promotionBonusFormatted}), la directiva te entrega 1 Sobre Élite para reforzar la plantilla de cara a nuestro estreno en 1ª División.\n\nPresidencia · ${club.clubName}`,
+  };
+}
+
+/**
+ * Official club mail notifying a human club of direct promotion or relegation at the end of a Divisions season.
+ */
+export function buildDivisionMovementMail(params: {
+  club: Club;
+  completedSeason: number;
+  kind: 'promoted' | 'relegated';
+  finalRank: number;
+  promotionBonusFormatted?: string;
+}): MailDraft {
+  const { club, completedSeason, kind, finalRank, promotionBonusFormatted } = params;
+  if (kind === 'promoted') {
+    return {
+      subject: `¡Ascenso confirmado a 1ª División! (T${completedSeason})`,
+      body: `¡Objetivo cumplido, ${club.managerName}!\n\nTerminar en ${finalRank}ª posición de 2ª División en la Temporada ${completedSeason} certifica el ascenso directo de ${club.clubName} a 1ª División.${promotionBonusFormatted ? ` El club recibe además una prima especial de ascenso de ${promotionBonusFormatted}.` : ''}\n\nPrepara la plantilla durante la pretemporada: la élite nos espera en la Temporada ${completedSeason + 1}.\n\nPresidencia · ${club.clubName}`,
+    };
+  }
+  return {
+    subject: `Descenso a 2ª División al cierre de la T${completedSeason}`,
+    body: `Míster ${club.managerName},\n\nLa Temporada ${completedSeason} concluye en el puesto ${finalRank}º de 1ª División, lo que supone el descenso de ${club.clubName} a 2ª División para la próxima campaña.\n\nEs momento de hacer autocrítica, aprovechar el mercado de pretemporada y construir un proyecto sólido para pelear por el ascenso inmediato en la Temporada ${completedSeason + 1}.\n\nPresidencia · ${club.clubName}`,
+  };
+}

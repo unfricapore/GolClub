@@ -64,6 +64,7 @@ import {
 } from './generators';
 import { getClubStartingXISlots } from './matchSimulator';
 import { buildDraftActaMail } from '../config/clubMailTemplates';
+import { runOffseasonBotSummerMarket } from './botScaling';
 
 const HOUR_MS = 60 * 60 * 1000;
 
@@ -112,6 +113,10 @@ export function setLeagueDraftSettings(
   }
 ): LeagueState {
   if (league.status === 'active' || league.draftState || league.preseasonMarketState) {
+    return league;
+  }
+  // Draft is mutually exclusive with Divisions Mode
+  if (league.leagueStructure === 'divisions') {
     return league;
   }
   const nextEnabled =
@@ -913,13 +918,22 @@ function finalizeDraft(
     }
   }
 
-  // 2. Apply lower-table Bot boost (strictly excluding Rookies & capped below best human XI)
-  const boostRes = applyBotLowerTableBoost(
+  // 2. Unified Automatic AI Bot Scaling ("Mercado de Verano de Bots") — replaces legacy applyBotLowerTableBoost.
+  // Runs AFTER Draft picks so newly drafted Rookies & Franchise Stars are strictly protected!
+  const draftRankByClubId = new Map<string, number>();
+  const totalInDraft = workingDraft.turnOrder.length;
+  workingDraft.turnOrder.forEach((cid, idx) => {
+    // turnOrder starts from bottom (6★ lottery) -> reverse approximates finish rank (1 = best)
+    draftRankByClubId.set(cid, Math.max(1, totalInDraft - idx));
+  });
+  const boostRes = runOffseasonBotSummerMarket({
     clubs,
     players,
-    workingDraft.turnOrder,
-    `${league.id}_s${workingDraft.season}`
-  );
+    league,
+    completedSeason: Math.max(1, workingDraft.season - 1),
+    rankByClubId: draftRankByClubId,
+    seedSuffix: '_post_draft',
+  });
   clubs = boostRes.clubs;
   players = boostRes.players;
 
@@ -967,7 +981,7 @@ function finalizeDraft(
       topStarLines,
       myPickLines,
       myCashBonusFormatted: myCash > 0 ? formatExactMoney(myCash) : null,
-      aiBoostedClubCount: boostRes.boostedClubCount,
+      aiBoostedClubCount: boostRes.scaledClubCount,
       postDraftRotations,
     });
     const mail: ClubMailMessage = {

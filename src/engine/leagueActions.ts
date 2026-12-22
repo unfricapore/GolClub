@@ -3,19 +3,23 @@ import type {
   ArcadeRoundPhase,
   Club,
   ClubCrestConfig,
+  ClubDivision,
   ClubMailMessage,
   ConsumableItem,
   ConsumableResultContext,
   CrestPattern,
   CrestShape,
+  DivisionSize,
   DraftAutoPickStrategy,
   DraftFormat,
   DraftTurnDurationHours,
   FeedEvent,
   FormationId,
+  HumanStartDivision,
   LeagueEconomyModules,
   LeagueGameMode,
   LeagueState,
+  LeagueStructure,
   MarketBid,
   MatchRecord,
   MatchVisualMode,
@@ -28,6 +32,7 @@ import type {
   Player,
   Position,
   PostDraftMarketRotations,
+  SecondDivisionChampionRecord,
   SponsorContract,
   StatKey,
   TicketPriceLevel,
@@ -82,6 +87,7 @@ import {
   sanitizeClubCrestConfig,
   selectFeaturedMatchId,
   sortStandings,
+  sortStandingsByDivision,
   SPONSOR_CATALOG,
   STAT_SHORT_LABELS,
 } from './calculations';
@@ -128,11 +134,22 @@ import {
   togglePostDraftMarketReady as togglePostDraftMarketReadyRaw,
 } from './draftActions';
 import { getTrustedNow } from '../utils/trustedClock';
+import { DIVISIONS_CONFIG } from '../config/botScalingBalance';
+import {
+  buildSeasonLeagueSlots,
+  getClubDivision,
+  getDivisionPromoRelegCount,
+  getDivisionSize,
+  getHumanStartDivision,
+  isDivisionsLeague,
+} from './calendarSlots';
+import { runOffseasonBotSummerMarket } from './botScaling';
 
 export {
   applyBotLowerTableBoost,
   generateDraftPool,
   runDraftLottery,
+  runOffseasonBotSummerMarket,
   saveDraftPriorityQueue,
   setLeagueDraftSettings,
 };
@@ -196,9 +213,11 @@ import {
 } from '../config/packBalance';
 import {
   buildConsumablePackMail,
+  buildDivisionMovementMail,
   buildFranchisePackMail,
   buildRetirementNoticeMail,
   buildSeasonPodiumPackMail,
+  buildSecondDivisionChampionMail,
   buildYouthPromotionMail,
 } from '../config/clubMailTemplates';
 import {
@@ -599,6 +618,9 @@ export function createNewLeagueLobby(params: {
   leagueName: string;
   gameMode?: LeagueGameMode;
   matchVisualMode?: MatchVisualMode;
+  leagueStructure?: LeagueStructure;
+  divisionSize?: DivisionSize;
+  humanStartDivision?: HumanStartDivision;
   maxTeams: number;
   matchesPerDay: 1 | 2;
   matchHours?: string[];
@@ -622,14 +644,25 @@ export function createNewLeagueLobby(params: {
 }): LeagueState {
   const gameMode: LeagueGameMode = params.gameMode === 'arcade' ? 'arcade' : 'classic';
   const matchVisualMode: MatchVisualMode = params.matchVisualMode === '2d' ? '2d' : '25d';
-  const maxTeams = Math.max(10, Math.min(20, Math.round(params.maxTeams)));
+  const leagueStructure: LeagueStructure =
+    params.leagueStructure === 'divisions' ? 'divisions' : 'draft';
+  const divisionSize: DivisionSize = params.divisionSize === 12 ? 12 : 10;
+  const humanStartDivision: HumanStartDivision =
+    params.humanStartDivision === 'second' ? 'second' : 'first';
+  const maxTeams =
+    leagueStructure === 'divisions'
+      ? divisionSize * 2
+      : Math.max(10, Math.min(20, Math.round(params.maxTeams)));
   const marketSize = Math.max(10, Math.min(50, Math.round(params.marketSize)));
   const initialBudget =
     params.initialBudget && params.initialBudget > 0
       ? Math.round(params.initialBudget)
       : DEFAULT_INITIAL_BUDGET;
   const franchisePlayerEnabled = params.franchisePlayerEnabled ?? true;
-  const draftEnabled = params.draftEnabled ?? DEFAULT_NEW_LEAGUE_DRAFT_SETTINGS.draftEnabled;
+  const draftEnabled =
+    leagueStructure === 'divisions'
+      ? false
+      : (params.draftEnabled ?? DEFAULT_NEW_LEAGUE_DRAFT_SETTINGS.draftEnabled);
   const draftFormat: DraftFormat =
     params.draftFormat === 'snake_rounds'
       ? 'snake_rounds'
@@ -655,6 +688,8 @@ export function createNewLeagueLobby(params: {
   const lineup = buildAutoLineup(squad, '4-4-2');
   const shortName = normalizeClubShortName(params.shortName || params.clubName, 'CLB');
   const crest = sanitizeClubCrestConfig(params.crest, params.crestShape, params.crestPattern);
+  const adminDivision: ClubDivision =
+    leagueStructure === 'divisions' && humanStartDivision === 'second' ? 2 : 1;
 
   const adminClub: Club = {
     id: clubId,
@@ -662,6 +697,8 @@ export function createNewLeagueLobby(params: {
     managerName: params.managerName,
     isBot: false,
     status: 'approved',
+    division: adminDivision,
+    joinedSeason: 1,
     clubName: params.clubName.trim(),
     shortName,
     primaryColor: params.primaryColor,
@@ -695,6 +732,13 @@ export function createNewLeagueLobby(params: {
     status: 'lobby',
     gameMode,
     matchVisualMode,
+    leagueStructure,
+    divisionSize,
+    humanStartDivision,
+    nationalCupEnabled: false,
+    europeanCupEnabled: false,
+    seasonSlots: [],
+    currentSlotIndex: 0,
     arcadeReadyClubIds: [],
     maxTeams,
     matchesPerDay: params.matchesPerDay,
@@ -727,11 +771,112 @@ export function createNewLeagueLobby(params: {
     feed: [
       makeFeed(
         'league',
-        `${params.managerName} creó la liga "${params.leagueName.trim()}" (${gameMode === 'arcade' ? 'Modo Arcade · Ready-Check' : 'Modo Clásico'
+        `${params.managerName} creó la liga "${params.leagueName.trim()}" (${
+          leagueStructure === 'divisions'
+            ? `Divisiones 1ª y 2ª · ${divisionSize} eq./div.`
+            : 'Franquicias'
+        } · ${
+          gameMode === 'arcade' ? 'Modo Arcade · Ready-Check' : 'Modo Clásico'
         }, presupuesto inicial ${formatExactMoney(initialBudget)}). Código: ${inviteCode}.`
       ),
     ],
     champions: [],
+    secondDivisionChampions: [],
+  };
+}
+
+/**
+ * Updates League Structure settings (Franquicias/Draft vs Divisiones 1ª y 2ª).
+ * Strictly editable ONLY during Season 1 Preseason Lobby (`status === 'lobby' && currentSeason === 1`).
+ */
+export function setLeagueStructureSettings(
+  league: LeagueState,
+  patch: {
+    leagueStructure?: LeagueStructure;
+    divisionSize?: DivisionSize;
+    humanStartDivision?: HumanStartDivision;
+    maxTeams?: number;
+  }
+): LeagueState {
+  if (league.status !== 'lobby' || league.currentSeason !== 1) return league;
+
+  const nextStructure: LeagueStructure =
+    patch.leagueStructure === 'divisions'
+      ? 'divisions'
+      : patch.leagueStructure === 'draft'
+        ? 'draft'
+        : isDivisionsLeague(league)
+          ? 'divisions'
+          : 'draft';
+  const nextDivisionSize: DivisionSize =
+    patch.divisionSize === 12
+      ? 12
+      : patch.divisionSize === 10
+        ? 10
+        : getDivisionSize(league);
+  const nextHumanStartDivision: HumanStartDivision =
+    patch.humanStartDivision === 'second'
+      ? 'second'
+      : patch.humanStartDivision === 'first'
+        ? 'first'
+        : getHumanStartDivision(league);
+
+  const nextMaxTeams =
+    nextStructure === 'divisions'
+      ? nextDivisionSize * 2
+      : Math.max(
+          10,
+          Math.min(
+            20,
+            Math.round(
+              typeof patch.maxTeams === 'number'
+                ? patch.maxTeams
+                : league.maxTeams > 20
+                  ? 10
+                  : league.maxTeams
+            )
+          )
+        );
+  const nextDraftEnabled =
+    nextStructure === 'divisions'
+      ? false
+      : league.leagueStructure === 'divisions'
+        ? DEFAULT_NEW_LEAGUE_DRAFT_SETTINGS.draftEnabled
+        : Boolean(league.draftEnabled);
+
+  let assignedPrimaryCount = 0;
+  const reassignedClubs = league.clubs.map((club) => {
+    if (nextStructure !== 'divisions') {
+      return { ...club, division: 1 as ClubDivision };
+    }
+    if (club.status !== 'approved') {
+      return { ...club, division: (nextHumanStartDivision === 'second' ? 2 : 1) as ClubDivision };
+    }
+    const primaryDiv: ClubDivision = nextHumanStartDivision === 'second' ? 2 : 1;
+    const overflowDiv: ClubDivision = primaryDiv === 1 ? 2 : 1;
+    const assignedDiv: ClubDivision =
+      assignedPrimaryCount < nextDivisionSize ? primaryDiv : overflowDiv;
+    if (assignedDiv === primaryDiv) assignedPrimaryCount += 1;
+    return { ...club, division: assignedDiv };
+  });
+
+  const unchanged =
+    (league.leagueStructure ?? 'draft') === nextStructure &&
+    getDivisionSize(league) === nextDivisionSize &&
+    getHumanStartDivision(league) === nextHumanStartDivision &&
+    league.maxTeams === nextMaxTeams &&
+    Boolean(league.draftEnabled) === nextDraftEnabled &&
+    reassignedClubs.every((c, idx) => getClubDivision(c) === getClubDivision(league.clubs[idx]));
+  if (unchanged) return league;
+
+  return {
+    ...league,
+    leagueStructure: nextStructure,
+    divisionSize: nextDivisionSize,
+    humanStartDivision: nextHumanStartDivision,
+    maxTeams: nextMaxTeams,
+    draftEnabled: nextDraftEnabled,
+    clubs: reassignedClubs,
   };
 }
 
@@ -756,12 +901,22 @@ export function requestJoinLeague(
   const shortName = normalizeClubShortName(options?.shortName || clubName, 'MFC');
   const crest = sanitizeClubCrestConfig(options?.crest, options?.crestShape, options?.crestPattern);
 
+  const pendingDivision: ClubDivision = isDivisionsLeague(league)
+    ? league.status === 'lobby' &&
+      league.currentSeason === 1 &&
+      getHumanStartDivision(league) === 'first'
+      ? 1
+      : 2
+    : 1;
+
   const pendingClub: Club = {
     id: clubId,
     userId,
     managerName,
     isBot: false,
     status: 'pending',
+    division: pendingDivision,
+    joinedSeason: league.currentSeason,
     clubName: clubName.trim(),
     shortName,
     primaryColor,
@@ -802,24 +957,62 @@ export function approvePendingMember(league: LeagueState, clubId: string): Leagu
   const squad = generateInitialSquad(clubId, `${league.id}_${league.currentSeason}`, usedNames);
   const lineup = buildAutoLineup(squad, '4-4-2');
 
+  const divisionsMode = isDivisionsLeague(league);
+  const divSize = getDivisionSize(league);
+  let assignedDivision: ClubDivision = 1;
+
+  if (divisionsMode) {
+    if (league.status === 'lobby' && league.currentSeason === 1) {
+      const startDiv = getHumanStartDivision(league);
+      const primaryDiv: ClubDivision = startDiv === 'second' ? 2 : 1;
+      const overflowDiv: ClubDivision = primaryDiv === 1 ? 2 : 1;
+      const primaryApprovedCount = league.clubs.filter(
+        (c) => c.status === 'approved' && getClubDivision(c) === primaryDiv
+      ).length;
+      assignedDivision = primaryApprovedCount < divSize ? primaryDiv : overflowDiv;
+    } else {
+      // Offseason T2+: any new human manager ALWAYS starts in 2ª División
+      assignedDivision = 2;
+    }
+  }
+
   let clubs = league.clubs.map((c) =>
     c.id === clubId
       ? {
-        ...c,
-        status: 'approved' as const,
-        tactics: { ...c.tactics, starterIds: lineup.starterIds, benchIds: lineup.benchIds },
-      }
+          ...c,
+          status: 'approved' as const,
+          division: assignedDivision,
+          joinedSeason: c.joinedSeason ?? league.currentSeason,
+          tactics: { ...c.tactics, starterIds: lineup.starterIds, benchIds: lineup.benchIds },
+        }
       : c
   );
   let players = [...league.players, ...squad];
 
-  // In offseason, if league already reached maxTeams with bots, replace one bot automatically
-  const approvedClubs = clubs.filter((c) => c.status === 'approved');
-  if (approvedClubs.length > league.maxTeams) {
-    const botToReplace = clubs.find((c) => c.isBot);
-    if (botToReplace) {
-      clubs = clubs.filter((c) => c.id !== botToReplace.id);
-      players = players.filter((p) => p.ownerClubId !== botToReplace.id);
+  if (divisionsMode) {
+    // In offseason (or if 2ª/1ª exceeds divisionSize), replace a Bot from the newcomer's division
+    const approvedInAssigned = clubs.filter(
+      (c) => c.status === 'approved' && getClubDivision(c) === assignedDivision
+    );
+    const totalApproved = clubs.filter((c) => c.status === 'approved').length;
+    if (approvedInAssigned.length > divSize || totalApproved > divSize * 2) {
+      const botToReplace =
+        clubs.find((c) => c.isBot && getClubDivision(c) === assignedDivision) ??
+        clubs.find((c) => c.isBot);
+      if (botToReplace) {
+        clubs = clubs.filter((c) => c.id !== botToReplace.id);
+        players = players.filter((p) => p.ownerClubId !== botToReplace.id);
+      }
+    }
+  } else {
+    // In offseason, if league already reached maxTeams with bots, replace one bot automatically
+    const approvedClubs = clubs.filter((c) => c.status === 'approved');
+    if (approvedClubs.length > league.maxTeams) {
+      const botToReplace = clubs.find((c) => c.isBot);
+      if (botToReplace) {
+        clubs = clubs.filter((c) => c.id !== botToReplace.id);
+        players = players.filter((p) => p.ownerClubId !== botToReplace.id);
+      }
     }
   }
 
@@ -828,7 +1021,12 @@ export function approvePendingMember(league: LeagueState, clubId: string): Leagu
     clubs,
     players,
     feed: [
-      makeFeed('league', `${target.managerName} fue aceptado con su club ${target.clubName}.`),
+      makeFeed(
+        'league',
+        divisionsMode
+          ? `${target.managerName} fue aceptado con su club ${target.clubName} (${assignedDivision}ª División).`
+          : `${target.managerName} fue aceptado con su club ${target.clubName}.`
+      ),
       ...league.feed,
     ].slice(0, 40),
   };
@@ -1203,7 +1401,82 @@ export function startLeagueSeason(league: LeagueState): LeagueState {
   if (league.draftState || league.preseasonMarketState) {
     return league;
   }
-  const approved = league.clubs
+
+  // Run Automatic AI Bot Summer Market ("Mercado de Verano de Bots") on the offseason -> active transition
+  // for Divisions Mode and any league without Draft (Draft leagues run it in `finalizeDraft`).
+  // Doing it here keeps Bot rosters 100% intact while watching the final round (J18/J22) and during offseason!
+  const divisionsMode = isDivisionsLeague(league);
+  let preStartClubs = league.clubs;
+  let preStartPlayers = league.players;
+  const shouldRunSummerMarketNow =
+    league.status === 'offseason' &&
+    league.currentSeason > 1 &&
+    (divisionsMode || !league.draftEnabled);
+
+  if (shouldRunSummerMarketNow) {
+    const completedSeason = league.currentSeason - 1;
+    const rankByClubId = new Map<string, number>();
+    const divisionClubCountById = new Map<string, number>();
+    const promotedClubIds = new Set<string>();
+
+    if (divisionsMode) {
+      const latestDiv2Rec = (league.secondDivisionChampions ?? []).find(
+        (rec) => rec.season === completedSeason
+      );
+      const promotedNamesSet = new Set(
+        (latestDiv2Rec?.promotedClubNames ?? []).map((n) => n.toLowerCase())
+      );
+      const relegatedNamesSet = new Set(
+        (latestDiv2Rec?.relegatedClubNames ?? []).map((n) => n.toLowerCase())
+      );
+      for (const c of preStartClubs) {
+        if (promotedNamesSet.has(c.clubName.toLowerCase())) {
+          promotedClubIds.add(c.id);
+        }
+      }
+      // Rank clubs within the division they played in `completedSeason` using their final standings
+      const prevDiv1 = preStartClubs.filter(
+        (c) =>
+          c.status === 'approved' &&
+          ((getClubDivision(c) === 1 && !promotedClubIds.has(c.id)) ||
+            relegatedNamesSet.has(c.clubName.toLowerCase()))
+      );
+      const prevDiv2 = preStartClubs.filter(
+        (c) =>
+          c.status === 'approved' &&
+          ((getClubDivision(c) === 2 && !relegatedNamesSet.has(c.clubName.toLowerCase())) ||
+            promotedClubIds.has(c.id))
+      );
+      sortStandings(prevDiv1).forEach((c, idx) => {
+        rankByClubId.set(c.id, idx + 1);
+        divisionClubCountById.set(c.id, prevDiv1.length);
+      });
+      sortStandings(prevDiv2).forEach((c, idx) => {
+        rankByClubId.set(c.id, idx + 1);
+        divisionClubCountById.set(c.id, prevDiv2.length);
+      });
+    } else {
+      const prevStandings = sortStandings(preStartClubs);
+      prevStandings.forEach((c, idx) => {
+        rankByClubId.set(c.id, idx + 1);
+        divisionClubCountById.set(c.id, prevStandings.length);
+      });
+    }
+
+    const summerMarket = runOffseasonBotSummerMarket({
+      clubs: preStartClubs,
+      players: preStartPlayers,
+      league,
+      completedSeason,
+      rankByClubId,
+      divisionClubCountById,
+      ...(promotedClubIds.size > 0 ? { promotedClubIds } : {}),
+    });
+    preStartClubs = summerMarket.clubs;
+    preStartPlayers = summerMarket.players;
+  }
+
+  const approved = preStartClubs
     .filter((c) => c.status === 'approved')
     .map((c) => ({
       ...c,
@@ -1211,7 +1484,7 @@ export function startLeagueSeason(league: LeagueState): LeagueState {
     }));
 
   // Ensure every approved club has a squad
-  let players = league.players.filter((p) => p.ownerClubId !== null);
+  let players = preStartPlayers.filter((p) => p.ownerClubId !== null);
   const usedNames = collectUsedPlayerNames(players);
   const ensuredApproved = approved.map((c) => {
     const owned = players.filter((p) => p.ownerClubId === c.id);
@@ -1227,30 +1500,88 @@ export function startLeagueSeason(league: LeagueState): LeagueState {
     return c;
   });
 
-  // Always fill with AI bots up to the exact configured league size (`league.maxTeams`, even count 10..20)
-  const configuredTarget = Math.max(10, Math.min(20, Math.round(league.maxTeams || 10)));
-  const evenConfigured = configuredTarget % 2 === 0 ? configuredTarget : Math.min(20, configuredTarget + 1);
-  const evenApproved =
-    ensuredApproved.length % 2 === 0 ? ensuredApproved.length : ensuredApproved.length + 1;
-  const targetCount = Math.max(evenConfigured, evenApproved);
-  const botsNeeded = Math.max(0, targetCount - ensuredApproved.length);
-  const botPack = generateBotClubsAndPlayers(
-    botsNeeded,
-    ensuredApproved.map((c) => c.clubName),
-    league.currentSeason,
-    `${league.id}_s${league.currentSeason}`,
-    usedNames,
-    league.initialBudget ?? DEFAULT_INITIAL_BUDGET,
-    ensuredApproved.map((c) => c.shortName)
-  );
+  let finalClubs: Club[] = [];
+  let botPlayers: Player[] = [];
+  let botsNeeded = 0;
 
-  let finalClubs = [...ensuredApproved, ...botPack.clubs];
+  if (divisionsMode) {
+    const divSize = getDivisionSize(league);
+    const div1Existing: Club[] = [];
+    const div2Existing: Club[] = [];
+
+    for (const club of ensuredApproved) {
+      const preferred = getClubDivision(club);
+      if (preferred === 1) {
+        if (div1Existing.length < divSize) {
+          div1Existing.push({ ...club, division: 1 });
+        } else if (div2Existing.length < divSize) {
+          div2Existing.push({ ...club, division: 2 });
+        }
+      } else {
+        if (div2Existing.length < divSize) {
+          div2Existing.push({ ...club, division: 2 });
+        } else if (div1Existing.length < divSize) {
+          div1Existing.push({ ...club, division: 1 });
+        }
+      }
+    }
+
+    const botsNeededDiv1 = Math.max(0, divSize - div1Existing.length);
+    const botPack1 = generateBotClubsAndPlayers(
+      botsNeededDiv1,
+      [...div1Existing, ...div2Existing].map((c) => c.clubName),
+      league.currentSeason,
+      `${league.id}_s${league.currentSeason}_d1`,
+      usedNames,
+      league.initialBudget ?? DEFAULT_INITIAL_BUDGET,
+      [...div1Existing, ...div2Existing].map((c) => c.shortName),
+      { division: 1, joinedSeason: league.currentSeason }
+    );
+
+    const botsNeededDiv2 = Math.max(0, divSize - div2Existing.length);
+    const botPack2 = generateBotClubsAndPlayers(
+      botsNeededDiv2,
+      [...div1Existing, ...div2Existing, ...botPack1.clubs].map((c) => c.clubName),
+      league.currentSeason,
+      `${league.id}_s${league.currentSeason}_d2`,
+      usedNames,
+      league.initialBudget ?? DEFAULT_INITIAL_BUDGET,
+      [...div1Existing, ...div2Existing, ...botPack1.clubs].map((c) => c.shortName),
+      { division: 2, joinedSeason: league.currentSeason }
+    );
+
+    botsNeeded = botPack1.clubs.length + botPack2.clubs.length;
+    finalClubs = [...div1Existing, ...botPack1.clubs, ...div2Existing, ...botPack2.clubs];
+    botPlayers = [...botPack1.players, ...botPack2.players];
+  } else {
+    // Always fill with AI bots up to the exact configured league size (`league.maxTeams`, even count 10..20)
+    const configuredTarget = Math.max(10, Math.min(20, Math.round(league.maxTeams || 10)));
+    const evenConfigured =
+      configuredTarget % 2 === 0 ? configuredTarget : Math.min(20, configuredTarget + 1);
+    const evenApproved =
+      ensuredApproved.length % 2 === 0 ? ensuredApproved.length : ensuredApproved.length + 1;
+    const targetCount = Math.max(evenConfigured, evenApproved);
+    botsNeeded = Math.max(0, targetCount - ensuredApproved.length);
+    const botPack = generateBotClubsAndPlayers(
+      botsNeeded,
+      ensuredApproved.map((c) => c.clubName),
+      league.currentSeason,
+      `${league.id}_s${league.currentSeason}`,
+      usedNames,
+      league.initialBudget ?? DEFAULT_INITIAL_BUDGET,
+      ensuredApproved.map((c) => c.shortName),
+      { division: 1, joinedSeason: league.currentSeason }
+    );
+    finalClubs = [...ensuredApproved.map((c) => ({ ...c, division: 1 as ClubDivision })), ...botPack.clubs];
+    botPlayers = botPack.players;
+  }
+
   const marketPlayers = generateDailyMarketPlayers(
     league.marketSize,
     `${league.id}_s${league.currentSeason}_${league.activeDate}`,
     usedNames
   );
-  let finalPlayers = [...players, ...botPack.players, ...marketPlayers].map((p) => ({
+  let finalPlayers = [...players, ...botPlayers, ...marketPlayers].map((p) => ({
     ...clearPlayerMedicalAndDisciplineForNewSeason(p),
     stamina: 100,
   }));
@@ -1342,16 +1673,53 @@ export function startLeagueSeason(league: LeagueState): LeagueState {
   }
 
   const firstMatchMs = Date.now() + 30 * 60 * 1000;
-  const matches = generateRoundRobinSchedule(
-    finalClubs.map((c) => c.id),
-    league.currentSeason,
-    league.matchesPerDay,
-    firstMatchMs,
-    league.matchHours,
-    league.id
-  );
-  const totalRounds = (finalClubs.length - 1) * 2;
+  let matches: MatchRecord[] = [];
+  let totalRounds = 0;
 
+  if (divisionsMode) {
+    const div1Ids = finalClubs.filter((c) => getClubDivision(c) === 1).map((c) => c.id);
+    const div2Ids = finalClubs.filter((c) => getClubDivision(c) === 2).map((c) => c.id);
+    const matchesDiv1 = generateRoundRobinSchedule(
+      div1Ids,
+      league.currentSeason,
+      league.matchesPerDay,
+      firstMatchMs,
+      league.matchHours,
+      `${league.id}_d1`,
+      1
+    );
+    const matchesDiv2 = generateRoundRobinSchedule(
+      div2Ids,
+      league.currentSeason,
+      league.matchesPerDay,
+      firstMatchMs,
+      league.matchHours,
+      `${league.id}_d2`,
+      2
+    );
+    matches = [...matchesDiv1, ...matchesDiv2];
+    totalRounds = (Math.max(div1Ids.length, div2Ids.length) - 1) * 2;
+  } else {
+    matches = generateRoundRobinSchedule(
+      finalClubs.map((c) => c.id),
+      league.currentSeason,
+      league.matchesPerDay,
+      firstMatchMs,
+      league.matchHours,
+      league.id,
+      1
+    );
+    totalRounds = (finalClubs.length - 1) * 2;
+  }
+
+  const scheduledByRound = new Map<number, number>();
+  for (const m of matches) {
+    const prev = scheduledByRound.get(m.round);
+    if (prev === undefined || m.scheduledAt < prev) {
+      scheduledByRound.set(m.round, m.scheduledAt);
+    }
+  }
+  const seasonSlots = buildSeasonLeagueSlots(totalRounds, scheduledByRound);
   const firstRoundKey = getTrainingRoundKey(league.currentSeason, 1);
 
   // When dynamicSponsorsEnabled is ON in Season 1, human clubs start with free Lv1 sponsor slot (no forced sponsor)
@@ -1374,6 +1742,8 @@ export function startLeagueSeason(league: LeagueState): LeagueState {
     matches,
     totalRounds,
     currentRound: 1,
+    seasonSlots,
+    currentSlotIndex: 0,
     minigameScores: (league.minigameScores ?? []).filter((s) => s.date !== firstRoundKey),
     marketBids: [],
     transferOffers: [],
@@ -1381,7 +1751,9 @@ export function startLeagueSeason(league: LeagueState): LeagueState {
       ...franchiseFeedNotes,
       makeFeed(
         'league',
-        `¡Temporada ${league.currentSeason} en marcha! ${finalClubs.length} clubes (${botsNeeded} Bots IA añadidos) · ${totalRounds} jornadas.`
+        divisionsMode
+          ? `¡Temporada ${league.currentSeason} en marcha! 1ª y 2ª División (${finalClubs.length / 2} eq./div., ${botsNeeded} Bots IA añadidos) · ${totalRounds} jornadas.`
+          : `¡Temporada ${league.currentSeason} en marcha! ${finalClubs.length} clubes (${botsNeeded} Bots IA añadidos) · ${totalRounds} jornadas.`
       ),
       ...league.feed,
     ].slice(0, 45),
@@ -3077,9 +3449,14 @@ export function completeCurrentRound(leagueInput: LeagueState): LeagueState {
   const league = autoResolveUnansweredDilemmas(leagueInput);
   const round = league.currentRound;
   const arcadeMode = league.gameMode === 'arcade';
-  const preStandings = sortStandings(league.clubs);
+  const divisionsMode = isDivisionsLeague(league);
   const preRoundRankById = new Map<string, number>();
-  preStandings.forEach((c, idx) => preRoundRankById.set(c.id, idx + 1));
+  if (divisionsMode) {
+    sortStandingsByDivision(league.clubs, 1).forEach((c, idx) => preRoundRankById.set(c.id, idx + 1));
+    sortStandingsByDivision(league.clubs, 2).forEach((c, idx) => preRoundRankById.set(c.id, idx + 1));
+  } else {
+    sortStandings(league.clubs).forEach((c, idx) => preRoundRankById.set(c.id, idx + 1));
+  }
 
   let clubs = [...league.clubs];
   let players = [...league.players];
@@ -3320,9 +3697,13 @@ export function completeCurrentRound(leagueInput: LeagueState): LeagueState {
   });
 
   // Dynamic Sponsors mini-mission tracking, bonus payouts & expiration + Dilemma bets/effects tick
-  const postStandings = sortStandings(clubs);
   const postRoundRankById = new Map<string, number>();
-  postStandings.forEach((c, idx) => postRoundRankById.set(c.id, idx + 1));
+  if (divisionsMode) {
+    sortStandingsByDivision(clubs, 1).forEach((c, idx) => postRoundRankById.set(c.id, idx + 1));
+    sortStandingsByDivision(clubs, 2).forEach((c, idx) => postRoundRankById.set(c.id, idx + 1));
+  } else {
+    sortStandings(clubs).forEach((c, idx) => postRoundRankById.set(c.id, idx + 1));
+  }
 
   let postEconState: LeagueState = {
     ...afterTraining,
@@ -3359,6 +3740,296 @@ export function completeCurrentRound(leagueInput: LeagueState): LeagueState {
       delete next.pendingDilemmaBets;
       return next;
     });
+
+    const nextSeasonNumber = league.currentSeason + 1;
+    const draftActiveForOffseason = !divisionsMode && Boolean(league.draftEnabled);
+
+    if (divisionsMode) {
+      const divSize = getDivisionSize(league);
+      const promoRelegCount = getDivisionPromoRelegCount(divSize);
+      const standingsDiv1 = sortStandingsByDivision(clubs, 1);
+      const standingsDiv2 = sortStandingsByDivision(clubs, 2);
+      const champion = standingsDiv1[0];
+      const championDiv2 = standingsDiv2[0];
+
+      const relegatedClubs = standingsDiv1.slice(-promoRelegCount);
+      const promotedClubs = standingsDiv2.slice(0, promoRelegCount);
+      const relegatedIds = new Set(relegatedClubs.map((c) => c.id));
+      const promotedIds = new Set(promotedClubs.map((c) => c.id));
+
+      const prizeMap = new Map<string, number>();
+      standingsDiv1.forEach((c, idx) => {
+        const prize = Math.max(
+          DIVISIONS_CONFIG.firstDivisionMinPrize,
+          Math.round((5_000_000 - idx * 450_000) / 100_000) * 100_000
+        );
+        prizeMap.set(c.id, prize);
+      });
+      standingsDiv2.forEach((c, idx) => {
+        const baseDiv2 = Math.max(
+          DIVISIONS_CONFIG.secondDivisionMinPrize,
+          Math.round(((5_000_000 - idx * 450_000) * DIVISIONS_CONFIG.secondDivisionPrizeRatio) / 50_000) *
+            50_000
+        );
+        const promoBonus = promotedIds.has(c.id) ? DIVISIONS_CONFIG.promotionBonusPrize : 0;
+        prizeMap.set(c.id, baseDiv2 + promoBonus);
+      });
+
+      const loanRetentionFeeds: FeedEvent[] = [];
+      clubs = clubs.map((c) => {
+        const prize = prizeMap.get(c.id) ?? 0;
+        const ret = applyOffseasonLoanRetention(c, prize, Boolean(league.bankLoansEnabled));
+        if (ret.retained > 0) {
+          loanRetentionFeeds.push(
+            makeFeed(
+              'league',
+              `🏦 Retención de cierre de temporada: el banco retuvo ${formatExactMoney(ret.retained)} del premio de ${c.clubName} para amortizar deuda.`,
+              `_loan_ret_${c.id}`
+            )
+          );
+        }
+        return ret.updatedClub;
+      });
+
+      const pichichiDiv1 = calculateTopScorers(matchesAfterEcon, clubs, players, league.currentSeason, 1)[0];
+
+      const champions = champion
+        ? [
+            {
+              season: league.currentSeason,
+              clubId: champion.id,
+              clubName: champion.clubName,
+              shortName: champion.shortName,
+              primaryColor: champion.primaryColor,
+              secondaryColor: champion.secondaryColor,
+              managerName: champion.managerName,
+              points: champion.standing.points,
+              topScorerName: pichichiDiv1?.playerName,
+              topScorerGoals: pichichiDiv1?.goals,
+            },
+            ...league.champions,
+          ]
+        : league.champions;
+
+      const secondDivisionChampions: SecondDivisionChampionRecord[] = championDiv2
+        ? [
+            {
+              season: league.currentSeason,
+              clubId: championDiv2.id,
+              clubName: championDiv2.clubName,
+              shortName: championDiv2.shortName,
+              primaryColor: championDiv2.primaryColor,
+              secondaryColor: championDiv2.secondaryColor,
+              managerName: championDiv2.managerName,
+              points: championDiv2.standing.points,
+              promotedClubNames: promotedClubs.map((pc) => pc.clubName),
+              relegatedClubNames: relegatedClubs.map((rc) => rc.clubName),
+            },
+            ...(league.secondDivisionChampions ?? []),
+          ]
+        : (league.secondDivisionChampions ?? []);
+
+      // Apply direct promotions & relegations for next season BEFORE Bot Summer Market
+      clubs = clubs.map((c) => {
+        if (promotedIds.has(c.id)) return { ...c, division: 1 as ClubDivision };
+        if (relegatedIds.has(c.id)) return { ...c, division: 2 as ClubDivision };
+        return c;
+      });
+
+      const rollover = processSeasonRolloverCareerCycle(
+        clubs,
+        players,
+        league.id,
+        league.currentSeason,
+        nextSeasonNumber,
+        { skipYouthRefill: false }
+      );
+      clubs = rollover.clubs;
+      players = rollover.players;
+
+      // Award 1ª División podium packs, 2ª División Champion Elite Pack & official promo/releg mails
+      const rankDiv1ById = new Map<string, number>();
+      standingsDiv1.forEach((c, idx) => rankDiv1ById.set(c.id, idx + 1));
+      const rankDiv2ById = new Map<string, number>();
+      standingsDiv2.forEach((c, idx) => rankDiv2ById.set(c.id, idx + 1));
+      const podiumNow = Date.now();
+
+      clubs = clubs.map((club) => {
+        if (club.isBot) return club;
+        const mailsToAdd: ClubMailMessage[] = [];
+        let pendingPacks = club.pendingPacks ?? [];
+
+        const rank1 = rankDiv1ById.get(club.id);
+        if (rank1 === 1 || rank1 === 2 || rank1 === 3) {
+          const rewardPackType: PackType | undefined = SEASON_PODIUM_PACK_REWARDS[rank1];
+          const packId = `pk_s${league.currentSeason}_r${rank1}_${club.id}`;
+          if (rewardPackType && !pendingPacks.some((pk) => pk.id === packId)) {
+            pendingPacks = [
+              {
+                id: packId,
+                type: rewardPackType,
+                source: rank1 === 1 ? 'season_champion' : 'season_podium',
+                season: league.currentSeason,
+                label:
+                  rank1 === 1
+                    ? `Campeón 1ª División T${league.currentSeason}`
+                    : `${rank1}º puesto 1ª División T${league.currentSeason}`,
+                createdAt: podiumNow + rank1,
+              },
+              ...pendingPacks,
+            ];
+            const draft = buildSeasonPodiumPackMail(club, league.currentSeason, rank1);
+            mailsToAdd.push({
+              id: `mail_pod_s${league.currentSeason}_r${rank1}_${club.id}`,
+              category: 'system',
+              season: nextSeasonNumber,
+              round: 0,
+              senderName: 'Presidente del Club',
+              senderRole: `Presidencia · ${club.clubName}`,
+              subject: draft.subject,
+              body: draft.body,
+              createdAt: podiumNow + 10 + rank1,
+              packId,
+              packType: rewardPackType,
+            });
+          }
+        } else if (rank1 && relegatedIds.has(club.id)) {
+          const draft = buildDivisionMovementMail({
+            club,
+            completedSeason: league.currentSeason,
+            kind: 'relegated',
+            finalRank: rank1,
+          });
+          mailsToAdd.push({
+            id: `mail_rel_s${league.currentSeason}_${club.id}`,
+            category: 'system',
+            season: nextSeasonNumber,
+            round: 0,
+            senderName: 'Presidente del Club',
+            senderRole: `Presidencia · ${club.clubName}`,
+            subject: draft.subject,
+            body: draft.body,
+            createdAt: podiumNow + 20,
+          });
+        }
+
+        const rank2 = rankDiv2ById.get(club.id);
+        if (rank2 === 1) {
+          const packId = `pk_s${league.currentSeason}_d2c_${club.id}`;
+          const rewardPackType: PackType = DIVISIONS_CONFIG.secondDivisionChampionPack;
+          if (!pendingPacks.some((pk) => pk.id === packId)) {
+            pendingPacks = [
+              {
+                id: packId,
+                type: rewardPackType,
+                source: 'season_podium',
+                season: league.currentSeason,
+                label: `Campeón 2ª División T${league.currentSeason}`,
+                createdAt: podiumNow + 5,
+              },
+              ...pendingPacks,
+            ];
+            const draft = buildSecondDivisionChampionMail(
+              club,
+              league.currentSeason,
+              formatExactMoney(DIVISIONS_CONFIG.promotionBonusPrize)
+            );
+            mailsToAdd.push({
+              id: `mail_d2c_s${league.currentSeason}_${club.id}`,
+              category: 'system',
+              season: nextSeasonNumber,
+              round: 0,
+              senderName: 'Presidente del Club',
+              senderRole: `Presidencia · ${club.clubName}`,
+              subject: draft.subject,
+              body: draft.body,
+              createdAt: podiumNow + 15,
+              packId,
+              packType: rewardPackType,
+            });
+          }
+        } else if (rank2 && promotedIds.has(club.id)) {
+          const draft = buildDivisionMovementMail({
+            club,
+            completedSeason: league.currentSeason,
+            kind: 'promoted',
+            finalRank: rank2,
+            promotionBonusFormatted: formatExactMoney(DIVISIONS_CONFIG.promotionBonusPrize),
+          });
+          mailsToAdd.push({
+            id: `mail_pro_s${league.currentSeason}_${club.id}`,
+            category: 'system',
+            season: nextSeasonNumber,
+            round: 0,
+            senderName: 'Presidente del Club',
+            senderRole: `Presidencia · ${club.clubName}`,
+            subject: draft.subject,
+            body: draft.body,
+            createdAt: podiumNow + 25,
+          });
+        }
+
+        if (mailsToAdd.length === 0) return club;
+        return appendClubMail({ ...club, pendingPacks }, mailsToAdd);
+      });
+
+      // NOTE: Automatic Bot Summer Market ("Mercado de Verano de Bots") runs cleanly on `startLeagueSeason`
+      // (offseason -> T+1 transition) so Bot rosters remain 100% intact during J18/J22 playback & offseason!
+
+      const retirementFeed: FeedEvent[] =
+        rollover.humanRetirementsSummary.length > 0
+          ? [
+              makeFeed(
+                'league',
+                `Retiros al cierre de T${league.currentSeason}: ${rollover.humanRetirementsSummary
+                  .slice(0, 5)
+                  .join(', ')}${rollover.humanRetirementsSummary.length > 5 ? ` y ${rollover.humanRetirementsSummary.length - 5} más` : ''}.`,
+                `_ret_s${league.currentSeason}`
+              ),
+            ]
+          : [];
+
+      const promoNames = promotedClubs.map((c) => c.clubName).join(', ');
+      const relegNames = relegatedClubs.map((c) => c.clubName).join(', ');
+      const movementFeed = makeFeed(
+        'league',
+        `Ascensos y Descensos T${league.currentSeason}: ↑ Suben a 1ª (${promoNames}) · ↓ Bajan a 2ª (${relegNames}).`,
+        `_mov_s${league.currentSeason}`
+      );
+
+      const seasonEndFeed = [
+        makeFeed(
+          'league',
+          `¡Fin de la Temporada ${league.currentSeason}! Campeón 1ª Div.: ${champion?.clubName ?? '—'} (${champion?.standing.points ?? 0} pts) · Campeón 2ª Div.: ${championDiv2?.clubName ?? '—'} (${championDiv2?.standing.points ?? 0} pts).`
+        ),
+        movementFeed,
+        ...loanRetentionFeeds,
+        ...retirementFeed,
+        ...feedAfterEcon,
+      ].slice(0, 45);
+
+      const seasonClosedState: LeagueState = {
+        ...postEconState,
+        status: 'offseason',
+        arcadeReadyClubIds: [],
+        featuredMatchId: undefined,
+        currentSeason: nextSeasonNumber,
+        clubs,
+        players,
+        matches: matchesAfterEcon,
+        champions,
+        secondDivisionChampions,
+        marketBids: afterTraining.marketBids.filter((b) => !rollover.retiredIds.has(b.playerId)),
+        transferOffers: afterTraining.transferOffers.filter(
+          (o) => !rollover.retiredIds.has(o.playerId)
+        ),
+        feed: seasonEndFeed,
+      };
+      return arcadeMode
+        ? seasonClosedState
+        : resolveDailyMarketAndRotate(seasonClosedState, { skipFreshMarket: false });
+    }
+
     const standings = sortStandings(clubs);
     const champion = standings[0];
     const prizeMap = new Map<string, number>();
@@ -3404,9 +4075,6 @@ export function completeCurrentRound(leagueInput: LeagueState): LeagueState {
         ...league.champions,
       ]
       : league.champions;
-
-    const nextSeasonNumber = league.currentSeason + 1;
-    const draftActiveForOffseason = Boolean(league.draftEnabled);
 
     // Season rollover career lifecycle:
     // 1) Execute pending retirements, 2) Age + steep veteran decline + Rookie expiry + clear medical/discipline,
@@ -3471,6 +4139,10 @@ export function completeCurrentRound(leagueInput: LeagueState): LeagueState {
         [mail]
       );
     });
+
+    // NOTE: For non-Draft leagues, Automatic Bot Summer Market runs cleanly in `startLeagueSeason`
+    // (offseason -> T+1 transition) so Bot rosters remain 100% intact during final-round playback & offseason.
+    // For Draft leagues, `finalizeDraft` runs it after Rookie picks complete.
 
     const retirementFeed: FeedEvent[] =
       rollover.humanRetirementsSummary.length > 0
@@ -3543,6 +4215,7 @@ export function completeCurrentRound(leagueInput: LeagueState): LeagueState {
     ...postEconState,
     arcadeReadyClubIds: [],
     currentRound: upcomingRound,
+    currentSlotIndex: upcomingRound - 1,
     clubs,
     players,
     matches: matchesAfterEcon,
@@ -4555,9 +5228,10 @@ export function startDemoDraftNow(league: LeagueState): LeagueState {
  * so the league reaches end-of-season closure and opens the Draft Room immediately.
  */
 export function simulateRemainingDemoSeason(league: LeagueState): LeagueState {
+  const divisionsMode = isDivisionsLeague(league);
   let working: LeagueState = {
     ...league,
-    draftEnabled: true,
+    draftEnabled: divisionsMode ? false : true,
     draftFormat: league.draftFormat ?? DEFAULT_NEW_LEAGUE_DRAFT_SETTINGS.draftFormat,
     draftTurnDurationHours:
       league.draftTurnDurationHours ?? DEFAULT_NEW_LEAGUE_DRAFT_SETTINGS.draftTurnDurationHours,

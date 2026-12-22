@@ -53,6 +53,7 @@ interface MatchSimulatorModalProps {
   extraRevenueEnabled?: boolean;
   arcadeReady?: ArcadeReadyControlProps;
   busyAction?: string | null;
+  isLaunchingMatch?: boolean;
   nowMs: number;
   onStartMatch: (forceStart?: boolean) => void;
   onMatchSeen?: (matchId: string) => void;
@@ -199,6 +200,7 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
   extraRevenueEnabled = false,
   arcadeReady,
   busyAction,
+  isLaunchingMatch = false,
   nowMs,
   onStartMatch,
   onMatchSeen,
@@ -271,6 +273,11 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
 
   const [sessionSeq, setSessionSeq] = useState(0);
   const matchCanvasKey = computeMatchCanvasKey(match.id, mode, visualMode, sessionSeq);
+  const sessionIdentity = `${match.id}::${mode}`;
+  const [syncedSessionIdentity, setSyncedSessionIdentity] = useState(sessionIdentity);
+  const [openedFromScheduledMatchId, setOpenedFromScheduledMatchId] = useState<string | null>(
+    () => (match.status === 'scheduled' ? match.id : null)
+  );
   const [readyMatchKey, setReadyMatchKey] = useState<string | null>(null);
   const isCanvasReady = isMatchCanvasReadyForKey(visualMode, matchCanvasKey, readyMatchKey);
   const [initialMatchSec, setInitialMatchSec] = useState<number>(computeInitialSec);
@@ -339,8 +346,14 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
     };
   }, []);
 
-  // Reset session cleanly ONLY when opening a different match or toggling replay mode
+  // Reset session cleanly ONLY when opening a different match or toggling replay/broadcast mode
   useEffect(() => {
+    setSyncedSessionIdentity(sessionIdentity);
+    if (match.status === 'scheduled') {
+      setOpenedFromScheduledMatchId(match.id);
+    } else if (isDeferredPlayback) {
+      setOpenedFromScheduledMatchId(null);
+    }
     markedSeenRef.current = null;
     pausedOffsetMsRef.current = 0;
     pauseStartedAtRef.current = null;
@@ -450,13 +463,18 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
       }
     }
     if (match.status === 'finished') {
+      // Never leak final summary while waiting for Arcade broadcast handoff from Previa
+      if (isArcade && openedFromScheduledMatchId === match.id) {
+        prevMatchStatusRef.current = match.status;
+        return;
+      }
       setSettledClicked(true);
       setCurrentMinute(TOTAL_MATCH_MINUTES);
       setSkippedToEnd(true);
       setFulltimeReached(true);
     }
     prevMatchStatusRef.current = match.status;
-  }, [activeTimeline, is2D, isDeferredPlayback, match.status]);
+  }, [activeTimeline, is2D, isArcade, isDeferredPlayback, match.id, match.status, openedFromScheduledMatchId]);
 
   const playerLookup = useMemo(() => {
     const map = new Map<string, Player>();
@@ -465,15 +483,45 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
     return map;
   }, [awayPlayers, homePlayers]);
 
-  const viewPhase: 'preview' | 'live' | 'summary' = isDeferredPlayback
-    ? match.forfeit || skippedToEnd || (fulltimeReached && !visualPause)
-      ? 'summary'
-      : 'live'
-    : match.status === 'scheduled'
-      ? 'preview'
-      : match.forfeit || match.status === 'finished' || skippedToEnd || (fulltimeReached && !visualPause)
+  // Synchronous anti-spoiler guard:
+  // 1) If the modal was opened in Previa (`scheduled`) and Arcade just settled `match.status === 'finished'`
+  //    before App flips `mode -> 'broadcast'`, NEVER flash `summary` or final score for even 1 frame!
+  // 2) If `mode` just switched to `broadcast`/`replay` before the reset effect runs (`isFreshSessionRender`),
+  //    ignore stale `skippedToEnd`/`fulltimeReached` so Frame 0 ALWAYS renders `0 - 0` in `'live'`.
+  const isFreshSessionRender = syncedSessionIdentity !== sessionIdentity;
+  const isPendingArcadeBroadcast = Boolean(
+    !isDeferredPlayback &&
+      isArcade &&
+      openedFromScheduledMatchId === match.id &&
+      match.status === 'finished'
+  );
+  const isTransitioningNeutral = Boolean(
+    isPendingArcadeBroadcast || (isLaunchingMatch && !isDeferredPlayback && match.status !== 'live')
+  );
+  const effectiveSkippedToEnd = isFreshSessionRender
+    ? !isDeferredPlayback && match.status === 'finished' && !isPendingArcadeBroadcast
+    : skippedToEnd;
+  const effectiveFulltimeReached = isFreshSessionRender
+    ? !isDeferredPlayback &&
+      !isPendingArcadeBroadcast &&
+      (match.status === 'finished' || computeInitialSec() >= matchDurationSec)
+    : fulltimeReached;
+  const effectiveCurrentMinute = isFreshSessionRender ? computeInitialMinute() : currentMinute;
+
+  const viewPhase: 'preview' | 'launching' | 'live' | 'summary' = isTransitioningNeutral
+    ? 'launching'
+    : isDeferredPlayback
+      ? match.forfeit || effectiveSkippedToEnd || (effectiveFulltimeReached && !visualPause)
         ? 'summary'
-        : 'live';
+        : 'live'
+      : match.status === 'scheduled'
+        ? 'preview'
+        : match.forfeit ||
+            match.status === 'finished' ||
+            effectiveSkippedToEnd ||
+            (effectiveFulltimeReached && !visualPause)
+          ? 'summary'
+          : 'live';
 
   // Mark match seen in localStorage (0 Firestore writes) once the user reaches post-match summary
   useEffect(() => {
@@ -808,21 +856,23 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
   };
 
   // Visible events:
-  // - 2D classic mode: official acta events up to currentMinute
+  // - Frame 0 fresh deferred session: strictly kickoff only (0 goals revealed -> guaranteed 0 - 0!)
+  // - 2D classic mode: official acta events up to effectiveCurrentMinute
   // - 2.5D mode: zero-spoiler events revealed on their exact physical impact frame
-  const visibleEvents = useMemo(
-    () =>
-      is2D
-        ? activeTimeline.filter((ev) => ev.minute <= currentMinute)
-        : activeTimeline.filter((ev, idx) => {
-            const cat = classifyVisualEvent(ev);
-            if (cat !== null) {
-              return revealedEventIds.has(getVisualEventId(ev, idx));
-            }
-            return ev.minute <= currentMinute;
-          }),
-    [activeTimeline, currentMinute, is2D, revealedEventIds]
-  );
+  const visibleEvents = useMemo(() => {
+    if (isFreshSessionRender && isDeferredPlayback) {
+      return activeTimeline.filter((ev) => ev.kind === 'kickoff' && ev.minute <= 1);
+    }
+    return is2D
+      ? activeTimeline.filter((ev) => ev.minute <= effectiveCurrentMinute)
+      : activeTimeline.filter((ev, idx) => {
+          const cat = classifyVisualEvent(ev);
+          if (cat !== null) {
+            return revealedEventIds.has(getVisualEventId(ev, idx));
+          }
+          return ev.minute <= effectiveCurrentMinute;
+        });
+  }, [activeTimeline, effectiveCurrentMinute, is2D, isDeferredPlayback, isFreshSessionRender, revealedEventIds]);
 
   // Key broadcast feed events (chronological order for right-side live panel)
   const feedEvents = useMemo(
@@ -926,17 +976,41 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
   // Formatted broadcast clock label
   const clockLabel = useMemo(() => {
     if (viewPhase === 'preview') return `PREVIA · J${match.round}`;
+    if (viewPhase === 'launching') return `PREPARANDO · J${match.round}`;
     if (viewPhase === 'summary') return `FINAL · J${match.round}`;
     if (visualPause?.type === 'halftime') return `DESCANSO · 45'`;
-    if (currentMinute <= 45) return `1ª PARTE · ${currentMinute}'`;
-    if (currentMinute <= 90) return `2ª PARTE · ${currentMinute}'`;
-    return `2ª PARTE · 90+${currentMinute - 90}'`;
-  }, [currentMinute, match.round, viewPhase, visualPause?.type]);
+    if (effectiveCurrentMinute <= 45) return `1ª PARTE · ${effectiveCurrentMinute}'`;
+    if (effectiveCurrentMinute <= 90) return `2ª PARTE · ${effectiveCurrentMinute}'`;
+    return `2ª PARTE · 90+${effectiveCurrentMinute - 90}'`;
+  }, [effectiveCurrentMinute, match.round, viewPhase, visualPause?.type]);
+
+  // Strict zero-spoiler scoreboard derivation:
+  // In 'live', derive score exclusively from already-revealed goal events (so Frame 0 is ALWAYS 0 - 0).
+  // In 'launching', always show 0 - 0 (never leak match.homeScore / match.awayScore).
+  const liveScoreFromVisible = useMemo(() => {
+    let h = 0;
+    let a = 0;
+    for (const ev of visibleEvents) {
+      if (ev.kind === 'goal' || ev.kind === 'penalty_goal') {
+        if (ev.team === 'home') h += 1;
+        else if (ev.team === 'away') a += 1;
+      }
+    }
+    return { home: h, away: a };
+  }, [visibleEvents]);
 
   const displayedHomeScore =
-    viewPhase === 'summary' ? match.homeScore : latestEvent?.homeScore ?? 0;
+    viewPhase === 'summary'
+      ? match.homeScore
+      : viewPhase === 'live'
+        ? liveScoreFromVisible.home
+        : 0;
   const displayedAwayScore =
-    viewPhase === 'summary' ? match.awayScore : latestEvent?.awayScore ?? 0;
+    viewPhase === 'summary'
+      ? match.awayScore
+      : viewPhase === 'live'
+        ? liveScoreFromVisible.away
+        : 0;
 
   // Resolve scorer info for Goal Celebration Overlay
   const goalOverlayData = useMemo(() => {
@@ -1089,6 +1163,11 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
                 Match Center · Previa de la Jornada {match.round}
               </span>
             )}
+            {viewPhase === 'launching' && (
+              <span className="text-[#86EFAC] font-medium truncate">
+                Match Center · Preparando retransmisión en directo...
+              </span>
+            )}
             {viewPhase === 'summary' && (
               <span className="text-[#86EFAC] font-medium truncate">
                 Match Center · Acta Final, Estadísticas y MVP
@@ -1150,10 +1229,27 @@ export const MatchSimulatorModal: React.FC<MatchSimulatorModalProps> = ({
             clubStaffEnabled={clubStaffEnabled}
             arcadeReady={arcadeReady}
             busyAction={busyAction}
+            isLaunchingMatch={isLaunchingMatch}
             nowMs={nowMs}
             onAdjustLineup={onAdjustLineup}
             onStartMatch={onStartMatch}
           />
+        )}
+
+        {/* NEUTRAL ANTI-SPOILER TRANSITION (0 frames of final score before 0 - 0 broadcast kickoff) */}
+        {viewPhase === 'launching' && (
+          <div
+            data-testid="match-launching-transition"
+            className="flex-1 min-h-[340px] bg-[#0D1812] flex flex-col items-center justify-center p-8 text-center gap-3"
+          >
+            <div className="w-10 h-10 rounded-full border-2 border-[#56D382]/30 border-t-[#56D382] animate-spin" />
+            <div className="font-display text-2xl font-bold text-white tracking-wide">
+              Preparando partido...
+            </div>
+            <p className="text-xs text-[#9BB0A4] max-w-xs">
+              Saltando al terreno de juego para el saque inicial de la Jornada {match.round}.
+            </p>
+          </div>
         )}
 
         {/* PHASE 2: LIVE 2-COLUMN BROADCAST SIMULATION (Single internal modal scrollbar) */}
