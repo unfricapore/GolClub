@@ -16,7 +16,7 @@ import {
   where,
   type Unsubscribe,
 } from 'firebase/firestore';
-import type { Club, ClubCrestConfig, CrestPattern, CrestShape, LeagueState, UserProfile } from '../types/game';
+import type { Club, ClubCrestConfig, CrestPattern, CrestShape, LeagueState, SeasonArchive, UserProfile } from '../types/game';
 import {
   DEFAULT_INITIAL_BUDGET,
   migrateLeagueState,
@@ -36,6 +36,9 @@ import {
   type PackedStateSnapshotV2,
 } from '../engine/syncCodec';
 import { computeNextClassicSettleAtMs } from '../engine/leagueActions';
+import { buildSeasonArchive } from '../engine/seasonArchive';
+import { getTrustedNow } from '../utils/trustedClock';
+import { clearLeagueSeasonArchiveCache, seedSeasonArchiveCache } from './seasonArchiveStore';
 import { db, handleFirestoreError, OperationType } from './firebase';
 
 export {
@@ -513,7 +516,7 @@ export async function createCloudLeague(league: LeagueState): Promise<void> {
   const memberUids = league.clubs
     .filter((c) => !c.isBot && c.status === 'approved' && c.userId)
     .map((c) => c.userId!)
-    .slice(0, 20);
+    .slice(0, 24);
 
   const packed = packStateSnapshot({ ...league, stateVersion: league.stateVersion || 1 });
 
@@ -599,6 +602,7 @@ export async function commitCloudLeagueMutation(params: {
     guardFirestoreWrite(actionName);
 
     let committedLeague: LeagueState | null = null;
+    let writtenArchive: SeasonArchive | null = null;
     let inviteCodeToSync: { code: string; status: string; name: string; adminId: string } | null =
       null;
     let txAttempts = 0;
@@ -682,11 +686,11 @@ export async function commitCloudLeagueMutation(params: {
           const memberUids = nextLeague.clubs
             .filter((c) => !c.isBot && c.status === 'approved' && c.userId)
             .map((c) => c.userId!)
-            .slice(0, 20);
+            .slice(0, 24);
           const pendingUids = nextLeague.clubs
             .filter((c) => !c.isBot && c.status === 'pending' && c.userId)
             .map((c) => c.userId!)
-            .slice(0, 20);
+            .slice(0, 24);
 
           tx.update(leagueRef, {
             name: safeName,
@@ -761,10 +765,26 @@ export async function commitCloudLeagueMutation(params: {
           });
         }
 
+        // Atomic Season Archive write inside the exact same transaction when closing a season (active -> offseason)
+        if (serverLeague.status === 'active' && nextLeague.status === 'offseason') {
+          const archive = buildSeasonArchive(nextLeague, getTrustedNow(), serverLeague.players);
+          tx.set(
+            doc(db, 'leagues', leagueId, 'seasonArchives', String(archive.season)),
+            archive
+          );
+          writtenArchive = archive;
+        } else {
+          writtenArchive = null;
+        }
+
         committedLeague = nextLeague;
       },
       { maxAttempts: 2 }
     );
+
+    if (writtenArchive) {
+      seedSeasonArchiveCache(leagueId, writtenArchive);
+    }
 
     if (inviteCodeToSync) {
       const { code, status, name, adminId } = inviteCodeToSync;
@@ -866,7 +886,8 @@ export async function cancelPendingCloudJoinRequest(
 export async function deleteCloudLeague(
   leagueId: string,
   inviteCode: string,
-  knownPendingUids: string[] = []
+  knownPendingUids: string[] = [],
+  maxKnownSeason = 0
 ): Promise<{ ok: boolean; errorMessage?: string }> {
   try {
     // 1. Clean up any documents in leagues/{leagueId}/members/*
@@ -883,6 +904,24 @@ export async function deleteCloudLeague(
         )
       );
     }
+
+    // 1b. Clean up any documents in leagues/{leagueId}/seasonArchives/* (no orphaned subcollections)
+    try {
+      const archivesSnap = await getDocs(collection(db, 'leagues', leagueId, 'seasonArchives'));
+      await Promise.all(
+        archivesSnap.docs.map((archDoc) => deleteDoc(archDoc.ref).catch(() => {}))
+      );
+    } catch {
+      const upperSeason = Math.max(0, Math.min(200, Math.floor(maxKnownSeason)));
+      if (upperSeason > 0) {
+        await Promise.all(
+          Array.from({ length: upperSeason }, (_, i) => i + 1).map((s) =>
+            deleteDoc(doc(db, 'leagues', leagueId, 'seasonArchives', String(s))).catch(() => {})
+          )
+        );
+      }
+    }
+    clearLeagueSeasonArchiveCache(leagueId, false);
 
     // Clear module cache entries for this league
     for (const key of Array.from(pendingMemberCache.keys())) {

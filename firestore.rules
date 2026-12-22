@@ -91,14 +91,14 @@ service cloud.firestore {
         && data.inviteCode is string && isValidInviteCode(data.inviteCode)
         && data.adminId is string && isValidId(data.adminId)
         && data.status is string && data.status in ['lobby', 'active', 'offseason']
-        && data.maxTeams is int && data.maxTeams >= 10 && data.maxTeams <= 20
+        && data.maxTeams is int && data.maxTeams >= 10 && data.maxTeams <= 24
         && data.matchesPerDay is int && data.matchesPerDay >= 1 && data.matchesPerDay <= 2
         && data.marketSize is int && data.marketSize >= 10 && data.marketSize <= 50
         && data.currentSeason is int && data.currentSeason >= 1 && data.currentSeason <= 999
         && data.totalRounds is int && data.totalRounds >= 0 && data.totalRounds <= 100
         && data.currentRound is int && data.currentRound >= 0 && data.currentRound <= 100
-        && isValidUidList(data.memberUids, 20)
-        && isValidUidList(data.pendingUids, 20)
+        && isValidUidList(data.memberUids, 24)
+        && isValidUidList(data.pendingUids, 24)
         && (!('stateSnapshot' in data) || data.stateSnapshot is map)
         && (!('nextClassicSettleAt' in data) || data.nextClassicSettleAt == null || data.nextClassicSettleAt is timestamp)
         && (!('draftTurnDeadlineAt' in data) || data.draftTurnDeadlineAt == null || data.draftTurnDeadlineAt is timestamp)
@@ -553,6 +553,67 @@ service cloud.firestore {
 
         allow update: if false;
         allow delete: if false;
+      }
+
+      // Subcollection: Immutable Season Archives (lazy-loaded historical standings, rounds & top scorers)
+      match /seasonArchives/{seasonId} {
+        function parentLeagueForArchive() {
+          return get(/databases/$(database)/documents/leagues/$(leagueId)).data;
+        }
+
+        function isMemberOfArchiveParent() {
+          return exists(/databases/$(database)/documents/leagues/$(leagueId))
+            && (
+              request.auth.uid in parentLeagueForArchive().memberUids
+              || parentLeagueForArchive().adminId == request.auth.uid
+              || isPlatformAdmin()
+            );
+        }
+
+        function isAdminOfArchiveParent() {
+          return exists(/databases/$(database)/documents/leagues/$(leagueId))
+            && (parentLeagueForArchive().adminId == request.auth.uid || isPlatformAdmin());
+        }
+
+        function isValidSeasonArchive(data, sId) {
+          return sId.matches('^[1-9][0-9]{0,2}$')
+            && data.keys().hasAll([
+              'version', 'season', 'archivedAt', 'leagueStructure',
+              'clubs', 'standings', 'rounds', 'topScorers'
+            ])
+            && data.keys().hasOnly([
+              'version', 'season', 'archivedAt', 'leagueStructure', 'divisionSize',
+              'clubs', 'standings', 'promotionsRelegations', 'rounds', 'topScorers',
+              'nationalCup', 'europeanCup'
+            ])
+            && data.version == 1
+            && data.season is int && data.season >= 1 && data.season <= 999
+            && string(data.season) == sId
+            && data.archivedAt is int
+            && data.leagueStructure is string && data.leagueStructure in ['draft', 'divisions']
+            && (!('divisionSize' in data) || data.divisionSize == null || (data.divisionSize is int && data.divisionSize in [10, 12]))
+            && data.clubs is list
+            && data.standings is list
+            && data.rounds is list
+            && data.topScorers is list;
+        }
+
+        allow get, list: if isSignedIn()
+          && isValidId(leagueId)
+          && isMemberOfArchiveParent();
+
+        allow create, update: if isVerifiedUser()
+          && isValidId(leagueId)
+          && isValidSeasonArchive(incoming(), seasonId)
+          && isMemberOfArchiveParent()
+          && (parentLeagueForArchive().status == 'active' || isAdminOfArchiveParent());
+
+        allow delete: if isVerifiedUser()
+          && isValidId(leagueId)
+          && (
+            isAdminOfArchiveParent()
+            || (isMemberOfArchiveParent() && parentLeagueForArchive().memberUids.size() <= 1)
+          );
       }
     }
   }

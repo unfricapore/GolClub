@@ -863,6 +863,94 @@ export interface SecondDivisionChampionRecord {
   relegatedClubNames?: string[];
 }
 
+export interface ArchivedClubRef {
+  id: string;
+  name: string;
+  shortName: string;
+  primaryColor: string;
+  secondaryColor: string;
+  crest: ClubCrestConfig;
+  division: ClubDivision;
+  isBot: boolean;
+  managerName?: string;
+}
+
+export type ArchivedStandingZone = 'champion' | 'europe' | 'promoted' | 'relegated';
+
+export interface ArchivedStandingRow {
+  division: ClubDivision;
+  position: number;
+  clubId: string;
+  played: number;
+  won: number;
+  drawn: number;
+  lost: number;
+  gf: number;
+  ga: number;
+  gd: number;
+  pts: number;
+  zone?: ArchivedStandingZone;
+}
+
+export interface ArchivedMatchGoal {
+  minute: number;
+  clubId: string;
+  scorerName: string;
+  assistName?: string;
+  isPenalty?: boolean;
+}
+
+export interface ArchivedMatch {
+  id: string;
+  division: ClubDivision;
+  homeClubId: string;
+  awayClubId: string;
+  homeScore: number;
+  awayScore: number;
+  forfeit?: boolean;
+  penaltyShootout?: { home: number; away: number };
+  goals: ArchivedMatchGoal[];
+  mvpName?: string;
+}
+
+export interface ArchivedRound {
+  round: number;
+  matches: ArchivedMatch[];
+}
+
+export interface ArchivedTopScorer {
+  division: ClubDivision;
+  playerName: string;
+  clubId: string;
+  position: Position;
+  nationality: CountryCode;
+  age: number;
+  ovr: number;
+  tier: PlayerTier;
+  avatarSeed: string;
+  goals: number;
+  matchesScored: number;
+}
+
+export interface SeasonArchive {
+  version: 1;
+  season: number;
+  archivedAt: number;
+  leagueStructure: LeagueStructure;
+  divisionSize?: DivisionSize;
+  clubs: ArchivedClubRef[];
+  standings: ArchivedStandingRow[];
+  promotionsRelegations?: {
+    promotedClubIds: string[];
+    relegatedClubIds: string[];
+  };
+  rounds: ArchivedRound[];
+  topScorers: ArchivedTopScorer[];
+  /** Optional Phase 2 slots for National Cup & European Competition archives */
+  nationalCup?: unknown;
+  europeanCup?: unknown;
+}
+
 export type DraftFormat = 'single_turn' | 'snake_rounds';
 export type DraftTurnDurationHours = 1 | 12 | 24;
 export type PostDraftMarketRotations = 0 | 2 | 3;

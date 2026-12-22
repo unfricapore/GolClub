@@ -58,6 +58,12 @@ import {
   sortStandingsByDivision,
 } from './engine/calculations';
 import { getClubDivision, isDivisionsLeague } from './engine/calendarSlots';
+import { buildSeasonArchive } from './engine/seasonArchive';
+import {
+  clearAllDemoSeasonArchives,
+  clearLeagueSeasonArchiveCache,
+  saveDemoSeasonArchive,
+} from './services/seasonArchiveStore';
 import { createDemoLeagueState, generatePackRewardPlayer } from './engine/generators';
 import {
   advanceArcadePhase,
@@ -655,11 +661,16 @@ export default function App() {
       const actionName = options?.actionName ?? actionKey ?? 'mutate_league';
 
       if (user.isDemo) {
-        const next = compactLeagueForStorage(updater(currentLeague));
+        const rawNext = updater(currentLeague);
+        const next = compactLeagueForStorage(rawNext);
         const versioned: LeagueState = {
           ...next,
           stateVersion: (currentLeague.stateVersion || 1) + 1,
         };
+        if (currentLeague.status === 'active' && versioned.status === 'offseason') {
+          const archive = buildSeasonArchive(rawNext, getTrustedNow(), currentLeague.players);
+          saveDemoSeasonArchive(versioned.id, archive);
+        }
         setLeagues((prevList) => {
           const updatedList = prevList.map((l) => (l.id === versioned.id ? versioned : l));
           saveDemoLeagues(updatedList);
@@ -1674,6 +1685,7 @@ export default function App() {
 
   const handleResetDemoLeague = () => {
     if (!user || !user.isDemo) return;
+    clearAllDemoSeasonArchives();
     const fresh = createDemoLeagueState(user.uid, user.username);
     saveDemoLeagues([fresh]);
     setLeagues([fresh]);
@@ -1744,6 +1756,7 @@ export default function App() {
     if (!user || !lg) return false;
 
     if (user.isDemo) {
+      clearLeagueSeasonArchiveCache(lg.id, true);
       removeLeagueFromLocalState(lg.id);
       showToast('info', `Liga "${lg.name}" eliminada.`);
       return true;
@@ -1761,7 +1774,7 @@ export default function App() {
       const pendingUids = lg.clubs
         .filter((c) => c.status === 'pending' && c.userId)
         .map((c) => c.userId!);
-      const res = await deleteCloudLeague(lg.id, lg.inviteCode, pendingUids);
+      const res = await deleteCloudLeague(lg.id, lg.inviteCode, pendingUids, lg.currentSeason);
       if (!res.ok) {
         showToast('error', res.errorMessage ?? 'No se pudo eliminar la liga.');
         return false;

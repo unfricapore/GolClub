@@ -65,6 +65,14 @@ import { startPitchAssetLoad } from '../views/MatchPitchCanvas';
 import { DashboardTab } from '../views/DashboardTab';
 import { LeagueTab } from '../views/LeagueTab';
 import { LeagueModal } from '../views/LeagueModal';
+import { buildSeasonArchive } from './seasonArchive';
+import {
+  clearAllDemoSeasonArchives,
+  clearLeagueSeasonArchiveCache,
+  getCachedSeasonArchive,
+  getSeasonArchive,
+  saveDemoSeasonArchive,
+} from '../services/seasonArchiveStore';
 import { ClubTab } from '../views/ClubTab';
 import { StadiumTab } from '../views/StadiumTab';
 import { DraftRoomView } from '../components/draft/DraftRoomView';
@@ -134,6 +142,7 @@ import {
   calculateStadiumUpgradeCost,
   calculateTopScorers,
   clearPlayerMedicalAndDisciplineForNewSeason,
+  compactLeagueForStorage,
   CREST_EMBLEMS,
   CREST_PATTERNS,
   CREST_SHAPES,
@@ -10471,4 +10480,270 @@ test('Phase 1 Offseason Bugfixes (1-4) — J18 full playerRatings (>=22) after s
       !launchingHtml.includes('data-testid="match-score">6 - 1<'),
     'Launching transition must show neutral "Preparando partido..." at 0 - 0 without leaking final score'
   );
+});
+
+test('Season Archive 1 — buildSeasonArchive captures complete Divisions (1ª & 2ª) and Draft seasons with exact standings, promos/relegs, rounds, goals & Pichichi', () => {
+  // A) Divisions Mode (24 clubs = 12 + 12, 22 rounds)
+  let divLeague = createNewLeagueLobby({
+    leagueName: 'Liga Archivo Divisiones',
+    adminId: 'u_arch_div',
+    managerName: 'Rubén',
+    clubName: 'Real Archivo',
+    primaryColor: '#15803D',
+    secondaryColor: '#FDE047',
+    maxTeams: 24,
+    matchesPerDay: 1,
+    marketSize: 16,
+    gameMode: 'arcade',
+    leagueStructure: 'divisions',
+    divisionSize: 12,
+    humanStartDivision: 'first',
+  });
+  divLeague = startLeagueSeason(divLeague);
+  let preClosePlayersDiv = divLeague.players;
+  for (let r = 1; r <= 22; r++) {
+    if (r === 22) preClosePlayersDiv = divLeague.players;
+    divLeague = startCurrentRoundMatches(divLeague);
+    divLeague = completeCurrentRound(divLeague);
+  }
+  assert.equal(divLeague.status, 'offseason');
+  assert.equal(divLeague.currentSeason, 2);
+
+  const divArchive = buildSeasonArchive(divLeague, 1_750_000_000_000, preClosePlayersDiv);
+  assert.equal(divArchive.version, 1);
+  assert.equal(divArchive.season, 1);
+  assert.equal(divArchive.leagueStructure, 'divisions');
+  assert.equal(divArchive.divisionSize, 12);
+  assert.equal(divArchive.clubs.length, 24, 'All 24 clubs (12+12) must be archived');
+  assert.equal(divArchive.clubs.filter((c) => c.division === 1).length, 12);
+  assert.equal(divArchive.clubs.filter((c) => c.division === 2).length, 12);
+
+  const st1 = divArchive.standings.filter((s) => s.division === 1);
+  const st2 = divArchive.standings.filter((s) => s.division === 2);
+  assert.equal(st1.length, 12);
+  assert.equal(st2.length, 12);
+  assert.equal(st1[0].zone, 'champion');
+  assert.equal(st1[1].zone, 'europe');
+  assert.equal(st1.filter((s) => s.zone === 'relegated').length, 3, '12-team 1ª Div has 3 relegations');
+  assert.equal(st2[0].zone, 'champion');
+  assert.equal(st2.filter((s) => s.zone === 'promoted').length, 2, 'Positions 2-3 in 2ª have promoted zone');
+  assert.ok(divArchive.promotionsRelegations);
+  assert.equal(divArchive.promotionsRelegations!.promotedClubIds.length, 3);
+  assert.equal(divArchive.promotionsRelegations!.relegatedClubIds.length, 3);
+  assert.deepEqual(
+    divArchive.promotionsRelegations!.promotedClubIds,
+    st2.slice(0, 3).map((r) => r.clubId)
+  );
+  assert.deepEqual(
+    divArchive.promotionsRelegations!.relegatedClubIds,
+    st1.slice(9).map((r) => r.clubId)
+  );
+
+  // Rounds & matches completeness
+  assert.equal(divArchive.rounds.length, 22);
+  const totalArchivedMatches = divArchive.rounds.reduce((sum, r) => sum + r.matches.length, 0);
+  assert.equal(totalArchivedMatches, 22 * 12, '22 rounds × 12 matches = 264 archived matches');
+  for (const r of divArchive.rounds) {
+    for (const m of r.matches) {
+      if (!m.forfeit) {
+        assert.equal(
+          m.goals.length,
+          m.homeScore + m.awayScore,
+          `Archived match ${m.id} goals count must equal homeScore + awayScore`
+        );
+      }
+    }
+  }
+
+  // Top scorers per division (<= 25 each, descending)
+  const sc1 = divArchive.topScorers.filter((s) => s.division === 1);
+  const sc2 = divArchive.topScorers.filter((s) => s.division === 2);
+  assert.ok(sc1.length > 0 && sc1.length <= 25);
+  assert.ok(sc2.length > 0 && sc2.length <= 25);
+  assert.ok(sc1[0].goals >= sc1[sc1.length - 1].goals);
+  assert.ok(sc2[0].goals >= sc2[sc2.length - 1].goals);
+
+  // Zero undefined values anywhere (Firestore tx.set compatibility)
+  const assertNoUndefined = (val: unknown, path = 'root'): void => {
+    if (val === undefined) throw new Error(`Found undefined at ${path}`);
+    if (Array.isArray(val)) {
+      val.forEach((item, idx) => assertNoUndefined(item, `${path}[${idx}]`));
+    } else if (val && typeof val === 'object') {
+      for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+        assertNoUndefined(v, `${path}.${k}`);
+      }
+    }
+  };
+  assertNoUndefined(divArchive);
+
+  // B) Franchise / Draft Mode (10 clubs, 18 rounds)
+  let draftLeague = createDemoLeagueState('u_arch_dr', 'Rubén', 'arch_draft_seed');
+  let preCloseDraftPlayers = draftLeague.players;
+  for (let r = 1; r <= 18; r++) {
+    if (r === 18) preCloseDraftPlayers = draftLeague.players;
+    draftLeague = startCurrentRoundMatches(draftLeague);
+    draftLeague = completeCurrentRound(draftLeague);
+  }
+  const draftArchive = buildSeasonArchive(draftLeague, 1_750_000_000_000, preCloseDraftPlayers);
+  assert.equal(draftArchive.leagueStructure, 'draft');
+  assert.equal(draftArchive.clubs.length, 10);
+  assert.equal(draftArchive.standings.length, 10);
+  assert.equal(draftArchive.standings[0].zone, 'champion');
+  assert.equal(draftArchive.promotionsRelegations, undefined);
+  assert.equal(draftArchive.rounds.length, 18);
+  assert.equal(
+    draftArchive.rounds.reduce((s, r) => s + r.matches.length, 0),
+    90
+  );
+  assert.ok(draftArchive.topScorers.length > 0 && draftArchive.topScorers.length <= 25);
+  assertNoUndefined(draftArchive);
+});
+
+test('Season Archive 2 — Firestore weight isolation: main league doc adds 0 bytes (<90 KiB / <350 KiB) & 24×22 SeasonArchive stays < 120 KiB', () => {
+  // 10-team × 18-round main league doc remains < 90 KiB
+  let lg10 = createDemoLeagueState('u_wt10', 'Rubén', 'wt_10_seed');
+  for (let r = 1; r <= 18; r++) {
+    lg10 = startCurrentRoundMatches(lg10);
+    lg10 = completeCurrentRound(lg10);
+  }
+  const packed10 = packStateSnapshot(lg10);
+  const bytes10 = Buffer.byteLength(packed10.json, 'utf8');
+  assert.ok(bytes10 < 92_160, `10-team main league doc must stay < 90 KiB, got ${(bytes10 / 1024).toFixed(1)} KiB`);
+  assert.ok(!packed10.json.includes('"seasonArchives"'), 'Main league doc must never embed seasonArchives');
+
+  // 24-team × 22-round main league doc < 350 KiB AND SeasonArchive < 120 KiB
+  let lg24 = createNewLeagueLobby({
+    leagueName: 'Liga Peso 24',
+    adminId: 'u_wt24',
+    managerName: 'Admin',
+    clubName: 'Atlético Peso',
+    primaryColor: '#1D4ED8',
+    secondaryColor: '#FEF08A',
+    maxTeams: 24,
+    matchesPerDay: 1,
+    marketSize: 16,
+    gameMode: 'arcade',
+    leagueStructure: 'divisions',
+    divisionSize: 12,
+    humanStartDivision: 'first',
+  });
+  lg24 = startLeagueSeason(lg24);
+  for (let r = 1; r <= 22; r++) {
+    lg24 = startCurrentRoundMatches(lg24);
+    lg24 = compactLeagueForStorage(completeCurrentRound(lg24));
+  }
+  const packed24 = packStateSnapshot(lg24);
+  const bytes24 = Buffer.byteLength(packed24.json, 'utf8');
+  assert.ok(bytes24 < 350 * 1024, `24-team main league doc must stay < 350 KiB, got ${(bytes24 / 1024).toFixed(1)} KiB`);
+
+  const arch24 = buildSeasonArchive(lg24, 1_750_000_000_000);
+  const archBytes = Buffer.byteLength(JSON.stringify(arch24), 'utf8');
+  assert.ok(
+    archBytes < 120 * 1024,
+    `24-club × 22-round SeasonArchive must stay < 120 KiB, got ${(archBytes / 1024).toFixed(1)} KiB`
+  );
+});
+
+test('Season Archive 3 — Demo multi-season persistence (T1, T2), memory cache hit, cleanup & legacy LeagueTab SSR fallback', async () => {
+  clearAllDemoSeasonArchives();
+
+  let lg = createNewLeagueLobby({
+    leagueName: 'Demo Multi Temporada',
+    adminId: 'u_demo_arch',
+    managerName: 'Rubén',
+    clubName: 'Real Histórico',
+    primaryColor: '#15803D',
+    secondaryColor: '#FFFFFF',
+    maxTeams: 20,
+    matchesPerDay: 1,
+    marketSize: 16,
+    gameMode: 'arcade',
+    leagueStructure: 'divisions',
+    divisionSize: 10,
+    humanStartDivision: 'first',
+  });
+  lg = startLeagueSeason(lg);
+  // Simulate Season 1 and archive it
+  for (let r = 1; r <= 18; r++) {
+    lg = startCurrentRoundMatches(lg);
+    lg = completeCurrentRound(lg);
+  }
+  const archT1 = buildSeasonArchive(lg, 1_750_000_000_000);
+  saveDemoSeasonArchive(lg.id, archT1);
+
+  // Start Season 2, simulate all 18 rounds, and archive Season 2
+  lg = startLeagueSeason(lg);
+  assert.equal(lg.currentSeason, 2);
+  for (let r = 1; r <= 18; r++) {
+    lg = startCurrentRoundMatches(lg);
+    lg = completeCurrentRound(lg);
+  }
+  const archT2 = buildSeasonArchive(lg, 1_760_000_000_000);
+  saveDemoSeasonArchive(lg.id, archT2);
+
+  // Start Season 3 so T1 & T2 are historical and T3 is current
+  lg = startLeagueSeason(lg);
+  assert.equal(lg.currentSeason, 3);
+
+  const fetchedT1 = await getSeasonArchive(lg.id, 1, true);
+  const fetchedT2 = await getSeasonArchive(lg.id, 2, true);
+  const fetchedMissing = await getSeasonArchive(lg.id, 99, true);
+  assert.ok(fetchedT1 && fetchedT1.season === 1);
+  assert.ok(fetchedT2 && fetchedT2.season === 2);
+  assert.equal(fetchedMissing, null);
+  assert.equal(getCachedSeasonArchive(lg.id, 1)?.season, 1, 'T1 must be served from memory cache');
+  assert.equal(getCachedSeasonArchive(lg.id, 2)?.season, 2, 'T2 must be served from memory cache');
+
+  // SSR render of LeagueTab viewing Archived T1 (no anti-spoiler veil, full standings + banner)
+  const myClub = lg.clubs.find((c) => !c.isBot)!;
+  const archivedHtml = renderToStaticMarkup(
+    React.createElement(LeagueTab, {
+      league: lg,
+      myClub,
+      isDemo: true,
+      isAdmin: true,
+      nowMs: Date.now(),
+      spoilerFreeEnabled: true,
+      spoilerProtectedRounds: new Set([1]),
+      onOpenMatch: () => {},
+      initialSelectedSeason: 1,
+      preloadedArchive: fetchedT1,
+    })
+  );
+  assert.ok(
+    archivedHtml.includes('Archivo Histórico · Temporada 1') &&
+      archivedHtml.includes('Volver a T3') &&
+      archivedHtml.includes('data-testid="archive-standings-section"'),
+    'LeagueTab must render historical archive banner and standings for T1'
+  );
+  assert.ok(
+    !archivedHtml.includes('Clasificación oculta · Modo Sin Spoilers'),
+    'Archived past seasons must NEVER be veiled by Anti-Spoiler shield'
+  );
+
+  // SSR render of legacy season without seasonArchive doc (null fallback using league.champions)
+  const t1Champion = lg.champions.find((c) => c.season === 1)!;
+  const legacyHtml = renderToStaticMarkup(
+    React.createElement(LeagueTab, {
+      league: lg,
+      myClub,
+      isDemo: false,
+      isAdmin: true,
+      nowMs: Date.now(),
+      onOpenMatch: () => {},
+      initialSelectedSeason: 1,
+      preloadedArchive: null,
+    })
+  );
+  assert.ok(
+    legacyHtml.includes('data-testid="legacy-archive-fallback"') &&
+      legacyHtml.includes(t1Champion.clubName) &&
+      legacyHtml.includes('Archivo completo de jornadas y clasificación disponible para temporadas cerradas a partir de esta actualización'),
+    'Legacy season without archive doc must gracefully render summary from league.champions'
+  );
+
+  // Cleanup verification
+  clearLeagueSeasonArchiveCache(lg.id, true);
+  assert.equal(getCachedSeasonArchive(lg.id, 1), undefined);
+  clearAllDemoSeasonArchives();
 });

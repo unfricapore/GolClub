@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Award,
   Calendar,
@@ -8,6 +8,7 @@ import {
   EyeOff,
   FastForward,
   Flame,
+  History,
   ListOrdered,
   Play,
   RotateCcw,
@@ -15,7 +16,7 @@ import {
   Trophy,
   Tv,
 } from 'lucide-react';
-import type { Club, ClubDivision, LeagueState, MatchRecord } from '../types/game';
+import type { Club, ClubDivision, LeagueState, MatchRecord, SeasonArchive } from '../types/game';
 import {
   calculateTopScorers,
   getPositionFullName,
@@ -36,6 +37,18 @@ import {
   getMatchDurationMinutesLabel,
   getMatchVisualMode,
 } from '../engine/matchSimulator';
+import {
+  getCachedSeasonArchive,
+  getSeasonArchive,
+} from '../services/seasonArchiveStore';
+import {
+  ArchivedCalendarView,
+  ArchivedStandingsView,
+  ArchivedTopScorersView,
+  ArchiveLoadingCard,
+  ArchiveStatusBanner,
+  LegacyArchiveFallbackCard,
+} from './LeagueArchiveViews';
 import { ClubCrest } from '../components/ClubCrest';
 import { CountryFlag } from '../components/CountryFlag';
 import { CustomSelect } from '../components/CustomSelect';
@@ -62,6 +75,10 @@ interface LeagueTabProps {
   onRevealAllSpoilers?: () => void;
   onOpenMatch: (match: MatchRecord, forceStart?: boolean, mode?: 'default' | 'replay') => void;
   onInspectClub?: (clubId: string) => void;
+  /** Optional initial season selection (primarily for SSR tests / deep links). */
+  initialSelectedSeason?: number | 'current';
+  /** Optional preloaded archive override (for deterministic SSR testing without async fetch). */
+  preloadedArchive?: SeasonArchive | null;
 }
 
 type LeagueSubTab = 'standings' | 'calendar' | 'scorers' | 'honours';
@@ -92,6 +109,8 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
   onRevealAllSpoilers,
   onOpenMatch,
   onInspectClub,
+  initialSelectedSeason = 'current',
+  preloadedArchive,
 }) => {
   const isArcade = league.gameMode === 'arcade';
   const divisionsMode = isDivisionsLeague(league);
@@ -101,6 +120,71 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
     !league.matches.some((m) => m.season === league.currentSeason) &&
     league.matches.some((m) => m.season === league.currentSeason - 1);
   const displaySeason = isOffseasonRecap ? league.currentSeason - 1 : league.currentSeason;
+
+  // Historical seasons selector state (lazy-loaded on explicit user selection)
+  const completedPastSeasons = useMemo(() => {
+    const maxChampSeason = league.champions.reduce((mx, c) => Math.max(mx, c.season), 0);
+    const maxCompleted = Math.max(league.currentSeason - 1, maxChampSeason);
+    if (maxCompleted < 1) return [];
+    const list: number[] = [];
+    for (let s = maxCompleted; s >= 1; s--) {
+      list.push(s);
+    }
+    return list;
+  }, [league.champions, league.currentSeason]);
+
+  const [selectedSeason, setSelectedSeason] = useState<number | 'current'>(initialSelectedSeason);
+  const [loadedArchiveEntry, setLoadedArchiveEntry] = useState<{
+    key: string;
+    archive: SeasonArchive | null;
+  } | null>(null);
+
+  // Automatically reset season selector when switching active leagues
+  useEffect(() => {
+    setSelectedSeason('current');
+    setLoadedArchiveEntry(null);
+  }, [league.id]);
+
+  const isViewingArchive = typeof selectedSeason === 'number';
+  const requestedArchiveKey = isViewingArchive ? `${league.id}:${selectedSeason}` : null;
+  const syncCachedArchive =
+    isViewingArchive && preloadedArchive === undefined
+      ? getCachedSeasonArchive(league.id, selectedSeason)
+      : undefined;
+
+  useEffect(() => {
+    if (!isViewingArchive || preloadedArchive !== undefined) return;
+    const key = `${league.id}:${selectedSeason}`;
+    const cached = getCachedSeasonArchive(league.id, selectedSeason);
+    if (cached !== undefined) {
+      setLoadedArchiveEntry({ key, archive: cached });
+      return;
+    }
+    let cancelled = false;
+    void getSeasonArchive(league.id, selectedSeason, isDemo).then((res) => {
+      if (cancelled) return;
+      setLoadedArchiveEntry({ key, archive: res });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isDemo, isViewingArchive, league.id, preloadedArchive, selectedSeason]);
+
+  const archiveResolved =
+    !isViewingArchive ||
+    preloadedArchive !== undefined ||
+    syncCachedArchive !== undefined ||
+    loadedArchiveEntry?.key === requestedArchiveKey;
+  const archiveLoading = isViewingArchive && !archiveResolved;
+  const activeArchive: SeasonArchive | null = !isViewingArchive
+    ? null
+    : preloadedArchive !== undefined
+      ? preloadedArchive
+      : syncCachedArchive !== undefined
+        ? syncCachedArchive
+        : loadedArchiveEntry?.key === requestedArchiveKey
+          ? loadedArchiveEntry.archive
+          : null;
 
   const seasonMatches = useMemo(
     () => league.matches.filter((m) => m.season === displaySeason),
@@ -123,8 +207,17 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
   const myDivision: ClubDivision =
     (isOffseasonRecap ? playedDivByClubId.get(myClub.id) : undefined) ?? getClubDivision(myClub);
   const [selectedDivision, setSelectedDivision] = useState<ClubDivision>(myDivision);
-  const activeDivision: ClubDivision = divisionsMode ? selectedDivision : 1;
-  const promoRelegCount = getDivisionPromoRelegCount(getDivisionSize(league));
+  const effectiveDivisionsMode = isViewingArchive
+    ? Boolean(activeArchive && activeArchive.leagueStructure === 'divisions')
+    : divisionsMode;
+  const activeDivision: ClubDivision = effectiveDivisionsMode ? selectedDivision : 1;
+  const effectivePromoRelegCount = isViewingArchive && activeArchive
+    ? getDivisionPromoRelegCount(activeArchive.divisionSize ?? 10)
+    : getDivisionPromoRelegCount(getDivisionSize(league));
+  const myEffectiveDivision: ClubDivision | null = isViewingArchive
+    ? activeArchive?.clubs.find((c) => c.id === myClub.id)?.division ?? null
+    : myDivision;
+  const promoRelegCount = effectivePromoRelegCount;
   const protectedRounds = spoilerProtectedRounds ?? new Set<number>();
   const unseenMatchIdSet = useMemo(
     () => new Set(unseenMatches.map((m) => m.id)),
@@ -247,6 +340,50 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
   }, [clubMap, league.champions]);
 
   const finishedCount = divisionSeasonMatches.filter((m) => m.status === 'finished').length;
+  const archiveStatsSummary = useMemo(() => {
+    if (!isViewingArchive || !activeArchive) return null;
+    const isArchDiv = activeArchive.leagueStructure === 'divisions';
+    const clubCount = activeArchive.standings.filter((r) =>
+      isArchDiv ? r.division === activeDivision : true
+    ).length;
+    const matchCount = activeArchive.rounds.reduce(
+      (sum, r) =>
+        sum +
+        r.matches.filter((m) => (!isArchDiv ? true : m.division === activeDivision)).length,
+      0
+    );
+    return { clubCount, matchCount };
+  }, [activeArchive, activeDivision, isViewingArchive]);
+
+  const showSeasonSelector = completedPastSeasons.length > 0 && subTab !== 'honours';
+  const seasonSelectorOptions = useMemo(() => {
+    const opts: {
+      value: string;
+      label: string;
+      statusPill?: { label: string; tone: 'green' | 'amber' | 'neutral' };
+    }[] = [
+      {
+        value: 'current',
+        label: `Temporada ${league.currentSeason} (Actual)`,
+        statusPill: { label: isOffseasonRecap ? 'Pretemp.' : 'Actual', tone: 'green' },
+      },
+    ];
+    for (const s of completedPastSeasons) {
+      opts.push({
+        value: String(s),
+        label: `Temporada ${s}`,
+        statusPill: { label: 'Archivo', tone: 'neutral' },
+      });
+    }
+    return opts;
+  }, [completedPastSeasons, isOffseasonRecap, league.currentSeason]);
+
+  const legacyChampionForSelected = isViewingArchive
+    ? league.champions.find((c) => c.season === selectedSeason)
+    : undefined;
+  const legacyDiv2ChampionForSelected = isViewingArchive
+    ? (league.secondDivisionChampions ?? []).find((c) => c.season === selectedSeason)
+    : undefined;
 
   const subTabs: { id: LeagueSubTab; label: string; shortLabel: string; icon: React.ComponentType<{ className?: string }> }[] = [
     { id: 'standings', label: 'Clasificación', shortLabel: 'Tabla', icon: ListOrdered },
@@ -265,19 +402,56 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
               {league.name}
             </h2>
             <p className="text-xs sm:text-sm text-[var(--text-secondary)] mt-0.5">
-              {isOffseasonRecap
-                ? `Resumen Final Temporada ${displaySeason} (Pretemporada T${league.currentSeason} abierta)`
-                : `Temporada ${league.currentSeason} · Jornada ${league.currentRound || 0}/${league.totalRounds || 0}`}{' '}
-              ·{' '}
-              {isArcade
-                ? `Modo Arcade (Ready-Check · ${getMatchDurationMinutesLabel(league)} · ${getMatchVisualMode(league) === '25d' ? '2.5D' : '2D'})`
-                : `${league.matchesPerDay} partido(s)/día (${league.matchHours?.join(' y ') || '20:00'}) · ${getMatchVisualMode(league) === '25d' ? '2.5D' : '2D'}`}
+              {isViewingArchive
+                ? `Archivo Histórico · Temporada ${selectedSeason} (${activeArchive?.leagueStructure === 'divisions' ? 'Modo Divisiones' : 'Liga'})`
+                : isOffseasonRecap
+                  ? `Resumen Final Temporada ${displaySeason} (Pretemporada T${league.currentSeason} abierta)`
+                  : `Temporada ${league.currentSeason} · Jornada ${league.currentRound || 0}/${league.totalRounds || 0}`}{' '}
+              {!isViewingArchive && (
+                <>
+                  ·{' '}
+                  {isArcade
+                    ? `Modo Arcade (Ready-Check · ${getMatchDurationMinutesLabel(league)} · ${getMatchVisualMode(league) === '25d' ? '2.5D' : '2D'})`
+                    : `${league.matchesPerDay} partido(s)/día (${league.matchHours?.join(' y ') || '20:00'}) · ${getMatchVisualMode(league) === '25d' ? '2.5D' : '2D'}`}
+                </>
+              )}
             </p>
           </div>
-          <div className="flex items-center gap-2 text-xs font-mono bg-[var(--bg-elevated)] border border-[var(--border-inner)] rounded-lg px-3 py-1.5 text-[var(--text-secondary)] shrink-0">
-            <span>{standings.length} clubes</span>
-            <span className="text-[var(--text-muted)]">·</span>
-            <span>{finishedCount}/{divisionSeasonMatches.length} jugados</span>
+          <div className="flex flex-wrap items-center gap-2 shrink-0 w-full sm:w-auto justify-between sm:justify-end">
+            {showSeasonSelector && (
+              <div
+                data-testid="season-archive-selector"
+                className="flex items-center gap-1.5 min-w-0 flex-1 sm:flex-initial"
+              >
+                <History className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0 hidden sm:block" />
+                <CustomSelect
+                  ariaLabel="Seleccionar temporada"
+                  compact
+                  className="w-full sm:w-[218px]"
+                  value={selectedSeason === 'current' ? 'current' : String(selectedSeason)}
+                  onChange={(val) => {
+                    if (val === 'current') {
+                      setSelectedSeason('current');
+                    } else {
+                      const num = Number(val);
+                      if (Number.isInteger(num) && num >= 1) {
+                        setSelectedSeason(num);
+                      }
+                    }
+                  }}
+                  options={seasonSelectorOptions}
+                />
+              </div>
+            )}
+            <div className="flex items-center gap-2 text-xs font-mono bg-[var(--bg-elevated)] border border-[var(--border-inner)] rounded-lg px-3 py-1.5 text-[var(--text-secondary)] shrink-0">
+              <span>{archiveStatsSummary ? archiveStatsSummary.clubCount : standings.length} clubes</span>
+              <span className="text-[var(--text-muted)]">·</span>
+              <span>
+                {archiveStatsSummary
+                  ? `${archiveStatsSummary.matchCount} jugados`
+                  : `${finishedCount}/${divisionSeasonMatches.length} jugados`}
+              </span>
+            </div>
           </div>
         </div>
 
@@ -305,7 +479,7 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
         </div>
 
         {/* 1ª División | 2ª División Switcher (Divisions Mode across Standings, Calendar & Scorers) */}
-        {divisionsMode && subTab !== 'honours' && (
+        {effectiveDivisionsMode && subTab !== 'honours' && (
           <div
             data-testid="division-switcher"
             className="flex items-center justify-between flex-wrap gap-2 pt-0.5"
@@ -313,7 +487,7 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
             <div className="inline-flex p-1 rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-inner)] gap-1">
               {([1, 2] as ClubDivision[]).map((div) => {
                 const active = activeDivision === div;
-                const isMineDiv = myDivision === div;
+                const isMineDiv = myEffectiveDivision === div;
                 return (
                   <button
                     key={div}
@@ -351,8 +525,17 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
         )}
       </section>
 
-      {/* Anti-Spoiler Banner */}
-      {hasUnseenSpoilers && oldestUnseenMatch && (
+      {/* Historical Archive Mode Status Strip (shown when inspecting a past season outside Palmarés) */}
+      {isViewingArchive && subTab !== 'honours' && (
+        <ArchiveStatusBanner
+          season={selectedSeason}
+          currentSeason={league.currentSeason}
+          onReturnToCurrent={() => setSelectedSeason('current')}
+        />
+      )}
+
+      {/* Anti-Spoiler Banner (never applied to archived historical seasons) */}
+      {!isViewingArchive && hasUnseenSpoilers && oldestUnseenMatch && (
         <section className="bg-[#EEF7F0] dark:bg-[#13291E] border border-[#15803D]/50 dark:border-[#56D382]/50 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-start sm:items-center gap-2.5 min-w-0">
             <Shield className="w-4 h-4 text-[#15803D] dark:text-[#56D382] shrink-0 mt-0.5 sm:mt-0" />
@@ -391,8 +574,42 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
         </section>
       )}
 
+      {/* ARCHIVED SEASON CONTENT (Standings / Calendar / Scorers) */}
+      {isViewingArchive && subTab !== 'honours' && (
+        archiveLoading ? (
+          <ArchiveLoadingCard season={selectedSeason} />
+        ) : !activeArchive ? (
+          <LegacyArchiveFallbackCard
+            season={selectedSeason}
+            currentSeason={league.currentSeason}
+            champion={legacyChampionForSelected}
+            secondDivisionChampion={legacyDiv2ChampionForSelected}
+            clubMap={clubMap}
+            onReturnToCurrent={() => setSelectedSeason('current')}
+          />
+        ) : subTab === 'standings' ? (
+          <ArchivedStandingsView
+            archive={activeArchive}
+            activeDivision={activeDivision}
+            myClubId={myClub.id}
+          />
+        ) : subTab === 'calendar' ? (
+          <ArchivedCalendarView
+            key={`arch_cal_${activeArchive.season}`}
+            archive={activeArchive}
+            activeDivision={activeDivision}
+            myClubId={myClub.id}
+          />
+        ) : (
+          <ArchivedTopScorersView
+            archive={activeArchive}
+            activeDivision={activeDivision}
+          />
+        )
+      )}
+
       {/* SUBTAB 1: FULL STANDINGS */}
-      {subTab === 'standings' && (
+      {!isViewingArchive && subTab === 'standings' && (
         <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl overflow-hidden">
           <div className="px-4 sm:px-5 py-3.5 border-b border-[var(--border-inner)] flex flex-wrap items-center justify-between gap-2">
             <div>
@@ -607,7 +824,7 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
       )}
 
       {/* SUBTAB 2: CALENDAR & RESULTS */}
-      {subTab === 'calendar' && (
+      {!isViewingArchive && subTab === 'calendar' && (
         <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl">
           <div className="px-4 sm:px-5 py-4 border-b border-[var(--border-inner)] flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">
@@ -902,7 +1119,7 @@ export const LeagueTab: React.FC<LeagueTabProps> = ({
       )}
 
       {/* SUBTAB 3: TOP SCORERS */}
-      {subTab === 'scorers' && (
+      {!isViewingArchive && subTab === 'scorers' && (
         <section className="bg-[var(--bg-card)] border border-[var(--border-subtle)] rounded-xl overflow-hidden">
           <div className="px-4 sm:px-5 py-4 border-b border-[var(--border-inner)]">
             <h3 className="font-display text-2xl font-bold text-[var(--text-primary)]">
